@@ -6,42 +6,11 @@
 # 10 target ATS portals and cross-origin iframes.
 name: extension-ci
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "extension/**"
-      - "docs/privacy-data-flows.json"
-      - "scripts/compliance.sh"
-      - "scripts/bootstrap.sh"
-      - "scripts/deps.lock"
-      - "LICENSE"
-      - "NOTICE"
-      - "PRIVACY.md"
-      - "scripts/sync-privacy-manifest.mjs"
-      - "scripts/sync-aggregator-hosts.mjs"
-      - "go.mod"
-      - "go.sum"
-      - "decide/**"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "cmd/vani/autofillcmd.go"
-      - "cmd/autofill-eval/**"
-      - "internal/**"
-      - "macos/README.md"
-      - "macos/Support/App-Info.plist"
-      - "macos/Support/Extension-Info.plist"
-      - "macos/Sources/VaniApply/SettingsView.swift"
-      - "macos/Sources/VaniApplyKit/Agent.swift"
-      - "macos/Sources/VaniApplyKit/Contacts.swift"
-      - "macos/Sources/VaniApplyKit/JobIngest.swift"
-      - "macos/Sources/VaniApplyKit/NativeLanes.swift"
-      - "macos/Sources/VaniApplyKit/SimilarLabels.swift"
-      - "macos/Sources/VaniApplyKit/SourceAttribution.swift"
-      - "macos/scripts/bundle.sh"
-      - ".bun-version"
-      - ".github/workflows/extension-ci.yml"
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -56,7 +25,6 @@ concurrency:
 
 jobs:
   extension-browser-and-eval-gate:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:

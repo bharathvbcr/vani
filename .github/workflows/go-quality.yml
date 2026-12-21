@@ -5,26 +5,11 @@
 #    on main pushes, nightly schedule, and manual dispatch.
 name: go-quality
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "rkb/go.mod"
-      - "rkb/go.sum"
-      - "scripts/bootstrap.sh"
-      - "scripts/deps.lock"
-      - "scripts/test.sh"
-      - "scripts/sync-aggregator-hosts.mjs"
-      - "extension/test/vectors/aggregator-hosts.json"
-      - "internal/eval/testdata/**"
-      - "internal/pipeline/testdata/**"
-      - ".github/workflows/go-quality.yml"
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -39,7 +24,6 @@ concurrency:
 
 jobs:
   gofmt:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -71,7 +55,6 @@ jobs:
         run: node scripts/sync-aggregator-hosts.mjs --check
 
   go-race:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:

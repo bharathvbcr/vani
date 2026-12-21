@@ -6,26 +6,11 @@
 # .github/workflows/extension-ci.yml; signed app packaging and --ui tests stay local. It calls no model and holds no secret.
 name: fresh-install
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "**/*.go"
-      - "go.mod"
-      - "go.sum"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "rkb/go.mod"
-      - "rkb/go.sum"
-      - "scripts/bootstrap.sh"
-      - "scripts/deps.lock"
-      - "scripts/test.sh"
-      - "scripts/sync-aggregator-hosts.mjs"
-      - "extension/test/vectors/aggregator-hosts.json"
-      - "internal/eval/testdata/**"
-      - "internal/pipeline/testdata/**"
-      - ".github/workflows/fresh-install.yml"
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -40,7 +25,6 @@ concurrency:
 
 jobs:
   fresh-install:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     strategy:
       fail-fast: false
       matrix:

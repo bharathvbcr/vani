@@ -48,27 +48,29 @@ jobs:
           git diff --name-only "$BASE_SHA" HEAD | tee /tmp/ci-gate-changed-files.txt
           node scripts/ci-gate-paths.mjs --github-output "$GITHUB_OUTPUT" < /tmp/ci-gate-changed-files.txt
 
-  extension-ci:
+  # Caller ids carry a call- prefix: a skipped caller reports success under its own id, which must never
+  # match the name of a check that used to be required (fresh-install, macos-swift-ci, ...).
+  call-extension-ci:
     needs: changes
     if: needs.changes.outputs.extension_ci == 'true'
     uses: ./.github/workflows/extension-ci.yml
 
-  fresh-install:
+  call-fresh-install:
     needs: changes
     if: needs.changes.outputs.fresh_install == 'true'
     uses: ./.github/workflows/fresh-install.yml
 
-  go-quality:
+  call-go-quality:
     needs: changes
     if: needs.changes.outputs.go_quality == 'true'
     uses: ./.github/workflows/go-quality.yml
 
-  macos-swift-ci:
+  call-macos-swift-ci:
     needs: changes
     if: needs.changes.outputs.macos_swift_ci == 'true'
     uses: ./.github/workflows/macos-swift-ci.yml
 
-  security:
+  call-security:
     needs: changes
     if: needs.changes.outputs.security == 'true'
     uses: ./.github/workflows/security.yml
@@ -80,20 +82,20 @@ jobs:
     timeout-minutes: 5
     needs:
       - changes
-      - extension-ci
-      - fresh-install
-      - go-quality
-      - macos-swift-ci
-      - security
+      - call-extension-ci
+      - call-fresh-install
+      - call-go-quality
+      - call-macos-swift-ci
+      - call-security
     steps:
       - name: Evaluate CI gate results
         env:
           CHANGES_RESULT: ${{ needs.changes.result }}
-          EXTENSION_CI_RESULT: ${{ needs.extension-ci.result }}
-          FRESH_INSTALL_RESULT: ${{ needs.fresh-install.result }}
-          GO_QUALITY_RESULT: ${{ needs.go-quality.result }}
-          MACOS_SWIFT_CI_RESULT: ${{ needs.macos-swift-ci.result }}
-          SECURITY_RESULT: ${{ needs.security.result }}
+          EXTENSION_CI_RESULT: ${{ needs.call-extension-ci.result }}
+          FRESH_INSTALL_RESULT: ${{ needs.call-fresh-install.result }}
+          GO_QUALITY_RESULT: ${{ needs.call-go-quality.result }}
+          MACOS_SWIFT_CI_RESULT: ${{ needs.call-macos-swift-ci.result }}
+          SECURITY_RESULT: ${{ needs.call-security.result }}
         run: |
           set -euo pipefail
           {

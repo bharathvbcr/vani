@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
-import { evaluateChangedPaths, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
+import { evaluateChangedPaths, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
 
 describe("ci-gate-paths evaluator", () => {
   test("Linux-only Go change runs fresh_install, go_quality, and extension_ci (internal/**), and skips macos_swift_ci", () => {
@@ -96,6 +96,44 @@ describe("CI workflow guardrails", () => {
       assert.match(yaml, /^  schedule:/m, `${target.workflow} missing schedule trigger`);
       assert.match(yaml, /^  workflow_dispatch:/m, `${target.workflow} missing workflow_dispatch trigger`);
     }
+  });
+
+  const read = rel => readFileSync(join(REPO_ROOT, rel), "utf8");
+  const jobIds = yaml => [...yaml.slice(yaml.indexOf("\njobs:\n")).matchAll(/^  ([A-Za-z0-9_-]+):$/gm)].map(m => m[1]);
+
+  // A job skipped by `if:` reports success, so a child must not start on pull_request by itself.
+  test("no reusable workflow has its own pull_request trigger", () => {
+    for (const target of WORKFLOW_TARGETS) {
+      assert.doesNotMatch(read(target.workflow), /^  pull_request(_target)?:/m, target.workflow);
+    }
+  });
+
+  test("no job depends on the calling workflow's name, so renaming ci-gate cannot skip it", () => {
+    for (const target of WORKFLOW_TARGETS) {
+      assert.doesNotMatch(read(target.workflow), /^\s*if:.*github\.workflow\b/m, target.workflow);
+    }
+  });
+
+  test("no ci-gate job id matches a child job id, so a skipped caller cannot satisfy an old required check", () => {
+    const callers = jobIds(read(".github/workflows/ci-gate.yml"));
+    const children = WORKFLOW_TARGETS.flatMap(target => jobIds(read(target.workflow)));
+    assert.ok(children.includes("fresh-install") && children.includes("macos-swift-ci"), "job ids were not parsed");
+    assert.deepEqual(callers.filter(id => children.includes(id)), []);
+  });
+
+  test("ci-gate calls every target and waits for every job it defines", () => {
+    const yaml = read(".github/workflows/ci-gate.yml");
+    const calls = [...yaml.matchAll(/^    uses: \.\/(\S+)$/gm)].map(m => m[1]);
+    assert.deepEqual(calls.sort(), WORKFLOW_TARGETS.map(target => target.workflow).sort());
+    const needs = yaml.match(/^    needs:\n((?:      - .+\n)+)/m)[1].match(/[A-Za-z0-9_-]+$/gm);
+    assert.deepEqual([...needs, "ci-gate"].sort(), jobIds(yaml).sort());
+  });
+
+  test("the path table covers exactly the targets, and security's push paths match it", () => {
+    const table = JSON.parse(read(PATHS_FILE));
+    assert.deepEqual(Object.keys(table).sort(), WORKFLOW_TARGETS.map(target => target.key).sort());
+    const push = read(".github/workflows/security.yml").match(/^  push:\n    branches: \[main\]\n    paths:\n((?:      - .+\n)+)/m);
+    assert.deepEqual([...push[1].matchAll(/- "(.+)"/g)].map(m => m[1]), table.security);
   });
 
   test("extension-ci.yml and security.yml pin Bun via bun-version-file: .bun-version", () => {

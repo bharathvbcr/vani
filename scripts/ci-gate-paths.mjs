@@ -1,12 +1,14 @@
 #!/usr/bin/env node
-// Evaluates changed repository file paths against the on.pull_request.paths filters
-// declared in each reusable CI workflow so ci-gate.yml stays in sync with zero pattern drift.
+// Decides which reusable CI workflows ci-gate.yml calls for a pull request, by matching the changed
+// paths against .github/ci-paths.json (GitHub `paths` glob syntax).
 import { appendFileSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 export const REPO_ROOT = resolve(__dirname, "..");
+
+export const PATHS_FILE = ".github/ci-paths.json";
 
 export const WORKFLOW_TARGETS = [
   { key: "extension_ci", workflow: ".github/workflows/extension-ci.yml" },
@@ -15,59 +17,6 @@ export const WORKFLOW_TARGETS = [
   { key: "macos_swift_ci", workflow: ".github/workflows/macos-swift-ci.yml" },
   { key: "security", workflow: ".github/workflows/security.yml" },
 ];
-
-function unquoteYamlScalar(raw) {
-  const s = raw.trim();
-  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
-    return s.slice(1, -1);
-  }
-  return s;
-}
-
-/** Extract on.pull_request.paths entries from a GitHub Actions workflow YAML file. */
-export function parsePullRequestPaths(yaml) {
-  const lines = yaml.split(/\r?\n/);
-  let topSection = "";
-  let onEvent = "";
-  let onSubKey = "";
-  const prPaths = [];
-
-  for (const rawLine of lines) {
-    const trimmed = rawLine.trim();
-    if (!trimmed || trimmed.startsWith("#")) continue;
-    const indent = rawLine.length - rawLine.trimStart().length;
-
-    if (indent === 0) {
-      topSection = trimmed.split(":")[0] ?? "";
-      onEvent = "";
-      onSubKey = "";
-      continue;
-    }
-
-    if (topSection !== "on") continue;
-
-    if (indent === 2) {
-      onEvent = trimmed.split(":")[0] ?? "";
-      onSubKey = "";
-      continue;
-    }
-
-    if (indent === 4) {
-      const keyMatch = trimmed.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-      if (keyMatch) {
-        onSubKey = keyMatch[1];
-      }
-      continue;
-    }
-
-    if (indent >= 6 && trimmed.startsWith("- ") && onEvent === "pull_request" && onSubKey === "paths") {
-      const val = unquoteYamlScalar(trimmed.slice(2));
-      if (val) prPaths.push(val);
-    }
-  }
-
-  return prPaths;
-}
 
 /** Compile a GitHub Actions `paths` glob pattern to a RegExp. */
 export function globToRegExp(pattern) {
@@ -118,12 +67,12 @@ export function evaluateChangedPaths(changedFiles, repoRoot = REPO_ROOT) {
     .map(f => f.trim().replace(/\\/g, "/").replace(/^\.\//, ""))
     .filter(Boolean);
 
+  const table = JSON.parse(readFileSync(join(repoRoot, PATHS_FILE), "utf8"));
   const result = {};
   for (const target of WORKFLOW_TARGETS) {
-    const yaml = readFileSync(join(repoRoot, target.workflow), "utf8");
-    const patterns = parsePullRequestPaths(yaml);
-    if (patterns.length === 0) {
-      throw new Error(`No on.pull_request.paths entries found in ${target.workflow}`);
+    const patterns = table[target.key];
+    if (!Array.isArray(patterns) || patterns.length === 0) {
+      throw new Error(`No paths listed for ${target.key} in ${PATHS_FILE}`);
     }
     result[target.key] = normalizedFiles.some(file => matchesWorkflowPaths(file, patterns));
   }

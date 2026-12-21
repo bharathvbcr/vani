@@ -5,16 +5,11 @@
 # Mac App Store profile (-DMAC_APP_STORE). No secret, no live third-party site, hosted runner only.
 name: macos-swift-ci
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - "macos/**"
-      - "scripts/bootstrap.sh"
-      - "scripts/deps.lock"
-      - "scripts/test.sh"
-      - ".github/workflows/macos-swift-ci.yml"
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -29,7 +24,6 @@ concurrency:
 
 jobs:
   macos-swift-ci:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: macos-latest
     timeout-minutes: 30
     env:

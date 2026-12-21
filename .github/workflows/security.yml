@@ -4,22 +4,11 @@
 # No secret, no model call; ubuntu-latest only.
 name: security
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-    paths:
-      - "go.mod"
-      - "go.sum"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "rkb/go.mod"
-      - "rkb/go.sum"
-      - "scripts/deps.lock"
-      - "extension/package.json"
-      - "extension/bun.lock"
-      - ".bun-version"
-      - ".github/workflows/security.yml"
-  pull_request:
     paths:
       - "go.mod"
       - "go.sum"
@@ -46,7 +35,6 @@ concurrency:
 
 jobs:
   govulncheck:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -80,7 +68,6 @@ jobs:
           exit "$status"
 
   bun-audit:
-    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
