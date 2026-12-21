@@ -28,6 +28,25 @@ const (
 	DeferPaused           = "notes paused"
 )
 
+// SkipNoRelevanceSignals is the AnnNotesSkipped value recorded when a healthy
+// ranking context finds zero computable relevance signals (RelevanceKnown == 0).
+const SkipNoRelevanceSignals = "no relevance signals"
+
+// RelevanceKind distinguishes a computed relevance score, a healthy zero-signal
+// evaluation, and an unavailable ranking context.
+type RelevanceKind int
+
+const (
+	// RelevanceUnavailable means the ranking context could not be loaded or
+	// returned a non-finite value; NotesGate defers the posting safely.
+	RelevanceUnavailable RelevanceKind = iota
+	// RelevanceKnown means at least one relevance signal was computed.
+	RelevanceKnown
+	// RelevanceNoSignals means the ranking context is healthy, but the posting
+	// has zero computable relevance signals (jobinsight.Result.RelevanceKnown == 0).
+	RelevanceNoSignals
+)
+
 // MaxConsecutiveNotesFailed is how many consecutive explainer failures in one
 // run pause paid notes for the rest of that run so healthy triage and scoring
 // continue without tripping StopFailStreak.
@@ -48,7 +67,11 @@ func NotesDeferredByBudget(r ledger.Record) bool {
 type NotesCounts struct {
 	// Below is postings explained without a note: relevance under the floor.
 	Below int `json:"below_floor,omitempty"`
-	// UnknownRelevance is postings whose note was deferred: no usable rank.
+	// NoSignals is postings explained without a note: healthy ranking context
+	// found zero computable relevance signals (RelevanceKnown == 0).
+	NoSignals int `json:"no_signals,omitempty"`
+	// UnknownRelevance is postings whose note was deferred: ranking context
+	// unavailable or returned a non-finite value.
 	UnknownRelevance int `json:"unknown_relevance,omitempty"`
 	// BudgetSpent is postings whose note was deferred: the notes budget was spent.
 	BudgetSpent int `json:"budget_spent,omitempty"`
@@ -69,6 +92,10 @@ type NotesGate struct {
 	// than guesses. DevPrism coverage is not read here: a coverage of 0 is
 	// only an input to relevance, never "unknown".
 	Relevance func(ledger.Record) (v float64, ok bool)
+	// RelevanceCheck, when set, takes precedence over Relevance and separates a
+	// ranking-context load error (RelevanceUnavailable, deferred) from a
+	// healthy zero-signal result (RelevanceNoSignals, skipped terminally).
+	RelevanceCheck func(ledger.Record) (v float64, kind RelevanceKind)
 	// Spend is the notes' own daily cap, checked before each call. nil means
 	// the notes backend meters itself.
 	Spend decide.Spend
@@ -197,22 +224,33 @@ func (g *NotesGate) RecordFailure(err error) bool {
 type notesVerdict int
 
 const (
-	notesRun   notesVerdict = iota // ask for the note
-	notesBelow                     // explained without a note
-	notesDefer                     // stays scored, asked again later
+	notesRun       notesVerdict = iota // ask for the note
+	notesBelow                         // explained without a note (below floor)
+	notesNoSignals                     // explained without a note (healthy zero-signal row)
+	notesDefer                         // stays scored, asked again later
 )
 
 // relevance reads r's relevance through the gate's reader; a missing reader or
-// a non-finite value reads as unknown.
-func (g *NotesGate) relevance(r ledger.Record) (float64, bool) {
+// a non-finite value reads as RelevanceUnavailable.
+func (g *NotesGate) relevance(r ledger.Record) (float64, RelevanceKind) {
+	if g.RelevanceCheck != nil {
+		v, kind := g.RelevanceCheck(r)
+		if kind == RelevanceNoSignals {
+			return 0, RelevanceNoSignals
+		}
+		if kind != RelevanceKnown || math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0, RelevanceUnavailable
+		}
+		return v, RelevanceKnown
+	}
 	if g.Relevance == nil {
-		return 0, false
+		return 0, RelevanceUnavailable
 	}
 	v, ok := g.Relevance(r)
 	if !ok || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, false
+		return 0, RelevanceUnavailable
 	}
-	return v, true
+	return v, RelevanceKnown
 }
 
 // check returns the verdict for r and the reason to record. An error means the
@@ -220,11 +258,14 @@ func (g *NotesGate) relevance(r ledger.Record) (float64, bool) {
 func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	rel, known := g.relevance(r)
+	rel, kind := g.relevance(r)
 	switch {
-	case !known:
+	case kind == RelevanceUnavailable:
 		g.c.UnknownRelevance++
 		return notesDefer, DeferUnknownRelevance, nil
+	case kind == RelevanceNoSignals:
+		g.c.NoSignals++
+		return notesNoSignals, SkipNoRelevanceSignals, nil
 	case rel < g.MinRelevance:
 		g.c.Below++
 		return notesBelow, fmt.Sprintf("relevance %.1f below notes floor %.1f", rel, g.MinRelevance), nil
@@ -251,7 +292,8 @@ func (g *NotesGate) check(ctx context.Context, r ledger.Record) (notesVerdict, s
 
 // gateNotes runs the gate for a scored record. handled is true when the
 // posting needs no notes call this time: it was explained without a note
-// (below the floor or skipped for an empty description) or its note was deferred.
+// (below the floor, zero relevance signals, or skipped for an empty
+// description) or its note was deferred.
 func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool, err error) {
 	// A posting whose triage was skipped for an empty or too-short
 	// description has nothing for a note to read: it is explained without
@@ -269,7 +311,7 @@ func (r *Runner) gateNotes(ctx context.Context, rec ledger.Record) (handled bool
 		return false, err
 	}
 	switch v {
-	case notesBelow:
+	case notesBelow, notesNoSignals:
 		return true, r.emit(ctx, rec.Key, posting.Explained, "notes skipped: "+reason,
 			map[string]string{AnnNotesSkipped: reason, AnnNotesDeferred: ""})
 	case notesDefer:

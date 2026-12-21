@@ -5,8 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
@@ -33,16 +35,114 @@ func normText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
+// Work-mode signal buckets used by ReadCache keys.
+const (
+	readModeRemote      = "remote"
+	readModeHybrid      = "hybrid"
+	readModeOnsite      = "onsite"
+	readModeUnspecified = "unspecified"
+)
+
+// workModeSignal extracts a deterministic work-mode cue bucket (remote, hybrid,
+// onsite, or unspecified) from a posting's untrusted Location header so
+// multi-city reposts with the same work-mode cue share a ReadCache entry while
+// distinct work-mode headers stay separated.
+func workModeSignal(raw string) string {
+	if len(raw) > 0 {
+		// Bound untrusted location text before tokenizing.
+		n := 0
+		for i := range raw {
+			if n == location.MaxInputRunes {
+				raw = raw[:i]
+				break
+			}
+			n++
+		}
+	}
+	ws := strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(ws) == 0 {
+		return readModeUnspecified
+	}
+	isNeg := func(idx int) bool {
+		if idx <= 0 {
+			return false
+		}
+		switch ws[idx-1] {
+		case "non", "no", "not":
+			return true
+		}
+		return false
+	}
+	var hasHybrid, hasRemote, hasOnsite bool
+	for i, w := range ws {
+		switch w {
+		case "hybrid":
+			if !isNeg(i) {
+				hasHybrid = true
+			}
+		case "remote", "distributed", "telecommute", "telework", "wfh":
+			if isNeg(i) {
+				hasOnsite = true
+			} else {
+				hasRemote = true
+			}
+		case "home":
+			if i >= 2 && ws[i-1] == "from" && ws[i-2] == "work" {
+				if isNeg(i - 2) {
+					hasOnsite = true
+				} else {
+					hasRemote = true
+				}
+			}
+		case "onsite":
+			if !isNeg(i) {
+				hasOnsite = true
+			}
+		case "site":
+			if i >= 1 && ws[i-1] == "on" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "office":
+			if i >= 1 && ws[i-1] == "in" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "person":
+			if i >= 1 && ws[i-1] == "in" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "based":
+			if i >= 1 && ws[i-1] == "office" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "premise", "premises":
+			if i >= 1 && ws[i-1] == "on" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		}
+	}
+	switch {
+	case hasHybrid || (hasRemote && hasOnsite):
+		return readModeHybrid
+	case hasRemote:
+		return readModeRemote
+	case hasOnsite:
+		return readModeOnsite
+	default:
+		return readModeUnspecified
+	}
+}
+
 // readKeyFromHash builds a triage reading cache key from a precomputed
-// description hash, title, location and model id.
+// description hash, title, location work-mode cue, and model id.
 func readKeyFromHash(descHash, title, location, modelID string) string {
-	return strings.Join([]string{descHash, normText(title), normText(location), modelID}, "\x1f")
+	return strings.Join([]string{descHash, normText(title), workModeSignal(location), modelID}, "\x1f")
 }
 
 // readKey identifies what a triage reading depends on: the description (by the
 // posting package's own hash, the owner of "same description"), the title, the
-// location and the model id. Location is part of the key, so a reading, and a
-// drop made on it, is never carried to a posting in another location.
+// location's work-mode signal bucket, and the model id.
 func readKey(p posting.Posting, modelID string) string {
 	return readKeyFromHash(p.DescriptionHash(), p.Title, p.Location, modelID)
 }

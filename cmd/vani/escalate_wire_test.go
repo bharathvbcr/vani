@@ -62,7 +62,7 @@ func triageReply(pick map[string]string) string {
 }
 
 func liveEvent(key posting.Key) ledger.Event {
-	return ledger.Event{V: ledger.SchemaVersion, At: time.Date(2026, 10, 19, 0, 0, 0, 0, time.UTC), Key: key, Status: posting.Live, Reason: "listed",
+	return ledger.Event{V: ledger.SchemaVersion, At: now().UTC().Truncate(time.Second), Key: key, Status: posting.Live, Reason: "listed",
 		Posting: &posting.Posting{Key: key, Company: "Acme", Title: "Engineer", Description: "Build and operate large-scale inference systems for production models. Fully remote within the US."}}
 }
 

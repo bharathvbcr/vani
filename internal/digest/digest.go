@@ -319,12 +319,7 @@ func (o Options) newRolesMaxAge() time.Duration {
 // newRoleTooOld is topOpenTooOld for a new role, except that an undated
 // posting (aged from FirstSeen) from an AgeNeutral employer is never too old.
 func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
-	if len(ageNeutral) > 0 {
-		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
-			return false
-		}
-	}
-	return topOpenTooOld(r, now, maxAge)
+	return pipeline.NewRoleTooOld(r, now, maxAge, ageNeutral)
 }
 
 // formatAgeCap formats a resolved new-roles age cap for the digest footer.
@@ -348,19 +343,7 @@ func formatAgeCap(d time.Duration) string {
 // board's refreshed PostedAt on an old repost cannot move a posting's age. A
 // zero or future reference fails safe and returns false.
 func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
-	if maxAge < 0 || now.IsZero() {
-		return false
-	}
-	if maxAge == 0 {
-		maxAge = DefaultTopOpenMaxAge
-	}
-	// No board first crawl is passed: only the date is read here, not whether
-	// the age is known.
-	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
-	if ref.IsZero() || ref.After(now) {
-		return false
-	}
-	return now.Sub(ref) > maxAge
+	return pipeline.PostingTooOld(r, now, maxAge)
 }
 
 // topOpen is up to n roles already digested, still listed, verified active,
