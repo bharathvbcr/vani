@@ -410,6 +410,9 @@ private struct ResumeSectionBlock: View {
 }
 
 private struct ResumeEntryBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let editor: ResumeStudioEditor
     let section: ResumeDraft.Section
     let entry: ResumeDraft.EntryRow
@@ -418,6 +421,8 @@ private struct ResumeEntryBlock: View {
     private var pool: ResumePool.Entry? { editor.pool?.entry(entry.id) }
 
     var body: some View {
+        let entryIssues = editor.issues(for: .entry(entry.id))
+        let hasBlockingIssue = entryIssues.contains { $0.blocking }
         VStack(alignment: .leading, spacing: 6) {
             let entryTitle = entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title
             HStack(alignment: .firstTextBaseline, spacing: 6) {
@@ -427,8 +432,17 @@ private struct ResumeEntryBlock: View {
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
                     if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
+                    if hasBlockingIssue && dynamicTypeSize.isAccessibilitySize {
+                        AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                            .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
+                            .padding(.top, 2)
+                    }
                 }
                 Spacer()
+                if hasBlockingIssue && !dynamicTypeSize.isAccessibilitySize {
+                    AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                        .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
+                }
                 SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
                 AccessibleDisclosureButton(
                     "Override \(entryTitle) fields",
@@ -458,13 +472,21 @@ private struct ResumeEntryBlock: View {
                 .buttonStyle(.borderless)
                 .disabled(!editor.canEdit)
             }
-            ForEach(editor.issues(for: .entry(entry.id))) { IssueText(issue: $0) }
+            ForEach(entryIssues) { IssueText(issue: $0) }
             if showOverrides || !entry.overrides.isEmpty { overrides }
             BulletGroups(editor: editor, place: .entry(entry.id), rows: entry.bullets)
         }
         .padding(10)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(editor.issues(for: .entry(entry.id)).contains { $0.blocking } ? Color.red.opacity(0.6) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    hasBlockingIssue
+                        ? AccessibleStatusTone.error.borderColor(for: colorScheme, contrast: colorSchemeContrast)
+                        : Color.clear,
+                    lineWidth: hasBlockingIssue ? (colorSchemeContrast == .increased ? 2.5 : 2) : 0
+                )
+        )
     }
 
     private var overrides: some View {

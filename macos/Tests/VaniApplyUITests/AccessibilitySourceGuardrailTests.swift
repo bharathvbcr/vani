@@ -307,6 +307,35 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         }
     }
 
+    func testSharedNonColorStatusPrimitivesAreAdopted() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
+        XCTAssertTrue(controls.contains("struct AccessibleSelectionChip"), "AccessibilityControls.swift must define AccessibleSelectionChip")
+        XCTAssertTrue(controls.contains("struct AccessibleStatusBadge"), "AccessibilityControls.swift must define AccessibleStatusBadge")
+
+        let jobStages = try String(contentsOf: sourcesDir.appendingPathComponent("JobStageViews.swift"), encoding: .utf8)
+        XCTAssertTrue(jobStages.contains("JobStageViews.activeSymbol"), "JobStageRow must render a non-color active icon")
+        XCTAssertTrue(jobStages.contains(".accessibilitySelectable("), "JobStageRow must preserve .accessibilitySelectable(_:)")
+
+        let board = try String(contentsOf: sourcesDir.appendingPathComponent("PipelineBoardView.swift"), encoding: .utf8)
+        XCTAssertTrue(board.contains("AccessibleSelectionChip("), "PipelineBoardView must use AccessibleSelectionChip for filter chips")
+        XCTAssertFalse(board.contains("Circle().fill(segmentColor"), "PipelineBoardView legend must use per-kind SF Symbols instead of colored dots")
+        XCTAssertTrue(board.contains("Self.segmentSymbol("), "PipelineBoardView legend must use segmentSymbol(_:)")
+
+        let studio = try String(contentsOf: sourcesDir.appendingPathComponent("ResumeStudioViews.swift"), encoding: .utf8)
+        XCTAssertTrue(studio.contains("AccessibleStatusBadge(\"Blocking\""), "ResumeStudioViews must render a Blocking AccessibleStatusBadge on blocking cards")
+        XCTAssertFalse(studio.contains("Color.red.opacity(0.6)"), "ResumeStudioViews must not use translucent Color.red.opacity(0.6) borders")
+
+        let pipeline = try String(contentsOf: sourcesDir.appendingPathComponent("PipelineView.swift"), encoding: .utf8)
+        XCTAssertTrue(pipeline.contains("AccessibleStatusBadge("), "SpendSection must render AccessibleStatusBadge for Near cap / Cap reached")
+        XCTAssertTrue(pipeline.contains(".accessibilityValue("), "SpendSection must expose cap warning status via .accessibilityValue")
+    }
+
     func testFocusableWithoutFocusRingGuardrailRejectsMissingRingAndAllowsAccessibleFocusRing() {
         let badFocusable = """
         struct Plot: View {
