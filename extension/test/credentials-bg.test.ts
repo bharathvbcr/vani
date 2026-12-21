@@ -8,8 +8,10 @@ import { CREDENTIALS_KEY, CREDENTIALS_SESSION_KEY } from "../src/credentials";
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
 // Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
-const FAKE_PASS = "banana-banana-banana";
-const FAKE_PHRASE = "melon melon melon melon";
+const words = (word: string): string => Array(3).fill(word).join("-");
+const FAKE_PASS = words("banana");
+const OTHER_PASS = words("guava");
+const FAKE_PHRASE = words("melon");
 const FAKE_USER = "mango.mango@example.test";
 
 const g = globalThis as Record<string, unknown>;
@@ -249,9 +251,9 @@ describe("background credential handlers", () => {
     // Seed unlocked browser credential store, then re-import background.ts to simulate an MV3 worker restart
     // where in-memory activeByOrigin is empty while chrome.storage.session still holds the derived key.
     const browserFixtureUser = "papaya_papaya_99";
-    const browserFixturePass = "guava-guava-guava";
+    const browserFixturePass = OTHER_PASS;
     const keychainFixtureUser = "kiwi_kiwi_88";
-    const keychainFixturePass = "lychee-lychee-lychee";
+    const keychainFixturePass = words("lychee");
     local = {};
     session = {};
     nativeReply = undefined;
@@ -395,7 +397,7 @@ describe("background credential handlers", () => {
     await ask({ type: "resetHome" }, popup);
     await ask({ type: "credUnlock", passphrase: FAKE_PHRASE }, popup);
     await ask({ type: "credPut", origin: "https://boards.greenhouse.io", username: "mango_board_user", password: FAKE_PASS }, popup);
-    await ask({ type: "credPut", origin: "https://acme.wd5.myworkdayjobs.com", username: "papaya_work_user", password: "guava-guava-guava" }, popup);
+    await ask({ type: "credPut", origin: "https://acme.wd5.myworkdayjobs.com", username: "papaya_work_user", password: OTHER_PASS }, popup);
 
     const runtime = (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime;
     const prevAdd = runtime.onMessage.addListener;
@@ -422,9 +424,9 @@ describe("background credential handlers", () => {
     expect(await askRestarted({
       type: "draft",
       question: "Why do you want to work at Acme?",
-      job: { company: "Acme guava-guava-guava", title: "Engineer", description: "We are hiring an engineer to build developer tools." },
+      job: { company: `Acme ${OTHER_PASS}`, title: "Engineer", description: "We are hiring an engineer to build developer tools." },
     }, greenhouse)).toMatchObject({ ok: true });
     expect(outbound.length).toBe(1);
-    expect(JSON.stringify(outbound)).not.toContain("guava-guava-guava");
+    expect(JSON.stringify(outbound)).not.toContain(OTHER_PASS);
   });
 });

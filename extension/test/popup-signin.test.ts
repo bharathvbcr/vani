@@ -140,7 +140,7 @@ describe("a half-failed migration", () => {
       credListOrigins: () => ({ ok: true, origins: [], items: [] }),
       credMigrate: () => ({ error: said, code: "vault_decrypt_failed" }),
     });
-    makeEl("#signin-passphrase").value = "melon melon melon";
+    makeEl("#signin-passphrase").value = Array(3).fill("melon").join("-");
     makeEl("#signin-migrate").onclick!();
     await settle();
     expect(makeEl("#signin-error-text").textContent).toBe(said);

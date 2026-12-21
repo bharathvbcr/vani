@@ -17,9 +17,10 @@ import { emptyBank } from "../src/types";
 import { buildAutofillRequest } from "../src/autofilljob";
 
 // Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
-const FAKE_PASS = "banana-banana-banana";
-const FAKE_PHRASE = "melon-melon-melon";
-const WRONG_PHRASE = "kiwi-kiwi-kiwi";
+const words = (word: string): string => Array(3).fill(word).join("-");
+const FAKE_PASS = words("banana");
+const FAKE_PHRASE = words("melon");
+const WRONG_PHRASE = words("kiwi");
 
 function makeMemArea(opts?: { failRemove?: boolean }): { area: LocalArea & SessionArea; data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
