@@ -294,28 +294,45 @@ const ReasoningHeadroom = 1024
 
 // Shape sets the sampling and reasoning fields of req for the provider that
 // serves req.Model, so every single-turn caller asks each provider the same way.
-// Anthropic's current models reject temperature outright (Manvi refuses the
-// request before sending) and reason on every turn, so they get the lowest
-// effort and headroom for thinking; other providers get temperature 0. The
-// headroom never lifts MaxTokens past the model's output ceiling, which Manvi
-// would refuse; a request already within it keeps at least its own budget.
+// Models that reject pinned sampling (Capability.RejectsSampling) or reason
+// (Capability.SupportsReasoning) leave Temperature unset; non-reasoning models
+// that accept sampling get temperature 0. Reasoning-capable models get their
+// lowest effort tier ("low" when listed, else the first entry in EffortLevels)
+// and ReasoningHeadroom extra tokens, never lifting MaxTokens past the model's
+// declared output ceiling; a request already over that ceiling keeps its budget
+// for Manvi to refuse.
 func Shape(p llm.Provider, req *llm.Request) {
-	c, ok := p.Capability(req.Model)
-	if ok && c.Provider == "anthropic" {
-		req.Temperature = nil
-		if c.SupportsReasoning {
-			if slices.Contains(c.EffortLevels, "low") {
-				req.Effort = "low"
-			}
-			req.MaxTokens += ReasoningHeadroom
-			if c.MaxOutputTokens > 0 {
-				req.MaxTokens = min(req.MaxTokens, max(c.MaxOutputTokens, req.MaxTokens-ReasoningHeadroom))
-			}
-		}
+	if req == nil {
 		return
 	}
-	zero := 0.0
-	req.Temperature = &zero
+	var c llm.Capability
+	var ok bool
+	if p != nil {
+		c, ok = p.Capability(req.Model)
+	}
+	if !ok {
+		zero := 0.0
+		req.Temperature = &zero
+		return
+	}
+	if c.RejectsSampling || c.SupportsReasoning {
+		req.Temperature = nil
+	} else {
+		zero := 0.0
+		req.Temperature = &zero
+	}
+	if !c.SupportsReasoning {
+		return
+	}
+	if slices.Contains(c.EffortLevels, "low") {
+		req.Effort = "low"
+	} else if len(c.EffortLevels) > 0 {
+		req.Effort = c.EffortLevels[0]
+	}
+	req.MaxTokens += ReasoningHeadroom
+	if c.MaxOutputTokens > 0 {
+		req.MaxTokens = min(req.MaxTokens, max(c.MaxOutputTokens, req.MaxTokens-ReasoningHeadroom))
+	}
 }
 
 // HighEffortRoom is the extra max_tokens ShapeHigh adds: high effort thinks
@@ -325,13 +342,16 @@ const HighEffortRoom = 3072
 
 // ShapeHigh is Shape for a turn whose judgment is the product (an answer
 // draft, the bullets a resume shows), where the decision calls run at "low":
-// an Anthropic model that reasons and lists "high" runs at "high" with
+// any reasoning-capable model that lists "high" runs at "high" with
 // HighEffortRoom more tokens, never past its output ceiling and never below
 // Shape's budget. Any other model keeps Shape's settings.
 func ShapeHigh(p llm.Provider, req *llm.Request) {
 	Shape(p, req)
+	if p == nil || req == nil {
+		return
+	}
 	c, ok := p.Capability(req.Model)
-	if !ok || c.Provider != "anthropic" || !c.SupportsReasoning || !slices.Contains(c.EffortLevels, "high") {
+	if !ok || !c.SupportsReasoning || !slices.Contains(c.EffortLevels, "high") {
 		return
 	}
 	req.Effort = "high"

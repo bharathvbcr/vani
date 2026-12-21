@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
-	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Manvi/manvi/prompt"
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
@@ -774,26 +773,16 @@ func teacherFileWord(s string) string {
 
 // teacherPrices are the prices the llm provider meters model at: the operator's
 // configured rates for the configured model and the provider's published table
-// (which prices Haiku in two tiers by prompt length) for any other model
-// (newPricedProvider.PriceOf). source says which.
+// for any other model (newPricedProvider.PriceOf). source says which.
 func teacherPrices(cfg config.Config, model string) (budget.Prices, string, error) {
-	if cfg.LLM.Provider == "anthropic" && model != cfg.LLM.Model {
-		if p, ok := anthropic.PriceOf(model); ok && p.Validate() == nil {
-			return p, "Anthropic's published rate table (Manvi llm/anthropic) for " + model, nil
-		}
-	}
-	in, out, err := cfg.LLM.Prices()
+	p, prov, fromTable, err := resolvePrices(cfg, model)
 	if err != nil {
 		return budget.Prices{}, "", err
 	}
-	var table budget.Prices
-	var known bool
-	if cfg.LLM.Provider == "anthropic" {
-		table, known = anthropic.PriceOf(model)
-		known = known && table.Validate() == nil
+	if fromTable {
+		return p, fmt.Sprintf("%s's published rate table (Manvi llm/%s) for %s", providerDisplayName(prov), prov, model), nil
 	}
-	p := configuredPrices(in, out, table, known)
-	return p, "the configured llm prices", p.Validate()
+	return p, "the configured llm prices", nil
 }
 
 // usd formats nano-USD with the four decimals a per-posting price needs.

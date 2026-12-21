@@ -12,7 +12,6 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
-	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
@@ -314,13 +313,14 @@ func kbmatchCandidates(snap ledger.Snapshot, m map[posting.Key]marks.Entry, in *
 // model, else the configured prices (which meter the configured model, and any
 // model the table does not know). source says which.
 func kbmatchPrices(cfg config.Config, model string) (in, out int64, source string, err error) {
-	if cfg.LLM.Provider == "anthropic" && model != cfg.LLM.Model {
-		if p, ok := anthropic.PriceOf(model); ok && p.Rates.Input > 0 && p.Rates.Output > 0 {
-			return p.Rates.Input, p.Rates.Output, "Anthropic's published rates for " + model, nil
-		}
+	p, prov, fromTable, err := resolvePrices(cfg, model)
+	if err != nil {
+		return 0, 0, "the configured llm prices", err
 	}
-	in, out, err = cfg.LLM.Prices()
-	return in, out, "the configured llm prices", err
+	if fromTable {
+		return p.Rates.Input, p.Rates.Output, fmt.Sprintf("%s's published rates for %s", providerDisplayName(prov), model), nil
+	}
+	return p.Rates.Input, p.Rates.Output, "the configured llm prices", nil
 }
 
 func (e *env) kbmatchRun(args []string) error {
