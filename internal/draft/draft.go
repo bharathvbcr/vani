@@ -215,6 +215,9 @@ type Config struct {
 	// (wired by cmd/vani from track.LoadWords(...).OwnerOnly()). Applied to
 	// untrusted page text alongside windowed fieldtriage.ContactShape.
 	HasIdentifying func(string) bool
+	// Scrubber, when set, redacts owner-identifying strings from TargetSummary
+	// before it enters outbound prompts, and fails closed on overflow.
+	Scrubber *llmbackend.Scrubber
 }
 
 // Drafter drafts answers from a fixed knowledge-base snapshot.
@@ -224,6 +227,7 @@ type Drafter struct {
 	kb       []Evidence
 	rarity   map[string]float64 // per term, over kb entries; see rarityOf
 	hasIdent func(string) bool
+	scrubber *llmbackend.Scrubber
 }
 
 // New validates cfg against the provider. kb may be empty (the draft then
@@ -245,10 +249,13 @@ func New(p llm.Provider, cfg Config, kb []Evidence) (*Drafter, error) {
 	if n := len(cfg.MotivationNotes); n > MaxMotivationNotesBytes {
 		return nil, fmt.Errorf("draft: motivation notes are %d bytes, max %d", n, MaxMotivationNotesBytes)
 	}
+	if cfg.Scrubber.Overflow() {
+		return nil, fmt.Errorf("draft: %w", llmbackend.ErrScrubberOverflow)
+	}
 	if _, ok := p.Capability(cfg.Model); !ok {
 		return nil, fmt.Errorf("draft: provider %q does not serve model %q", p.Name(), cfg.Model)
 	}
-	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb), hasIdent: cfg.HasIdentifying}, nil
+	return &Drafter{p: p, cfg: cfg, kb: kb, rarity: rarityOf(kb), hasIdent: cfg.HasIdentifying, scrubber: cfg.Scrubber}, nil
 }
 
 // EvidenceCount is how many knowledge-base entries this drafter may cite.
@@ -329,6 +336,9 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	if err := r.Validate(); err != nil {
 		return Result{}, err
 	}
+	if d.scrubber.Overflow() {
+		return Result{}, fail(CodeProvider, "%w", llmbackend.ErrScrubberOverflow)
+	}
 	if leaksPersonalText(r.Question, d.hasIdent) {
 		return Result{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: errors.New("draft: this question contains personal or identifying data, which Vani never drafts; answer it yourself")}
 	}
@@ -343,7 +353,8 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, d.cfg.Timeout)
 	defer cancel()
-	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userMessage(r, post, motive, ev, d.cfg.TargetSummary, d.cfg.MotivationNotes, d.hasIdent)}}}
+	cleanTarget := scrubTarget(d.cfg.TargetSummary, d.scrubber, d.hasIdent)
+	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: userMessage(r, post, motive, ev, cleanTarget, d.cfg.MotivationNotes, d.hasIdent)}}}
 	req := llm.Request{
 		Model:     d.cfg.Model,
 		System:    systemPrompt,
@@ -357,7 +368,7 @@ func (d *Drafter) Draft(ctx context.Context, r Request) (Result, error) {
 	}
 	// The seeker's own text, apart from what the model was merely shown: a claim
 	// about the seeker is grounded only by the first list (ground.go).
-	seeker := []string{d.cfg.TargetSummary}
+	seeker := []string{cleanTarget}
 	if motive {
 		seeker = append(seeker, d.cfg.MotivationNotes)
 	}
@@ -555,6 +566,22 @@ func maxTokens(words int) int { return words*3/2 + 120 }
 // effort (llmbackend.ShapeHigh) where the decision calls run at "low".
 func shape(p llm.Provider, req *llm.Request) { llmbackend.ShapeHigh(p, req) }
 
+// scrubTarget redacts contact shapes and owner-identifying strings from
+// TargetSummary before it enters outbound prompts. If hi still flags the
+// scrubbed summary (for example, a folded identifying-words variant or a direct
+// caller that passed HasIdentifying without a Scrubber), scrubTarget omits it.
+func scrubTarget(target string, sc *llmbackend.Scrubber, hi func(string) bool) string {
+	t := strings.TrimSpace(target)
+	if t == "" {
+		return ""
+	}
+	t = sc.Scrub(t)
+	if hi != nil && hi(t) {
+		return ""
+	}
+	return t
+}
+
 // userMessage renders the turn. notes (whitespace-collapsed by New) reach
 // motivation questions only. Untrusted posting fields and lines are scrubbed
 // against windowed fieldtriage.ContactShape and owner identifying words before
@@ -569,7 +596,7 @@ func userMessage(r Request, post postingText, motive bool, ev []Evidence, target
 		notes = ""
 	}
 	var b strings.Builder
-	if t := strings.TrimSpace(target); t != "" {
+	if t := scrubTarget(target, nil, hi); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)
 	}
 	fmt.Fprintf(&b, "Write at most %d words.\n\n", r.MaxWords)

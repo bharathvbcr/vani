@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -84,27 +85,46 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 		return nil, draft.CodeBadRequest, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
+		return nil, codeConfig, err
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	var (
+		jarvisValues map[string]string
+		w            *wired
+		ident        *ownerIdentity
+	)
+	if _, configured := autofillJarvisStore(); configured {
+		jarvisValues, err = loadJarvisContactMap(ctx)
+		if err != nil {
+			return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		}
+		w = &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
+		ident, err = w.ownerIdentity(ctx)
+	} else {
+		ident, err = loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+		if err == nil {
+			w = &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
+		}
+	}
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
 		return nil, codeConfig, err
 	}
 	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
 		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
-
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	// One metered provider for triage and drafts: one budget ledger per process.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
+	jarvisMatch, code, err := e.identifyingMatcherFor(cfg, "suggest", jarvisValues)
 	if err != nil {
 		return nil, code, err
 	}
@@ -113,7 +133,7 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	// the drafts and the engine: a field either one flags is not sent.
 	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter
-	dr, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
+	dr, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying, ident.Scrubber())
 	switch {
 	case err == nil:
 		d = dr

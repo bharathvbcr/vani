@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -31,6 +33,7 @@ func seedMismatchJudgedState(t *testing.T, nWanted, nUnwanted int) string {
 	t.Helper()
 	_, state := setup(t)
 	mustCode(t, 0, "init")
+	writeKBWords(t, state, kbTestOwnWord)
 	l, err := ledger.Open(filepath.Join(state, "ledger"))
 	if err != nil {
 		t.Fatal(err)
@@ -287,4 +290,93 @@ func TestSummaryWhatIfTriageAdversarialInputsAndTimeout(t *testing.T) {
 		t.Errorf("exhausted cap returned %v, want ErrBudget", err)
 	}
 	_ = time.Second
+}
+
+func TestSummaryWhatIfTriageFailsClosedOnMissingOrEmptyWordsAndAllowsExplicitOverride(t *testing.T) {
+	runCases := []struct {
+		name  string
+		setup func(t *testing.T, state string)
+	}{
+		{"missing words file", func(t *testing.T, state string) {
+			_ = os.Remove(filepath.Join(state, "tracks", track.WordsFile))
+		}},
+		{"empty words file", func(t *testing.T, state string) {
+			writeKBWords(t, state, "# comments only")
+		}},
+	}
+	for _, tc := range runCases {
+		t.Run(tc.name, func(t *testing.T) {
+			state := seedMismatchJudgedState(t, 2, 2)
+			tc.setup(t, state)
+
+			old := openWhatIfTriager
+			t.Cleanup(func() { openWhatIfTriager = old })
+			opened := 0
+			openWhatIfTriager = func(_ context.Context, _ config.Config, _ string, spend decide.Spend) (decide.Decider, error) {
+				opened++
+				return fakeWhatIfDecider{fn: func(ctx context.Context, _ decide.Question) (decide.Answer, error) {
+					_ = spend.Charge(ctx, openRouterSpendKey, 0.01)
+					return decide.Answer{Backend: "d1-ultra", Slots: map[string]decide.SlotReading{
+						"role_fit": {Reading: decide.Answered, Value: "strong_fit"},
+					}}, nil
+				}}, nil
+			}
+
+			clean := writeDraft(t, "Backend and distributed systems engineering roles")
+			// Default must fail closed before calling openWhatIfTriager.
+			o, _ := mustCode(t, 0, "relevance", "--json", "--what-if-summary", clean, "--what-if-triage")
+			var r relevanceReply
+			if err := json.Unmarshal([]byte(o), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.SummaryWhatIf == nil || r.SummaryWhatIf.Triage == nil || r.SummaryWhatIf.Triage.Error == "" || opened != 0 {
+				t.Fatalf("expected fail-closed refusal before openWhatIfTriager; opened=%d triage=%+v", opened, r.SummaryWhatIf)
+			}
+
+			// Explicit --allow-missing-identifying-words allows clean summary.
+			o, _ = mustCode(t, 0, "relevance", "--json", "--what-if-summary", clean, "--what-if-triage", "--allow-missing-identifying-words")
+			r = relevanceReply{}
+			if err := json.Unmarshal([]byte(o), &r); err != nil {
+				t.Fatal(err)
+			}
+			if r.SummaryWhatIf == nil || r.SummaryWhatIf.Triage == nil || r.SummaryWhatIf.Triage.Error != "" || opened != 1 {
+				t.Fatalf("expected clean summary to run with explicit override; opened=%d triage=%+v", opened, r.SummaryWhatIf)
+			}
+
+			// Even with --allow-missing-identifying-words, built-in, letterhead, and Jarvis terms are refused without echoing.
+			basePath := filepath.Join(t.TempDir(), "base.json")
+			if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqWhatIfHeader"},"sections":[]}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			cfgPath := os.Getenv("VANI_CONFIG")
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.KB.Bank = writeBank(t, 0)
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			writeConfig(t, cfgPath, cfg)
+			setFakeJarvis(t, &afJarvisStore{
+				keys:   []string{"given_name", "website"},
+				values: map[string]string{"given_name": "ZqWhatIfJarvis", "website": "https://zqwhatifsite.example"},
+			}, time.Second)
+
+			for _, secret := range []string{"H-1B", "ZqWhatIfHeader", "ZqWhatIfJarvis", "zqwhatifsite.example"} {
+				opened = 0
+				bad := writeDraft(t, "Backend engineering roles for "+secret)
+				o, _ = mustCode(t, 0, "relevance", "--json", "--what-if-summary", bad, "--what-if-triage", "--allow-missing-identifying-words")
+				r = relevanceReply{}
+				if err := json.Unmarshal([]byte(o), &r); err != nil {
+					t.Fatal(err)
+				}
+				if r.SummaryWhatIf == nil || r.SummaryWhatIf.Triage == nil || r.SummaryWhatIf.Triage.Error == "" || opened != 0 {
+					t.Fatalf("secret %q was not refused under --allow-missing-identifying-words: opened=%d triage=%+v", secret, opened, r.SummaryWhatIf)
+				}
+				if strings.Contains(strings.ToLower(r.SummaryWhatIf.Triage.Error), strings.ToLower(secret)) {
+					t.Errorf("refusal echoed matched term %q: %s", secret, r.SummaryWhatIf.Triage.Error)
+				}
+			}
+		})
+	}
 }

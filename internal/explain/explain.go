@@ -53,8 +53,11 @@ type Config struct {
 	// TargetSummary is the user's own non-identifying description of the roles
 	// they want. Required: the catalog is about it, and is keyed to its hash.
 	TargetSummary string
-	MaxTokens     int
-	Timeout       time.Duration
+	// Scrubber, when set, redacts owner-identifying strings from TargetSummary
+	// before it enters the outbound prompt, and fails closed on overflow.
+	Scrubber  *llmbackend.Scrubber
+	MaxTokens int
+	Timeout   time.Duration
 }
 
 // Draft asks p for a reasons catalog for cfg.TargetSummary and returns it
@@ -93,12 +96,17 @@ func Draft(ctx context.Context, p llm.Provider, cfg Config) (jdreasons.Catalog, 
 		return jdreasons.Catalog{}, fmt.Errorf("explain: %w", err)
 	}
 
+	if cfg.Scrubber.Overflow() {
+		return jdreasons.Catalog{}, fmt.Errorf("explain: %w", llmbackend.ErrScrubberOverflow)
+	}
+	promptSummary := cfg.Scrubber.Scrub(summary)
+
 	ctx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 	req := llm.Request{
 		Model:     cfg.Model,
 		System:    systemPrompt,
-		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: "Target roles (written by the job seeker): " + summary}}}},
+		Messages:  []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: "Target roles (written by the job seeker): " + promptSummary}}}},
 		MaxTokens: cfg.MaxTokens,
 	}
 	llmbackend.Shape(p, &req)

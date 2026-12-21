@@ -70,11 +70,16 @@ func (e *env) reasonsDraft(args []string) error {
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
-	p, err := reasonsProvider(ctx, &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr})
+	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return fmt.Errorf("reasons draft: %w", err)
+	}
+	p, err := reasonsProvider(ctx, w)
 	if err != nil {
 		return err
 	}
-	c, err := explain.Draft(ctx, p, explain.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary})
+	c, err := explain.Draft(ctx, p, explain.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, Scrubber: ident.Scrubber()})
 	if err != nil {
 		return err
 	}

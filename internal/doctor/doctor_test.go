@@ -255,3 +255,39 @@ func TestSentBoardsPreservesOrderOnEqualWeights(t *testing.T) {
 		}
 	}
 }
+
+func TestDropsUserScrubsTargetSummaryAndBuildFailsClosedOnOverflow(t *testing.T) {
+	sc := llmbackend.NewScrubber([]string{"ZqDoctorHeader", "zqdoctorjarvis.example"})
+	in := input()
+	dirty := "Applied AI roles for ZqDoctorHeader at zqdoctorjarvis.example"
+
+	// Direct dropsUser call scrubs letterhead and Jarvis terms from TargetSummary.
+	got := dropsUser(dirty, in, in.Drops, sc)
+	for _, secret := range []string{"ZqDoctorHeader", "zqdoctorjarvis.example"} {
+		if strings.Contains(got, secret) {
+			t.Errorf("doctor.dropsUser leaked %q:\n%s", secret, got)
+		}
+	}
+	if !strings.Contains(got, llmbackend.RedactedMask) {
+		t.Errorf("expected redacted mask in dropsUser output:\n%s", got)
+	}
+
+	// Build and Analyze scrub TargetSummary and fail closed on scrubber overflow.
+	rq, err := Build(Config{Model: "m", TargetSummary: dirty, Scrubber: sc}, in)
+	if err != nil {
+		t.Fatalf("Build failed: %v", err)
+	}
+	for _, secret := range []string{"ZqDoctorHeader", "zqdoctorjarvis.example"} {
+		if strings.Contains(rq.Drops.Messages[0].Text(), secret) {
+			t.Errorf("doctor.Build leaked %q:\n%s", secret, rq.Drops.Messages[0].Text())
+		}
+	}
+
+	if _, err := Build(Config{Model: "m", TargetSummary: target, Scrubber: llmbackend.NewFailClosedScrubber()}, in); !errors.Is(err, llmbackend.ErrScrubberOverflow) {
+		t.Fatalf("Build overflow err=%v, want ErrScrubberOverflow", err)
+	}
+	p := &provider{boards: boardsReply, drops: dropsReply}
+	if _, err := Analyze(context.Background(), p, Config{Model: "m", TargetSummary: target, Scrubber: llmbackend.NewFailClosedScrubber()}, in, t0); !errors.Is(err, llmbackend.ErrScrubberOverflow) || len(p.reqs) != 0 {
+		t.Fatalf("Analyze overflow err=%v reqs=%d, want ErrScrubberOverflow and 0 reqs", err, len(p.reqs))
+	}
+}

@@ -69,8 +69,11 @@ type Config struct {
 	// TargetSummary is the owner's own non-identifying description of the
 	// roles wanted (config target_summary): the drop review judges against it.
 	TargetSummary string
-	MaxTokens     int
-	Timeout       time.Duration
+	// Scrubber, when set, redacts owner-identifying strings from TargetSummary
+	// before it enters the drops prompt, and fails closed on overflow.
+	Scrubber  *llmbackend.Scrubber
+	MaxTokens int
+	Timeout   time.Duration
 }
 
 // Input is everything the doctor sends. Each part may be empty; an empty part
@@ -246,7 +249,10 @@ func Build(cfg Config, in Input) (Requests, error) {
 		if track.Blank(cfg.TargetSummary) {
 			return Requests{}, errors.New("doctor: target_summary is empty; dropped postings are judged against it")
 		}
-		r := request(cfg, dropsSystem, dropsUser(cfg.TargetSummary, in, d))
+		if cfg.Scrubber.Overflow() {
+			return Requests{}, fmt.Errorf("doctor: %w", llmbackend.ErrScrubberOverflow)
+		}
+		r := request(cfg, dropsSystem, dropsUser(cfg.TargetSummary, in, d, cfg.Scrubber))
 		rq.Drops = &r
 	}
 	return rq, nil
@@ -353,9 +359,14 @@ func boardsUser(in Input, boards []BoardSignal) string {
 	return sb.String()
 }
 
-func dropsUser(summary string, in Input, drops []DropCase) string {
+func dropsUser(summary string, in Input, drops []DropCase, sc ...*llmbackend.Scrubber) string {
+	var scrubber *llmbackend.Scrubber
+	if len(sc) > 0 {
+		scrubber = sc[0]
+	}
+	cleanSummary := scrubber.Scrub(strings.Join(strings.Fields(summary), " "))
 	var sb strings.Builder
-	fmt.Fprintf(&sb, "Target roles (written by the job seeker): %s\n\n", strings.Join(strings.Fields(summary), " "))
+	fmt.Fprintf(&sb, "Target roles (written by the job seeker): %s\n\n", cleanSummary)
 	if len(in.Rules) > 0 {
 		sb.WriteString("Configured drop rules (a posting is dropped when a slot reads one of these values):\n")
 		for _, r := range in.Rules {

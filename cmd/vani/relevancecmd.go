@@ -35,6 +35,7 @@ func (e *env) cmdRelevance(args []string) error {
 	whatIfTriage := fs.Bool("what-if-triage", false, "with --what-if-summary: opt in to a bounded triage sample on judged postings under the draft summary to measure before-and-after role_fit sensitivity and AUC")
 	whatIfTriageCap := fs.Int("what-if-triage-cap", defaultWhatIfTriageCap, fmt.Sprintf("with --what-if-triage: max judged postings to triage (1..%d)", maxWhatIfTriageCap))
 	whatIfTriageBudget := fs.Float64("what-if-triage-budget-usd", defaultWhatIfTriageBudgetUSD, fmt.Sprintf("with --what-if-triage: max USD spend for this run, also bounded by the daily cap (0..%.2f)", maxWhatIfTriageBudgetUSD))
+	allowMissingWords := fs.Bool(kbAllowMissingFlag, false, "with --what-if-triage: allow triage when tracks/identifying-words.txt is missing or empty (built-in, letterhead, and Jarvis checks still run)")
 	asJSON := e.jsonFlag(fs, `{"relevance","drop_recall","teacher_proxy","drop_agreement","readers","part_auc"} on stdout: the raw counts the tables are built from`)
 	if err := parse(fs, args); err != nil {
 		return err
@@ -175,10 +176,11 @@ func (e *env) cmdRelevance(args []string) error {
 	if *whatIf != "" {
 		ctx, stop := signalContext()
 		triageOpts := whatIfTriageOpts{
-			Enabled:   *whatIfTriage,
-			Cap:       *whatIfTriageCap,
-			BudgetUSD: *whatIfTriageBudget,
-			Timeout:   whatIfTriageTimeout,
+			Enabled:           *whatIfTriage,
+			Cap:               *whatIfTriageCap,
+			BudgetUSD:         *whatIfTriageBudget,
+			Timeout:           whatIfTriageTimeout,
+			AllowMissingWords: *allowMissingWords,
 		}
 		w := e.buildSummaryWhatIf(ctx, sampled, b.snap, *whatIf, triageOpts)
 		stop()

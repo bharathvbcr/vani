@@ -14,6 +14,7 @@ import (
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -471,4 +472,79 @@ func TestSponsorshipSlotCoversWorkAuthorizationNames(t *testing.T) {
 			t.Errorf("%q treated as work authorization", s)
 		}
 	}
+}
+
+func TestDoctorEnforcesUnifiedOwnerIdentityOnTargetSummary(t *testing.T) {
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqDoctorHeader"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, secret := range []string{"ZqDoctorHeader", "ZqDoctorJarvis", "zqdoctorsite.example"} {
+		t.Run("rejects_"+secret, func(t *testing.T) {
+			doctorSetup(t)
+			built := doctorSeams(t, &doctorFake{boards: "echo", drops: "echo"}, 0)
+			setFakeJarvis(t, &afJarvisStore{
+				keys:   []string{"given_name", "website"},
+				values: map[string]string{"given_name": "ZqDoctorJarvis", "website": "https://zqdoctorsite.example"},
+			}, time.Second)
+			cfgPath := os.Getenv("VANI_CONFIG")
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.KB.Bank = writeBank(t, 0)
+			cfg.KB.BaseSelection = basePath
+			cfg.KB.Selections = []string{basePath}
+			cfg.TargetSummary = "ML systems roles for " + secret
+			writeConfig(t, cfgPath, cfg)
+
+			_, e := mustCode(t, 1, "doctor", "--budget-usd", "5")
+			if *built {
+				t.Fatalf("doctor built a provider despite %q in target_summary", secret)
+			}
+			if !strings.Contains(e, "target_summary") || !strings.Contains(e, "nothing is sent") {
+				t.Fatalf("unexpected refusal for %q: %q", secret, e)
+			}
+			if strings.Contains(strings.ToLower(e), strings.ToLower(secret)) {
+				t.Errorf("doctor refusal echoed matched term %q: %q", secret, e)
+			}
+		})
+	}
+
+	t.Run("malformed_letterhead_fails_closed", func(t *testing.T) {
+		doctorSetup(t)
+		built := doctorSeams(t, &doctorFake{boards: "echo", drops: "echo"}, 0)
+		badBase := filepath.Join(t.TempDir(), "bad.json")
+		if err := os.WriteFile(badBase, []byte("{bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := os.Getenv("VANI_CONFIG")
+		cfg, err := config.Load(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg.KB.Bank = writeBank(t, 0)
+		cfg.KB.BaseSelection = badBase
+		cfg.KB.Selections = []string{badBase}
+		writeConfig(t, cfgPath, cfg)
+
+		_, e := mustCode(t, 1, "doctor", "--budget-usd", "5")
+		if *built || !strings.Contains(e, "nothing is sent") {
+			t.Fatalf("expected fail-closed refusal on malformed letterhead; built=%v stderr=%q", *built, e)
+		}
+	})
+
+	t.Run("jarvis_error_fails_closed", func(t *testing.T) {
+		doctorSetup(t)
+		built := doctorSeams(t, &doctorFake{boards: "echo", drops: "echo"}, 0)
+		setFakeJarvis(t, &afJarvisStore{
+			listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down"},
+		}, time.Second)
+
+		_, e := mustCode(t, 1, "doctor", "--budget-usd", "5")
+		if *built || !strings.Contains(e, "nothing is sent") {
+			t.Fatalf("expected fail-closed refusal on Jarvis error; built=%v stderr=%q", *built, e)
+		}
+	})
 }

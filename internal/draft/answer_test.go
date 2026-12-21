@@ -438,3 +438,45 @@ func TestPinnedReadsTheOptionsToo(t *testing.T) {
 		t.Errorf("Validate = %v, want not_drafted", err)
 	}
 }
+
+func TestAnswerMessageScrubsTargetSummaryAndFailsClosedOnOverflow(t *testing.T) {
+	sc := llmbackend.NewScrubber([]string{"ZqAnswerHeader", "zqanswerjarvis.example"})
+	dirty := "Backend roles for ZqAnswerHeader at zqanswerjarvis.example"
+	post := excerpt(answerJob.Description, MaxDescriptionRunes)
+
+	// Direct answerMessage with HasIdentifying omits matching TargetSummary.
+	msgIdent := answerMessage(answerJob, twoQ().Questions, post, answerKB(), dirty, sc.MatchesOwner)
+	for _, secret := range []string{"ZqAnswerHeader", "zqanswerjarvis.example"} {
+		if strings.Contains(msgIdent, secret) {
+			t.Errorf("answerMessage(HasIdentifying) leaked %q:\n%s", secret, msgIdent)
+		}
+	}
+	if !strings.Contains(msgIdent, "Shipped Python services for 4 years") {
+		t.Errorf("answerMessage disturbed trusted evidence:\n%s", msgIdent)
+	}
+
+	// Drafter.Answer with Scrubber scrubs TargetSummary before transport.
+	p := answerReply(okReply)
+	d, err := New(p, Config{Model: "m", TargetSummary: dirty, Scrubber: sc, Timeout: 2 * time.Second}, answerKB())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := d.Answer(context.Background(), twoQ()); err != nil {
+		t.Fatalf("Answer failed: %v", err)
+	}
+	sent := p.reqs[0].Messages[0].Text()
+	for _, secret := range []string{"ZqAnswerHeader", "zqanswerjarvis.example"} {
+		if strings.Contains(sent, secret) {
+			t.Errorf("Drafter.Answer leaked %q:\n%s", secret, sent)
+		}
+	}
+	if !strings.Contains(sent, "Shipped Python services for 4 years") {
+		t.Errorf("Drafter.Answer disturbed trusted evidence:\n%s", sent)
+	}
+
+	// Overflowing scrubber fails closed before any provider call.
+	dOverflow := &Drafter{p: answerReply(okReply), cfg: Config{Model: "m", TargetSummary: "Backend roles", Timeout: 2 * time.Second}, kb: answerKB(), scrubber: llmbackend.NewFailClosedScrubber()}
+	if _, err := dOverflow.Answer(context.Background(), twoQ()); !errors.Is(err, llmbackend.ErrScrubberOverflow) {
+		t.Fatalf("Answer overflow err=%v, want ErrScrubberOverflow", err)
+	}
+}

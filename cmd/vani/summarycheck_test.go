@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 )
 
 // The identifying term of these tests is synthetic (kbTestOwnWord), listed in a
@@ -413,4 +414,60 @@ func TestConfigRejectsAnOutOfRangeStaleLimit(t *testing.T) {
 			t.Errorf("stale_after_days %d: %v", d, err)
 		}
 	}
+}
+
+func TestCheckPromptSummaryEnforcesUnifiedOwnerIdentity(t *testing.T) {
+	basePath := filepath.Join(t.TempDir(), "base.json")
+	if err := os.WriteFile(basePath, []byte(`{"header":{"name":"ZqSummaryHeader","email":"zqheader@example.org"},"sections":[]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	setFakeJarvis(t, &afJarvisStore{
+		keys:   []string{"given_name", "website"},
+		values: map[string]string{"given_name": "ZqSummaryJarvis", "website": "https://zqsummarysite.example"},
+	}, time.Second)
+
+	for _, secret := range []string{"ZqSummaryHeader", "ZqSummaryJarvis", "zqsummarysite.example"} {
+		t.Run("rejects_"+secret, func(t *testing.T) {
+			summary := "ML systems engineering roles for " + secret
+			_, stateDir, cfg := summaryConfig(t, summary, kbTestOwnWord)
+			cfg.KB.BaseSelection = basePath
+			err := checkPromptSummary(cfg, stateDir, false)
+			if err == nil {
+				t.Fatalf("checkPromptSummary accepted summary containing %q", secret)
+			}
+			if strings.Contains(strings.ToLower(err.Error()), strings.ToLower(secret)) || strings.Contains(err.Error(), summary) {
+				t.Errorf("checkPromptSummary error echoed matched term or summary: %v", err)
+			}
+		})
+	}
+
+	t.Run("clean_passes", func(t *testing.T) {
+		_, stateDir, cfg := summaryConfig(t, cleanSummary, kbTestOwnWord)
+		cfg.KB.BaseSelection = basePath
+		if err := checkPromptSummary(cfg, stateDir, false); err != nil {
+			t.Fatalf("checkPromptSummary rejected clean summary: %v", err)
+		}
+	})
+
+	t.Run("malformed_letterhead_fails_closed", func(t *testing.T) {
+		badBase := filepath.Join(t.TempDir(), "bad.json")
+		if err := os.WriteFile(badBase, []byte("{bad"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, stateDir, cfg := summaryConfig(t, cleanSummary, kbTestOwnWord)
+		cfg.KB.BaseSelection = badBase
+		if err := checkPromptSummary(cfg, stateDir, false); err == nil {
+			t.Fatal("checkPromptSummary succeeded on malformed letterhead, want fail-closed error")
+		}
+	})
+
+	t.Run("jarvis_error_fails_closed", func(t *testing.T) {
+		setFakeJarvis(t, &afJarvisStore{
+			listErr: &jarvisio.Error{Code: jarvisio.CodeUnavailable, Message: "jarvis down"},
+		}, time.Second)
+		_, stateDir, cfg := summaryConfig(t, cleanSummary, kbTestOwnWord)
+		if err := checkPromptSummary(cfg, stateDir, false); err == nil {
+			t.Fatal("checkPromptSummary succeeded when Jarvis failed, want fail-closed error")
+		}
+	})
 }

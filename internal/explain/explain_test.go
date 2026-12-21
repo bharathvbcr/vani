@@ -11,6 +11,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 )
 
 type stream struct {
@@ -124,5 +125,41 @@ func TestDraftErrors(t *testing.T) {
 	boom := errors.New("boom")
 	if _, err := Draft(context.Background(), &provider{err: boom}, ok); !errors.Is(err, boom) {
 		t.Errorf("err = %v, want wrapped boom", err)
+	}
+}
+
+func TestDraftScrubsTargetSummaryAndFailsClosedOnOverflow(t *testing.T) {
+	sc := llmbackend.NewScrubber([]string{"ZqExplainHeader", "zqexplainjarvis.example"})
+	p := &provider{text: reply(2)}
+	_, err := Draft(context.Background(), p, Config{
+		Model:         "m",
+		TargetSummary: "ML systems roles for ZqExplainHeader at zqexplainjarvis.example",
+		Scrubber:      sc,
+	})
+	if err != nil {
+		t.Fatalf("Draft failed: %v", err)
+	}
+	if len(p.reqs) != 1 {
+		t.Fatalf("got %d requests, want 1", len(p.reqs))
+	}
+	msg := p.reqs[0].Messages[0].Text()
+	for _, secret := range []string{"ZqExplainHeader", "zqexplainjarvis.example"} {
+		if strings.Contains(msg, secret) {
+			t.Errorf("explain.Draft leaked %q in outbound prompt:\n%s", secret, msg)
+		}
+	}
+	if !strings.Contains(msg, llmbackend.RedactedMask) {
+		t.Errorf("expected redacted mask in prompt:\n%s", msg)
+	}
+
+	// Overflowing scrubber must fail closed before calling the provider.
+	p2 := &provider{text: reply(2)}
+	_, err = Draft(context.Background(), p2, Config{
+		Model:         "m",
+		TargetSummary: target,
+		Scrubber:      llmbackend.NewFailClosedScrubber(),
+	})
+	if !errors.Is(err, llmbackend.ErrScrubberOverflow) || len(p2.reqs) != 0 {
+		t.Fatalf("overflow: err=%v reqs=%d, want ErrScrubberOverflow and 0 reqs", err, len(p2.reqs))
 	}
 }

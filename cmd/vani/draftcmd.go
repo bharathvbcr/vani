@@ -12,6 +12,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/kbsync"
@@ -114,12 +115,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 		return draft.Result{}, code, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
 		return draft.Result{}, codeConfig, err
-	}
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
-		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -129,6 +127,16 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
 	}
 	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
+		return draft.Result{}, codeConfig, err
+	}
+	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
+	}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return draft.Result{}, codeConfig, err
@@ -137,7 +145,7 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	if err != nil {
 		return draft.Result{}, code, err
 	}
-	d, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, hasIdentifying)
+	d, code, err := e.drafterWithIdentifying(ctx, cfg, p, 0, combineIdentifyingMatchers(hasIdentifying, ident.HasIdentifying), ident.Scrubber())
 	if err != nil {
 		return draft.Result{}, code, err
 	}
@@ -157,16 +165,28 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 // configured) and builds a drafter on p. timeout 0 is the package default. On
 // failure it returns the reply code to report.
 func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration) (*draft.Drafter, string, error) {
-	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
+	jarvisValues, err := loadJarvisContactMap(ctx)
+	if err != nil {
+		return nil, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
+	}
+	ident, err := loadOwnerIdentityWithJarvisStrings(cfg, e.stateDir, jarvisContactStrings(jarvisValues))
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	hasIdentifying, code, err := e.identifyingMatcherFor(cfg, "draft", jarvisValues)
 	if err != nil {
 		return nil, code, err
 	}
-	return e.drafterWithIdentifying(ctx, cfg, p, timeout, hasIdentifying)
+	return e.drafterWithIdentifying(ctx, cfg, p, timeout, combineIdentifyingMatchers(hasIdentifying, ident.HasIdentifying), ident.Scrubber())
 }
 
 // drafterWithIdentifying builds a drafter with a preloaded identifying-word
 // matcher so callers such as `vani suggest` share one Jarvis contact load.
-func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
+func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool, scrubber ...*llmbackend.Scrubber) (*draft.Drafter, string, error) {
+	var sc *llmbackend.Scrubber
+	if len(scrubber) > 0 {
+		sc = scrubber[0]
+	}
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
@@ -187,7 +207,7 @@ func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p l
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying}, evidence)
+	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying, Scrubber: sc}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

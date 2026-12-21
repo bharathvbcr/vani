@@ -694,3 +694,47 @@ func TestFromResolvedDropsBlockedBlocksAndLocations(t *testing.T) {
 		t.Error("a location or an unresolved claim leaked into evidence")
 	}
 }
+
+func TestUserMessageScrubsTargetSummaryAndFailsClosedOnOverflow(t *testing.T) {
+	sc := llmbackend.NewScrubber([]string{"ZqDraftHeader", "zqdraftjarvis.example"})
+	dirty := "ML inference roles for ZqDraftHeader at zqdraftjarvis.example"
+	req := request()
+	post := excerpt(req.Job.Description, MaxDescriptionRunes)
+
+	// Direct userMessage with HasIdentifying omits matching TargetSummary.
+	msgIdent := userMessage(req, post, false, kb(), dirty, "", sc.MatchesOwner)
+	for _, secret := range []string{"ZqDraftHeader", "zqdraftjarvis.example"} {
+		if strings.Contains(msgIdent, secret) {
+			t.Errorf("userMessage(HasIdentifying) leaked %q:\n%s", secret, msgIdent)
+		}
+	}
+	// Trusted evidence bullets remain intact.
+	if !strings.Contains(msgIdent, "speculative decoding") {
+		t.Errorf("userMessage disturbed trusted evidence:\n%s", msgIdent)
+	}
+
+	// Drafter.Draft with Scrubber scrubs TargetSummary before transport.
+	p := &provider{text: "I want to work on inference at Modal."}
+	d, err := New(p, Config{Model: "m", TargetSummary: dirty, Scrubber: sc}, kb())
+	if err != nil {
+		t.Fatalf("New failed: %v", err)
+	}
+	if _, err := d.Draft(context.Background(), req); err != nil {
+		t.Fatalf("Draft failed: %v", err)
+	}
+	sent := p.reqs[0].Messages[0].Text()
+	for _, secret := range []string{"ZqDraftHeader", "zqdraftjarvis.example"} {
+		if strings.Contains(sent, secret) {
+			t.Errorf("Drafter.Draft leaked %q:\n%s", secret, sent)
+		}
+	}
+	if !strings.Contains(sent, "speculative decoding") {
+		t.Errorf("Drafter.Draft disturbed trusted evidence:\n%s", sent)
+	}
+
+	// Overflowing scrubber fails closed before any provider call.
+	p2 := &provider{text: "ok"}
+	if _, err := New(p2, Config{Model: "m", TargetSummary: "ML roles", Scrubber: llmbackend.NewFailClosedScrubber()}, kb()); !errors.Is(err, llmbackend.ErrScrubberOverflow) || len(p2.reqs) != 0 {
+		t.Fatalf("New overflow err=%v reqs=%d, want ErrScrubberOverflow and 0 reqs", err, len(p2.reqs))
+	}
+}

@@ -79,6 +79,10 @@ func checkMotivationNotesOwner(ctx context.Context, cfg config.Config, stateDir,
 // flag the kb_match path already takes; the built-in list is still applied),
 // refuse as a found term does. An empty summary carries nothing to check.
 func checkPromptSummary(cfg config.Config, stateDir string, allowMissing bool) error {
+	return checkPromptSummaryWithIdentity(cfg, stateDir, allowMissing, nil)
+}
+
+func checkPromptSummaryWithIdentity(cfg config.Config, stateDir string, allowMissing bool, ident *ownerIdentity) error {
 	if track.Blank(cfg.TargetSummary) {
 		return nil
 	}
@@ -98,6 +102,18 @@ func checkPromptSummary(cfg config.Config, stateDir string, allowMissing bool) e
 	if n := len(w.Found(cfg.TargetSummary)); n > 0 {
 		return fmt.Errorf("%w: contains %d term(s) from the identifying-words list (the terms are not shown); no model prompt is built from it. Edit target_summary in the config to describe the roles without them, or apply a track whose summary is clean (vani track use)",
 			errTargetSummary, n)
+	}
+	if ident == nil {
+		jctx, cancel, store := resolveOwnerIdentityStore(context.Background())
+		defer cancel()
+		ident, err = loadOwnerIdentity(jctx, cfg, stateDir, store)
+		if err != nil {
+			return fmt.Errorf("%w: owner identity cannot be read (%v), so the summary cannot be checked; no model prompt is built from it until it can be read", errTargetSummary, err)
+		}
+	}
+	if ident.HasIdentifying(cfg.TargetSummary) {
+		return fmt.Errorf("%w: contains an owner-identifying term (the term is not shown); no model prompt is built from it. Edit target_summary in the config to describe the roles without them, or apply a track whose summary is clean (vani track use)",
+			errTargetSummary)
 	}
 	return nil
 }

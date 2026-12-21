@@ -148,6 +148,9 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	if err := r.Validate(); err != nil {
 		return AnswerResult{}, err
 	}
+	if d.scrubber.Overflow() {
+		return AnswerResult{}, fail(CodeProvider, "%w", llmbackend.ErrScrubberOverflow)
+	}
 	for i, q := range r.Questions {
 		if leaksPersonalText(q.Label, d.hasIdent) {
 			return AnswerResult{}, &Error{Code: CodeNotDrafted, Category: fieldtriage.Fact, Err: fmt.Errorf("draft: question %d contains personal or identifying data, which Vani never answers; answer it yourself", i+1)}
@@ -202,7 +205,8 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 	for k, i := range sent {
 		qs[k] = r.Questions[i]
 	}
-	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, d.cfg.TargetSummary, d.hasIdent)}}}
+	cleanTarget := scrubTarget(d.cfg.TargetSummary, d.scrubber, d.hasIdent)
+	user := llm.Message{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: answerMessage(r.Job, qs, post, ev, cleanTarget, d.hasIdent)}}}
 	req := llm.Request{Model: d.cfg.Model, System: answerSystemPrompt, Messages: []llm.Message{user}, MaxTokens: maxAnswerTokens(len(sent))}
 	shape(d.p, &req)
 	text, err := d.rawTurn(ctx, req)
@@ -211,7 +215,7 @@ func (d *Drafter) Answer(ctx context.Context, r AnswerRequest) (AnswerResult, er
 		return AnswerResult{}, withTurns(err, 1)
 	}
 
-	seeker := []string{d.cfg.TargetSummary}
+	seeker := []string{cleanTarget}
 	for _, e := range ev {
 		seeker = append(seeker, e.Title, e.Org, e.Dates)
 		seeker = append(seeker, e.Bullets...)
@@ -245,7 +249,7 @@ func answerMessage(job Job, qs []Question, post postingText, ev []Evidence, targ
 	}
 	job = scrubJob(job, hi)
 	var b strings.Builder
-	if t := strings.TrimSpace(target); t != "" {
+	if t := scrubTarget(target, nil, hi); t != "" {
 		fmt.Fprintf(&b, "Target roles (written by the seeker): %s\n\n", t)
 	}
 	fmt.Fprintf(&b, "Answer questions q1 to q%d. A text answer is at most %d words.\n\n", len(qs), MaxFactWords)
