@@ -163,6 +163,25 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 	}
 	if mismatch {
 		m := 1 - clamp01(w.Mismatch)*fitConf
+		if _, calibrated := w.calibrated("role_fit", in.RoleFit); !calibrated && !excluded {
+			if temper := clamp01(w.UncalibratedMismatchTemper); temper > 0 {
+				var wSum, vSum float64
+				var n int
+				for _, idx := range [...]int{1, 2, 4} {
+					if parts[idx].known && parts[idx].weight > 0 {
+						wSum += parts[idx].weight
+						vSum += parts[idx].weight * clamp01(parts[idx].value)
+						n++
+					}
+				}
+				if n >= 2 && wSum > 0 {
+					if avg := vSum / wSum; avg > mismatchCorroborationFloor {
+						corrob := clamp01((avg - mismatchCorroborationFloor) / (1 - mismatchCorroborationFloor))
+						m = 1 - clamp01(w.Mismatch)*fitConf*(1-temper*corrob)
+					}
+				}
+			}
+		}
 		for _, f := range levelPens {
 			if f < m {
 				m = f
@@ -213,6 +232,8 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 			assumed = unknownAgeHalfLives * half
 		}
 		fresh = floor + (1-floor)*math.Exp2(-(float64(max(in.SeenDays, 0))+assumed)/half)
+	case in.UndatedBoard:
+		fresh = floor + (1-floor)*math.Exp2(-undatedBoardNoSeenHalfLives)
 	}
 	fresh = clamp01(fresh)
 

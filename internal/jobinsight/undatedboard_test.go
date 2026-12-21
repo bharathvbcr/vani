@@ -205,12 +205,17 @@ func TestUndatedBoardEndToEndWithRankContext(t *testing.T) {
 	}
 }
 
-func TestUndatedBoardWithoutSeenKnownKeepsFloor(t *testing.T) {
+func TestUndatedBoardWithoutSeenKnownUsesConservativeFallback(t *testing.T) {
 	w := DefaultWeights()
+	day0 := ScoreWith(undatedBoardInputs(0), w).Fresh
 	in := undatedBoardInputs(0)
 	in.SeenKnown = false
+	if got := ScoreWith(in, w).Fresh; !(got > w.FreshFloor && got < day0) {
+		t.Errorf("UndatedBoard without SeenKnown: fresh %.4f, want strictly between FreshFloor %.4f and day-0 SeenKnown %.4f", got, w.FreshFloor, day0)
+	}
+	in.UndatedBoard = false
 	if got := ScoreWith(in, w).Fresh; got != w.FreshFloor {
-		t.Errorf("UndatedBoard without SeenKnown: fresh %.4f, want FreshFloor %.4f", got, w.FreshFloor)
+		t.Errorf("isolated without SeenKnown or UndatedBoard: fresh %.4f, want FreshFloor %.4f", got, w.FreshFloor)
 	}
 	for _, seen := range []int{-5, math.MaxInt32, math.MaxInt} {
 		r := ScoreWith(undatedBoardInputs(seen), w)
