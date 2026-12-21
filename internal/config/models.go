@@ -20,6 +20,9 @@ type LLMModelChoice struct {
 type LLMProviderChoice struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
+	// Host is the provider's default API hostname, added to allowed_hosts when
+	// the provider is selected through ApplyModelSelection.
+	Host string `json:"host,omitempty"`
 	// KeychainService is the login Keychain item the app passes the key from;
 	// empty for anthropic, whose key anthropic-account supplies.
 	KeychainService string           `json:"keychain_service,omitempty"`
@@ -36,12 +39,12 @@ type LLMProviderChoice struct {
 //     (aistudio.google.com/docs/pricing, read 2026-11-17), which are also the
 //     conservative Gemini defaults (GeminiInputNanoUSD).
 var llmProviders = []LLMProviderChoice{
-	{ID: "anthropic", Label: "Claude (Manvi)", Models: []LLMModelChoice{
+	{ID: "anthropic", Label: "Claude (Manvi)", Host: "api.anthropic.com", Models: []LLMModelChoice{
 		{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", InputNanoUSD: 4000, OutputNanoUSD: 20000},
 		{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", InputNanoUSD: 2000, OutputNanoUSD: 10000},
 		{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5", InputNanoUSD: 500, OutputNanoUSD: 2500},
 	}},
-	{ID: "gemini", Label: "Google AI Studio", KeychainService: KeychainGemini, KeyEnvs: GeminiKeyEnvs, Models: []LLMModelChoice{
+	{ID: "gemini", Label: "Google AI Studio", Host: "generativelanguage.googleapis.com", KeychainService: KeychainGemini, KeyEnvs: GeminiKeyEnvs, Models: []LLMModelChoice{
 		{ID: "gemini-4-hydrogen", Label: "Gemini 4 Hydrogen", InputNanoUSD: 1500, OutputNanoUSD: 7500},
 	}},
 }
@@ -150,6 +153,9 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 	// two models' rates, so the triage tier is never under-metered.
 	c.LLM.InputNanoUSDPerToken = max(m.InputNanoUSD, t.InputNanoUSD)
 	c.LLM.OutputNanoUSDPerToken = max(m.OutputNanoUSD, t.OutputNanoUSD)
+	if p.Host != "" && !slices.Contains(c.AllowedHosts, p.Host) {
+		c.AllowedHosts = append(c.AllowedHosts, p.Host)
+	}
 	return nil
 }
 

@@ -161,3 +161,26 @@ func TestEveryOfferedModelIsPricedAndOwnedByItsProvider(t *testing.T) {
 		}
 	}
 }
+
+func TestLLMSwitchAddsProviderHostOnce(t *testing.T) {
+	c := liveShape(t)
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "gemini", Model: "gemini-4-hydrogen"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.AllowedHosts, "generativelanguage.googleapis.com") {
+		t.Errorf("AllowedHosts missing gemini host: %v", c.AllowedHosts)
+	}
+	n := len(c.AllowedHosts)
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "gemini", Model: "gemini-4-hydrogen"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AllowedHosts) != n {
+		t.Errorf("gemini host added twice: %v", c.AllowedHosts)
+	}
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "anthropic", Model: "claude-opus-5-5"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.AllowedHosts, "api.anthropic.com") {
+		t.Errorf("AllowedHosts missing anthropic host: %v", c.AllowedHosts)
+	}
+}
