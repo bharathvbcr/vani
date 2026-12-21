@@ -52,8 +52,9 @@ func TestRunNamesTheOpenRouterBackendAfterItsModel(t *testing.T) {
 	}
 	r, warn = runnerFor(t, cfg, t.TempDir())
 	rt = r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "llm" || rt.Shadow == nil || rt.Shadow.Name() != "d1-ultra" {
-		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, rt.Shadow, warn)
+	sh := wiredShadow(r)
+	if got := strings.Join(rt.Backends(), ","); got != "llm" || sh == nil || sh.Name() != "d1-ultra" {
+		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, sh, warn)
 	}
 }
 

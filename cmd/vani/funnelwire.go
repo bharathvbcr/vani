@@ -2,9 +2,13 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -58,6 +62,15 @@ func triageModelID(cfg config.Config) string {
 			h.Write([]byte(o.Description))
 		}
 	}
+	if cfg.Decide.EscalateEnabled() {
+		h.Write([]byte{0})
+		h.Write([]byte("escalate=on;below_p=" + strconv.FormatFloat(cfg.Decide.EscalateBelowP(), 'g', -1, 64) +
+			";max_per_run=" + strconv.Itoa(cfg.Decide.EscalateMaxPerRun())))
+	}
+	if cfg.Decide.Local != nil && cfg.Decide.Local.Server != nil {
+		h.Write([]byte{0})
+		h.Write([]byte("local_gguf=" + localCheckpointDigest(cfg.Decide.Local.Server.ModelPath)))
+	}
 	lappi := "off"
 	if l := cfg.Decide.Lappi; l != nil {
 		lappi = "shadow"
@@ -77,8 +90,50 @@ func triageModelID(cfg config.Config) string {
 	if p := cfg.Decide.ProviderID(); p != config.DecisionOpenRouter {
 		dm = p + ":" + cfg.Decide.DecisionModel()
 	}
-	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.Model, lappi,
+	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
 		hex.EncodeToString(h.Sum(nil))[:12])
+}
+
+// localCheckpointDigest returns a fast content digest for the GGUF checkpoint
+// at modelPath so ReadCache keys change when a local checkpoint is updated.
+// Files up to 4 MiB are hashed whole; larger files hash exact byte size plus
+// the first 2 MiB (GGUF header/metadata/tensor index) and last 2 MiB.
+func localCheckpointDigest(modelPath string) string {
+	const fullLimit = 4 << 20
+	const edgeBytes = 2 << 20
+	if modelPath == "" {
+		return "none"
+	}
+	f, err := os.Open(modelPath)
+	if err != nil {
+		return "missing:" + modelPath
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "missing:" + modelPath
+	}
+	size := st.Size()
+	h := sha256.New()
+	var szBuf [8]byte
+	binary.LittleEndian.PutUint64(szBuf[:], uint64(size))
+	h.Write(szBuf[:])
+	if size <= fullLimit {
+		if _, err := io.Copy(h, f); err != nil {
+			return "unreadable:" + modelPath
+		}
+	} else {
+		if _, err := io.CopyN(h, f, edgeBytes); err != nil {
+			return "unreadable:" + modelPath
+		}
+		if _, err := f.Seek(size-edgeBytes, io.SeekStart); err != nil {
+			return "unreadable:" + modelPath
+		}
+		if _, err := io.CopyN(h, f, edgeBytes); err != nil {
+			return "unreadable:" + modelPath
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // notesSpend is the notes' own daily cap, or nil when OpenRouter is not in use

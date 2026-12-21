@@ -182,6 +182,16 @@ func (r *Runner) emit(ctx context.Context, key posting.Key, st posting.Status, r
 // error returns immediately and leaves the record at the last status that
 // was successfully recorded.
 func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
+	var (
+		triaged        bool
+		triagedPosting posting.Posting
+		triagedAns     decide.Answer
+	)
+	defer func() {
+		if triaged && r.OnTriaged != nil {
+			r.OnTriaged(triagedPosting, triagedAns)
+		}
+	}()
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -243,6 +253,11 @@ func (r *Runner) Advance(ctx context.Context, key posting.Key) error {
 			}
 			if err := r.emit(ctx, key, st, reason, ann); err != nil {
 				return err
+			}
+			if rd.askedBackend {
+				triaged = true
+				triagedPosting = rec.Posting
+				triagedAns = rd.ans
 			}
 			if st == posting.Dropped {
 				return nil
@@ -467,6 +482,9 @@ func shadowAnnotations(slot string, primaryAnswered bool, primaryValue string, s
 	if m := slotModel(sh); m != "" {
 		ann[pre+ledger.AnnTriageSuffixShadowModel] = m
 	}
+	if mode := slotShadowMode(sh); mode != "" {
+		ann[pre+ledger.AnnTriageSuffixShadowMode] = mode
+	}
 	if sh.Reading == decide.Answered {
 		ann[pre+ledger.AnnTriageSuffixShadow] = sh.Value
 		if primaryAnswered && primaryValue != sh.Value {
@@ -515,6 +533,33 @@ func TagModel(detail, model string) string {
 func slotModel(sr decide.SlotReading) string {
 	for _, part := range strings.Split(sr.Detail, ";") {
 		if m, ok := strings.CutPrefix(strings.TrimSpace(part), modelTag); ok {
+			return m
+		}
+	}
+	return ""
+}
+
+// shadowModeTag prefixes the Detail part that names the shadow sampling mode.
+const shadowModeTag = "shadow_mode="
+
+// TagShadowMode returns detail with a "shadow_mode=<mode>" part appended, which
+// shadowAnnotations records as triage.<slot>.shadow_mode.
+func TagShadowMode(detail, mode string) string {
+	if mode == "" || strings.ContainsFunc(mode, func(r rune) bool {
+		return r == ';' || r == '=' || unicode.IsSpace(r) || unicode.IsControl(r)
+	}) {
+		return detail
+	}
+	if detail != "" {
+		detail += ";"
+	}
+	return detail + shadowModeTag + mode
+}
+
+// slotShadowMode is the mode a TagShadowMode tag on sr names, or "".
+func slotShadowMode(sr decide.SlotReading) string {
+	for _, part := range strings.Split(sr.Detail, ";") {
+		if m, ok := strings.CutPrefix(strings.TrimSpace(part), shadowModeTag); ok {
 			return m
 		}
 	}
