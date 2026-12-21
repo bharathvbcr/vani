@@ -49,11 +49,14 @@ type Target struct {
 	// surface last showed the posting. Nil means none were recorded and the
 	// caller scores the posting now.
 	Scores *feedback.Scores
-	// Source and PSelect are the audit's sampling stratum and inclusion
-	// probability of a judgment (eval.Entry). A judgment drawn by the audit has
-	// both; a manual one, a mark and an impression have neither.
-	Source  string
-	PSelect float64
+	// Source, PSelect, and DrawPool are the audit's sampling stratum,
+	// inclusion probability, and draw-time stratum pool size of a judgment
+	// (eval.Entry). A judgment drawn by the audit has Source and PSelect
+	// (and DrawPool when recorded); a manual one, a mark and an impression
+	// have none.
+	Source   string
+	PSelect  float64
+	DrawPool int `json:"draw_pool,omitempty"`
 	// Cell optionally overrides CellOf(Source) for post-stratification when a
 	// sampled audit label's drop class was renamed after the label was drawn.
 	// Empty falls back to CellOf(Source). Must be empty on unsampled targets.
@@ -280,7 +283,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			}
 			continue
 		}
-		t := Target{Judged: true, Signal: SignalJudged, Scores: scores(k), Source: e.Source, PSelect: e.PSelect}
+		t := Target{Judged: true, Signal: SignalJudged, Scores: scores(k), Source: e.Source, PSelect: e.PSelect, DrawPool: e.DrawPool}
 		switch v {
 		case "yes":
 			t.Grade = GradeYes

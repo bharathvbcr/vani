@@ -685,9 +685,10 @@ type auditJSON struct {
 }
 
 type auditPickJSON struct {
-	Key     posting.Key `json:"key"`
-	Stratum string      `json:"stratum"`
-	PSelect float64     `json:"p_select"`
+	Key      posting.Key `json:"key"`
+	Stratum  string      `json:"stratum"`
+	PSelect  float64     `json:"p_select"`
+	DrawPool int         `json:"draw_pool,omitempty"`
 	// Listed is a sampled pre-ledger drop's listed fields (no description):
 	// such a pick is no ledger row, so a screen has no jobs row to read them
 	// from. Absent for a ledger pick.
@@ -749,7 +750,7 @@ func (e *env) cmdAudit(args []string) error {
 			out.Seed = d.seed
 			out.Timings = append(out.Timings, d.timings...)
 			for _, p := range d.picks {
-				pj := auditPickJSON{Key: p.Key, Stratum: p.Source, PSelect: p.PSelect}
+				pj := auditPickJSON{Key: p.Key, Stratum: p.Source, PSelect: p.PSelect, DrawPool: p.DrawPool}
 				if r, ok := d.prefilter[p.Key]; ok {
 					pj.Listed = &auditListedJSON{ATS: r.ATS, Company: r.Company, Title: r.Title, Location: r.Location}
 				} else if !*blind {
@@ -851,6 +852,7 @@ func (e *env) cmdAuditAnswer(args []string) error {
 	reason := fs.String("reason", "", "with --verdict maybe or no: the one factor that kept it from a yes ("+strings.Join(eval.WouldApplyReasons, ", ")+")")
 	source := fs.String("source", "", "the stratum the posting was drawn from (with --p-select)")
 	p := fs.Float64("p-select", 0, "the posting's inclusion probability in that draw (with --source)")
+	drawPool := fs.Int("draw-pool", 0, "the stratum's unlabelled pool size at draw time (optional, with --source and --p-select)")
 	seed := fs.String("seed", "", "draw to look the stratum up in (default: this ISO week)")
 	scored := fs.Int("scored", eval.AuditScored, "scored quota of that draw")
 	dropped := fs.Int("dropped", eval.AuditDropped, "dropped quota of that draw")
@@ -875,22 +877,26 @@ func (e *env) cmdAuditAnswer(args []string) error {
 		return usagef("audit answer: --reason %q must be one of %s", *reason, strings.Join(eval.WouldApplyReasons, ", "))
 	case given["source"] != given["p-select"]:
 		return usagef("audit answer: --source and --p-select go together")
-	case *shown && (given["source"] || given["seed"]):
-		return usagef("audit answer: --shown takes the stratum from the impression log; leave out --source, --p-select and --seed")
+	case given["draw-pool"] && !given["source"]:
+		return usagef("audit answer: --draw-pool requires --source and --p-select")
+	case *drawPool < 0:
+		return usagef("audit answer: --draw-pool %d must be >= 0", *drawPool)
+	case *shown && (given["source"] || given["seed"] || given["draw-pool"]):
+		return usagef("audit answer: --shown takes the stratum from the impression log; leave out --source, --p-select, --draw-pool and --seed")
 	}
 	o := cells.quotas(fs, eval.AuditQuotas{Scored: *scored, Dropped: *dropped, Closed: *closed})
 	if err := checkAuditDraw(o.q, *seed); err != nil {
 		return err
 	}
-	src, prob, explicit := *source, *p, given["source"]
+	src, prob, dp, explicit := *source, *p, *drawPool, given["source"]
 	if *shown {
 		var err error
-		if src, prob, err = e.shownSampling(posting.Key(*key)); err != nil {
+		if src, prob, dp, err = e.shownSampling(posting.Key(*key)); err != nil {
 			return err
 		}
 		explicit = true
 	}
-	reply, err := e.answerAudit(posting.Key(*key), *verdict, *reason, src, prob, explicit, *seed, o, *labels)
+	reply, err := e.answerAudit(posting.Key(*key), *verdict, *reason, src, prob, dp, explicit, *seed, o, *labels)
 	return e.reply(*asJSON, reply, err, func() {
 		why := ""
 		if reply.Reason != "" {
@@ -905,10 +911,10 @@ func (e *env) cmdAuditAnswer(args []string) error {
 // impression that carried both (an Explore pick or an audit card, drawn with a
 // known probability), else eval.SourceManual with none. An impression log that
 // cannot be read is an error: guessing "manual" would drop a real stratum.
-func (e *env) shownSampling(k posting.Key) (source string, p float64, err error) {
+func (e *env) shownSampling(k posting.Key) (source string, p float64, drawPool int, err error) {
 	shown, err := feedback.ReadImpressions(e.stateDir)
 	if err != nil {
-		return "", 0, fmt.Errorf("audit answer --shown: read impressions: %w", err)
+		return "", 0, 0, fmt.Errorf("audit answer --shown: read impressions: %w", err)
 	}
 	best := -1
 	for i, im := range shown.Rows {
@@ -920,27 +926,28 @@ func (e *env) shownSampling(k posting.Key) (source string, p float64, err error)
 		}
 	}
 	if best < 0 {
-		return eval.SourceManual, 0, nil
+		return eval.SourceManual, 0, 0, nil
 	}
-	return shown.Rows[best].Source, shown.Rows[best].PSelect, nil
+	return shown.Rows[best].Source, shown.Rows[best].PSelect, shown.Rows[best].DrawPool, nil
 }
 
 // auditAnswerJSON is what `audit answer --json` reports: the label written.
 type auditAnswerJSON struct {
-	Key     posting.Key `json:"key"`
-	Verdict string      `json:"verdict"`
-	Reason  string      `json:"reason,omitempty"`
-	Stratum string      `json:"stratum"`
-	PSelect float64     `json:"p_select"`
+	Key      posting.Key `json:"key"`
+	Verdict  string      `json:"verdict"`
+	Reason   string      `json:"reason,omitempty"`
+	Stratum  string      `json:"stratum"`
+	PSelect  float64     `json:"p_select"`
+	DrawPool int         `json:"draw_pool,omitempty"`
 }
 
 // answerAudit writes one would_apply label (see cmdAuditAnswer), with its
-// reason when one is given. explicit says source and p came from the caller;
-// otherwise they are the draw's.
-func (e *env) answerAudit(k posting.Key, verdict, reason, source string, p float64, explicit bool, seed string, o overlays, labels string) (auditAnswerJSON, error) {
+// reason when one is given. explicit says source, p, and drawPool came from
+// the caller; otherwise they are the draw's.
+func (e *env) answerAudit(k posting.Key, verdict, reason, source string, p float64, drawPool int, explicit bool, seed string, o overlays, labels string) (auditAnswerJSON, error) {
 	var s *eval.Store
 	var find func(posting.Key) (ledger.Record, bool)
-	src, prob := source, p
+	src, prob, dp := source, p, drawPool
 	if explicit {
 		var err error
 		if s, err = e.openEvalStore(labels); err != nil {
@@ -968,7 +975,7 @@ func (e *env) answerAudit(k posting.Key, verdict, reason, source string, p float
 		if i < 0 {
 			return auditAnswerJSON{}, fmt.Errorf("audit answer: %s is not in the draw for seed %s; pass --source and --p-select", k, d.seed)
 		}
-		s, find, src, prob = d.s, d.recordOf, d.picks[i].Source, d.picks[i].PSelect
+		s, find, src, prob, dp = d.s, d.recordOf, d.picks[i].Source, d.picks[i].PSelect, d.picks[i].DrawPool
 	}
 	r, ok := find(k)
 	if !ok {
@@ -979,7 +986,7 @@ func (e *env) answerAudit(k posting.Key, verdict, reason, source string, p float
 		return auditAnswerJSON{}, err
 	}
 	r = one[0]
-	answer := eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: verdict}, Source: src, PSelect: prob}
+	answer := eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: verdict}, Source: src, PSelect: prob, DrawPool: dp}
 	if reason != "" {
 		answer.Labels[eval.WouldApplyReason] = reason
 	}
@@ -1002,5 +1009,5 @@ func (e *env) answerAudit(k posting.Key, verdict, reason, source string, p float
 	if err != nil {
 		return auditAnswerJSON{}, err
 	}
-	return auditAnswerJSON{Key: k, Verdict: verdict, Reason: reason, Stratum: src, PSelect: prob}, nil
+	return auditAnswerJSON{Key: k, Verdict: verdict, Reason: reason, Stratum: src, PSelect: prob, DrawPool: dp}, nil
 }

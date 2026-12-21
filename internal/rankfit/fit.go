@@ -305,6 +305,12 @@ func (it *Item) check() error {
 	if err := checkInclusion(it.Key, it.Source, it.PSelect); err != nil {
 		return err
 	}
+	if it.DrawPool < 0 {
+		return fmt.Errorf("rankfit: %s draw_pool %d must be >= 0", it.Key, it.DrawPool)
+	}
+	if it.DrawPool > 0 && !Sampled(it.Source) {
+		return fmt.Errorf("rankfit: %s has draw_pool %d but no sampling stratum", it.Key, it.DrawPool)
+	}
 	if it.Cell != "" {
 		if !Sampled(it.Source) {
 			return fmt.Errorf("rankfit: %s has cell %q but no sampling stratum", it.Key, it.Cell)
@@ -334,29 +340,47 @@ func (it *Item) check() error {
 
 // computeItemWeights computes normalized post-stratified item weights for
 // subset (indices into items). Sampled audit items are post-stratified by
-// CellOf(Source): when poolCounts is non-nil, cell c's item weight is
-// poolCounts[c]/n_c (0 if poolCounts[c] <= 0, counted in skippedZeroPool);
-// when poolCounts is nil, each present cell receives unit pool weight 1/n_c.
-// Active sampled weights are then normalized so their mean across active
-// sampled items in subset equals 1.0. Unsampled items receive 1.0 (manual
-// judgment), markWeight (explicit mark or unspecified unjudged item), or
-// passedWeight (SignalPassed).
+// cell() (Cell if set, else CellOf(Source)): when any item in cell c carries
+// a recorded DrawPool > 0, cell c's pool size is the mean of those recorded
+// DrawPool values so board churn after the audit draw does not shift weights.
+// Only for historical cells with no recorded DrawPool does it fall back to
+// poolCounts[c] (0 if poolCounts[c] <= 0, counted in skippedZeroPool) or unit
+// pool weight 1.0 when poolCounts is nil. Active sampled weights are then
+// normalized so their mean across active sampled items in subset equals 1.0.
+// Unsampled items receive 1.0 (manual judgment), markWeight (explicit mark or
+// unspecified unjudged item), or passedWeight (SignalPassed).
 func computeItemWeights(items []Item, subset []int, poolCounts map[string]int, markWeight, passedWeight float64) (weights []float64, skippedZeroPool int) {
 	weights = make([]float64, len(items))
 	cellCount := map[string]int{}
+	drawPoolSum := map[string]float64{}
+	drawPoolN := map[string]int{}
 	for _, idx := range subset {
-		if c := items[idx].cell(); c != "" {
+		it := &items[idx]
+		if c := it.cell(); c != "" {
 			cellCount[c]++
+			if it.DrawPool > 0 {
+				drawPoolSum[c] += float64(it.DrawPool)
+				drawPoolN[c]++
+			}
 		}
+	}
+	cellPool := func(c string) (float64, bool) {
+		if n := drawPoolN[c]; n > 0 {
+			return drawPoolSum[c] / float64(n), true
+		}
+		if poolCounts == nil {
+			return 1.0, true
+		}
+		if pool := poolCounts[c]; pool > 0 {
+			return float64(pool), true
+		}
+		return 0, false
 	}
 	var rawSampledSum float64
 	activeSampled := 0
 	for _, c := range slices.Sorted(maps.Keys(cellCount)) {
-		if poolCounts == nil {
-			rawSampledSum += 1.0
-			activeSampled += cellCount[c]
-		} else if pool := poolCounts[c]; pool > 0 {
-			rawSampledSum += float64(pool)
+		if pool, ok := cellPool(c); ok {
+			rawSampledSum += pool
 			activeSampled += cellCount[c]
 		}
 	}
@@ -367,18 +391,12 @@ func computeItemWeights(items []Item, subset []int, poolCounts map[string]int, m
 	for _, idx := range subset {
 		it := &items[idx]
 		if c := it.cell(); c != "" {
-			n := cellCount[c]
-			var raw float64
-			if poolCounts == nil {
-				raw = 1.0 / float64(n)
-			} else {
-				pool := poolCounts[c]
-				if pool <= 0 {
-					skippedZeroPool++
-					continue
-				}
-				raw = float64(pool) / float64(n)
+			pool, ok := cellPool(c)
+			if !ok {
+				skippedZeroPool++
+				continue
 			}
+			raw := pool / float64(cellCount[c])
 			weights[idx] = raw * norm
 			continue
 		}

@@ -73,13 +73,14 @@ func TestAuditJSONHoldsNoPostingText(t *testing.T) {
 		}
 	}
 	for _, p := range d.Picks {
-		if len(p) != 3 {
-			t.Fatalf("pick fields %v, want key, stratum, p_select only", p)
+		if len(p) != 4 {
+			t.Fatalf("pick fields %v, want key, stratum, p_select, draw_pool only", p)
 		}
 		k, _ := p["key"].(string)
 		src, _ := p["stratum"].(string)
 		ps, _ := p["p_select"].(float64)
-		if k == "" || src == "" || !(ps > 0 && ps <= 1) {
+		dp, _ := p["draw_pool"].(float64)
+		if k == "" || src == "" || !(ps > 0 && ps <= 1) || dp < 1 {
 			t.Fatalf("pick %v", p)
 		}
 	}
