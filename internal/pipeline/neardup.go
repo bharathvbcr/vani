@@ -1464,11 +1464,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 			addDup(m)
 		}
 	}
+	var cands []dupMatch   // same-company candidates scored in the main pass
 	var rels []dupMatch    // related-company candidates scored in the main pass
 	var cutPass []dupMatch // pairs that pass by the cut-title rule, judged together below
 	rolePass := false      // a pair onto an employer posting passed with a's own role
 	if (!haveDup || !dup.exact) && a.company != "" && (len(a.title) > 0 || a.role != "") {
-		cands, c, ok := d.candidates(i, stop)
+		var c bool
+		var ok bool
+		cands, c, ok = d.candidates(i, stop)
 		if !ok {
 			d.cut = true
 			return false
@@ -1670,22 +1673,127 @@ func (d *nearDup) decide(i int, newest bool) bool {
 	}
 	// Text-first recovery and staffing-agency lookups: when a job-board subject
 	// has no duplicate yet, build the bounded (role, country) rare-shingle index
-	// once. If the related-company lookup was cut by NearDupRelatedMaxNames,
-	// first recover related-company employer postings under standard widenCompany
-	// rules; if still unmatched, search unrelated employer postings for staffing
-	// agency reposts.
+	// once. If the same-company lookup was capped by NearDupMaxCandidates, first
+	// recover same-company employer postings under standard same-company onto
+	// rules; if still unmatched and the related-company lookup was cut by
+	// NearDupRelatedMaxNames or capped by NearDupMaxCandidates, recover
+	// related-company employer postings under standard widenCompany rules; if
+	// still unmatched, search unrelated employer postings for staffing agency
+	// reposts.
 	if !haveDup && a.tier == tierJobBoard && a.role != "" && len(d.agencyIndex.empByRole[a.role]) > 0 {
 		if !d.agencyIndex.ensureRole(a.role, d.recs, stop) {
 			d.cut = true
 			return false
 		}
 		canRetry := len(a.rec.Posting.Description) > textsim.DefaultMaxBytes
+		if capped && a.company != "" {
+			var sameSkip map[int]bool
+			if len(cands) > 0 {
+				sameSkip = make(map[int]bool, len(cands))
+				for _, m := range cands {
+					sameSkip[m.j] = true
+				}
+			}
+			scoreSameCompanyRecovery := func(recCands []dupMatch, recordTried bool) bool {
+				for _, tm := range recCands {
+					if sameSkip[tm.j] {
+						continue
+					}
+					if recordTried {
+						if sameSkip == nil {
+							sameSkip = map[int]bool{}
+						}
+						sameSkip[tm.j] = true
+					}
+					if !d.decide(tm.j, false) {
+						if !newest || d.pctx.Err() != nil || !d.decideLeaf(tm.j) {
+							d.cut = true
+							return false
+						}
+					}
+					if d.out[tm.j].demoted {
+						continue
+					}
+					b := d.recs[tm.j]
+					if a.role != b.role || conflictingModes(a, b) || conflictingLexicalRequisitions(a, b) {
+						continue
+					}
+					samePlace := a.loc == b.loc
+					fit := placeEqual
+					if !samePlace {
+						fit = directionalPlaceFit(a.place(), b.place(), false)
+						if fit == placeConflict {
+							continue
+						}
+					}
+					a.text()
+					b.text()
+					if a.shingle == nil || b.shingle == nil {
+						skipped++
+						continue
+					}
+					compared++
+					m := dupMatch{j: tm.j, score: textsim.Jaccard(a.shingle, b.shingle)}
+					if !samePlace {
+						m.widened = true
+						if placeFitWidens(fit) {
+							m.widen |= widenPlace
+						}
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
+					}
+					if m.score < NearDupDuplicate {
+						if m.contain = containment(a, b); m.contain >= NearDupDuplicate {
+							m.widen |= widenText
+						} else if samePlace {
+							if m.contain = excerptContainment(a, b); m.contain >= NearDupDuplicate {
+								m.widen |= widenText
+								m.excerpt = true
+							} else if m.contain = twoSidedExactBodyContainment(a, b); m.contain >= NearDupDuplicate {
+								m.widen |= widenText
+								m.twoSided = true
+							} else {
+								continue
+							}
+						} else {
+							continue
+						}
+					}
+					addDup(m)
+				}
+				return true
+			}
+			recCands, ok := sameCompanyAgencyMatches(a, i, d.recs, d.agencyIndex, textsim.DefaultMaxBytes, sameSkip, stop)
+			if !ok {
+				d.cut = true
+				return false
+			}
+			if !scoreSameCompanyRecovery(recCands, canRetry) {
+				return false
+			}
+			if !haveDup && canRetry {
+				recCands, ok := sameCompanyAgencyMatches(a, i, d.recs, d.agencyIndex, NearDupFullTextMaxBytes, sameSkip, stop)
+				if !ok {
+					d.cut = true
+					return false
+				}
+				if !scoreSameCompanyRecovery(recCands, false) {
+					return false
+				}
+			}
+		}
 		// A squash candidate that failed leaves a crowded key's names
 		// unlooked-at (relatedScan's squashWide): recover them as a skip.
 		if relSqWide {
 			relSkipped = true
 		}
-		if relSkipped && a.company != "" {
+		if !haveDup && (relSkipped || relCapped) && a.company != "" {
 			var relSkip map[int]bool
 			if len(rels) > 0 {
 				relSkip = make(map[int]bool, len(rels))
