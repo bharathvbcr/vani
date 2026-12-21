@@ -9,6 +9,7 @@ import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
 import { looksConfirmed } from "./submit";
+import { composedClosest, composedParent, composedQueryAll } from "./composeddom";
 
 export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
 
@@ -145,10 +146,12 @@ export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "au
   return id !== null && uploadedFields.has(pageFieldKey(el, id));
 }
 
-function uploadContainer(el: Element): Element | null {
-  const container = closestComposed(el, UPLOAD_CONTAINER_SEL) ?? parentOf(el);
-  if (!container || typeof container.querySelectorAll !== "function") return null;
-  const otherInputs = container.querySelectorAll("input[type='file']");
+export function uploadContainer(el: Element): Element | null {
+  const container = composedClosest(el, UPLOAD_CONTAINER_SEL)
+    ?? (typeof el.closest === "function" ? el.closest(UPLOAD_CONTAINER_SEL) : null)
+    ?? composedParent(el);
+  if (!container) return null;
+  const otherInputs = composedQueryAll(container, "input[type='file']");
   if (otherInputs.length > 1) return null;
   return container;
 }
@@ -190,18 +193,7 @@ export function snapshotUploadPreviews(el: Element): Map<Element, string> {
   const out = new Map<Element, string>();
   const container = uploadContainer(el);
   if (!container) return out;
-  const own = el.getRootNode?.() as { nodeType?: number } | undefined;
-  const roots: ParentNode[] = [container];
-  if (own?.nodeType === 11 && own !== (container as unknown)) roots.push(own as unknown as ParentNode);
-  if ((container as Element).shadowRoot) roots.push((container as Element).shadowRoot!);
-  const nodes: Element[] = [];
-  for (const r of roots) {
-    if (typeof r.querySelectorAll !== "function") continue;
-    for (const n of Array.from(r.querySelectorAll(UPLOAD_PREVIEW_SEL))) {
-      if (nodes.length >= MAX_PREVIEW_NODES) break;
-      if (!nodes.includes(n)) nodes.push(n);
-    }
-  }
+  const nodes = composedQueryAll(container, UPLOAD_PREVIEW_SEL).slice(0, MAX_PREVIEW_NODES);
   for (const node of nodes) {
     if (!isPreviewVisible(node)) continue;
     const text = previewText(node);

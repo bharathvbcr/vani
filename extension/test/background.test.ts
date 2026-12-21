@@ -355,14 +355,8 @@ describe("sender policy", () => {
     attachResume: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32), pickedAt: "" },
     fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
-    flowStart: {}, flowStop: {}, flowStatus: {}, flowStepChanged: { stepSignature: "https://a.example/|1/3|2:text:first" },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    signInStatus: {}, signInFill: {},
-    signInStoreStatus: {}, signInStoreEnable: { passphrase: "correct horse battery staple" }, signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {}, signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
   };
 
   test("the policy table and the shape table name exactly the same message types, each with a valid policy", () => {
@@ -551,7 +545,7 @@ describe("resume messages", () => {
       expect(nativeSent.length).toBe(before);
       const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
       expect(last()).toEqual({ op: "resumeGet", key: own });
-      // Linked to the Mac app while it is unreachable: a coded reply, which Fill shows as a reason.
+      // Linked Mac app is unreachable: a coded reply, which Fill shows as a reason.
       expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
     } finally { local = {}; }
   });
@@ -584,22 +578,25 @@ describe("resume messages", () => {
   });
 
   test("resumeUseRecent binds under the sender's own frame URL, refuses a cross-origin URL, and is not accepted from the popup", async () => {
-    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
-    const before = nativeSent.length;
-    for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
-      expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
-    }
-    expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
-    expect(nativeSent.length).toBe(before);
-    const r = await ask({ type: "resumeUseRecent" }, page);
-    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
-    await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
-    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
-    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
-    // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
-    const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
-    await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
-    expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
+    local = { vaniBankHome: "mac-app" };
+    try {
+      const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+      const before = nativeSent.length;
+      for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
+        expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+      }
+      expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+      const r = await ask({ type: "resumeUseRecent" }, page);
+      expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+      await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
+      expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+      expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+      // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
+      const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
+      await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
+      expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
+    } finally { local = {}; }
   });
 
   test("the popup (no tab) names the page; it can never fetch the bytes", async () => {
@@ -1368,14 +1365,8 @@ describe("sender context: no page message steers a native call", () => {
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillHeartbeat: {}, fillSettled: {}, fillRun: {},
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
-    flowStart: {}, flowStop: {}, flowStatus: {}, flowStepChanged: { stepSignature: "https://a.example/|1/3|2:text:first" },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
-    signInStatus: {}, signInFill: {},
-    signInStoreStatus: {}, signInStoreEnable: { passphrase: "correct horse battery staple" }, signInStoreUnlock: { passphrase: "correct horse battery staple" },
-    signInStoreLock: {}, signInStoreReset: {},
-    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

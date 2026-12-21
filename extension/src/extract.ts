@@ -14,6 +14,7 @@ import {
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
+import { shadowRootOf } from "./composeddom";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
 
@@ -958,6 +959,8 @@ function frameDoc(el: Element): Document | null {
 }
 
 function shadowOf(el: Element): ShadowRoot | null {
+  const sr = shadowRootOf(el);
+  if (sr) return sr;
   try {
     const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: Element) => ShadowRoot | null } } }).chrome?.dom;
     if (typeof dom?.openOrClosedShadowRoot === "function") {

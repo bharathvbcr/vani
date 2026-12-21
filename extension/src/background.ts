@@ -20,7 +20,6 @@ import {
   replaceBank,
   resetEncryptedVault,
   resetHome,
-  isMacAppLinked,
   storageMode,
   unlockVault,
   updateBank,
@@ -29,18 +28,17 @@ import {
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, AUDIT_TAB_TIMEOUT_MS, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, auditTab, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { classifyHost } from "./jobsites";
-import { reconcileDynamicHostScripts } from "./customhosts";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
-import { createBrowserAttachmentStore } from "./browserattachments";
+import { createBrowserAttachmentStore } from "./attachmentstore";
 import { askWithin, budgeted } from "./nativewait";
 import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
@@ -58,22 +56,6 @@ import {
   createFillLeaseStore,
 } from "./filllease";
 import {
-  type SignInStorageArea,
-  createSignInStore,
-} from "./signin-store";
-import {
-  DEFAULT_STEP_WAIT_MS,
-  FLOW_STORE_KEY,
-  type FlowHaltReason,
-  type FrameStepEvaluation,
-  type MultiStepFlowRecord,
-  aggregateStepEvaluations,
-  combineFrameSignatures,
-  createFlowStore,
-  flowHaltMessage,
-  originOfUrl,
-} from "./multistep";
-import {
   type TabJobEntry,
   originOfURL,
   sanitizeTabJobEntry,
@@ -88,20 +70,6 @@ import {
 } from "./tabjobresolver";
 
 const draft = createDrafter();
-
-const signInLocalArea: SignInStorageArea = {
-  get: k => chrome.storage.local.get(k),
-  set: items => chrome.storage.local.set(items),
-  remove: k => chrome.storage.local.remove(k),
-};
-const signInSessionArea: SignInStorageArea = {
-  get: k => chrome.storage.session ? chrome.storage.session.get(k) : Promise.resolve({}),
-  set: items => chrome.storage.session ? chrome.storage.session.set(items) : Promise.resolve(),
-  remove: k => chrome.storage.session?.remove
-    ? chrome.storage.session.remove(k)
-    : chrome.storage.session ? chrome.storage.session.set({ [k]: null }) : Promise.resolve(),
-};
-const signInStore = createSignInStore({ local: signInLocalArea, session: signInSessionArea });
 
 /** The build id build.ts injected; "" when the script was not bundled (tests, live checks). */
 const BUILD = typeof VANI_BUILD_ID === "string" ? VANI_BUILD_ID : "";
@@ -328,23 +296,42 @@ function withResumeKey(info: unknown, key: string): unknown {
 }
 
 const browserAttachments = createBrowserAttachmentStore();
+export { browserAttachments };
+
 /**
- * Try the native host first (preserving per-call budgets and avoiding extra ping round-trips).
- * Fall back to browser-local attachment storage only when the native host is unreachable AND
- * this install is not linked to the Mac app (`!await isMacAppLinked()`).
+ * True only when `storageMode()` confirms browser-only storage within `probeMs`.
+ * Fails closed to false (`"mac-app"` native messaging isolation) on timeout, `BankUnreachableError`,
+ * or protocol errors so a hanging Mac app never blocks a budgeted Fill call or falls back silently.
  */
-function withBrowserFallback(
-  nativeOp: (op: object) => Promise<unknown>,
-  browserOp: (op: object) => Promise<unknown>,
-): (op: object) => Promise<unknown> {
-  return async op => {
-    const r = await nativeOp(op);
-    if (replyRecord(r)?.code !== "unreachable") return r;
-    try { if (await isMacAppLinked()) return r; } catch { return r; }
-    return browserOp(op);
-  };
+async function isBrowserAttachmentMode(probeMs?: number): Promise<boolean> {
+  const limit = probeMs !== undefined ? Math.max(20, Math.min(50, Math.floor(probeMs / 4))) : 1500;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const mode = await Promise.race([
+      storageMode(),
+      new Promise<"timeout">(res => { timer = setTimeout(() => res("timeout"), limit); }),
+    ]);
+    return mode === "browser";
+  } catch {
+    return false;
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
-const resumeFallback = (op: (m: object) => Promise<unknown>) => withBrowserFallback(op, browserAttachments.resumeOp);
+
+/**
+ * Attachment transport for resume/cover operations: IndexedDB in `"browser"` mode (zero native
+ * messaging), or bounded `native(...)` in `"mac-app"` mode.
+ */
+async function attachmentOp(budgetMs?: number, timeoutMs = NATIVE_OP_BUDGET_MS.default): Promise<(op: object) => Promise<unknown>> {
+  const t0 = Date.now();
+  if (await isBrowserAttachmentMode(budgetMs)) {
+    return (op: object) => browserAttachments.dispatch(op);
+  }
+  const rem = budgetMs !== undefined ? Math.max(0, budgetMs - (Date.now() - t0)) : undefined;
+  const call = budgeted(native, rem);
+  return (op: object) => call(op, timeoutMs);
+}
 
 /**
  * Resumes saved for frames of this tab other than the top page. The top page wins when it has one,
@@ -368,10 +355,10 @@ async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
     candidates.push({ url, key });
     if (candidates.length > MAX_FRAME_PROBES) return { kind: "several" };
   }
+  const opFn = await attachmentOp(undefined, FRAME_PROBE_MS);
   const hits: { url: string; key: string; info: unknown }[] = [];
-  const probeRunner = resumeFallback(m => native(m, FRAME_PROBE_MS));
   for (const c of candidates) {
-    const info = await runResume({ type: "resumeInfo", url: c.url }, probeRunner);
+    const info = await runResume({ type: "resumeInfo", url: c.url }, opFn);
     if (isHostError(info)) return { kind: "error", reply: info };
     if (!replyRecord(info)) return { kind: "error", reply: { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" } };
     if (isFoundResume(info)) {
@@ -429,11 +416,11 @@ async function pdfBadge(tabId: number): Promise<void> {
  * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
  */
 async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
-  const infoRunner = resumeFallback(native);
+  const opFn = await attachmentOp();
   const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
   const pinned = async (): Promise<unknown> => {
     if (expectedUrl === undefined) return { found: false };
-    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, infoRunner);
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, opFn);
     return expectedKey && isFoundResume(info) ? withResumeKey(info, expectedKey) : withoutResumeBytes(info);
   };
   const tab = await namedTab(tabId);
@@ -450,7 +437,7 @@ async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unk
     if (!verified) return pinned();
   }
   if (topKey) {
-    const info = await runResume({ type: "resumeInfo", url: tab.url }, infoRunner);
+    const info = await runResume({ type: "resumeInfo", url: tab.url }, opFn);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
     if (!isMissingResume(info)) return withoutResumeBytes(info);
   }
@@ -580,195 +567,6 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
-
-// Per-tab multi-step flow state persisted in chrome.storage.session so SPA transitions,
-// full-page reloads, and MV3 service worker restarts resume safely within tab and origin bounds.
-export const flowStore = createFlowStore({
-  store: chromeSessionBacking<MultiStepFlowRecord>(FLOW_STORE_KEY),
-});
-
-/** Tunable timings for multi-step transition waits and reload resume debounce (overridden in tests). */
-export const multiStepConfig = {
-  stepWaitMs: DEFAULT_STEP_WAIT_MS,
-  resumeDelayMs: 250,
-};
-
-const inFlightFlowSteps = new Map<number, string>();
-const flowTransitionTimers = new Map<number, ReturnType<typeof setTimeout>>();
-const flowResumeTimers = new Map<number, ReturnType<typeof setTimeout>>();
-
-function clearFlowTimers(tabId: number): void {
-  const t = flowTransitionTimers.get(tabId);
-  if (t !== undefined) { clearTimeout(t); flowTransitionTimers.delete(tabId); }
-  const r = flowResumeTimers.get(tabId);
-  if (r !== undefined) { clearTimeout(r); flowResumeTimers.delete(tabId); }
-}
-
-async function broadcastFlowSync(tabId: number, msg: Extract<ToContent, { type: "flowSync" }>): Promise<void> {
-  try {
-    const ids = await frameRegistry.list(tabId);
-    const targets = ids.length > 0 ? ids : [0];
-    await fanOut(
-      targets,
-      frameId => chrome.tabs.sendMessage(tabId, msg satisfies ToContent, { frameId }),
-      (x: unknown): x is { ok: boolean } => ACCEPT.flowSync(x),
-      STILL_FILLING_MS,
-    );
-  } catch { /* sync notice never fails a flow */ }
-}
-
-async function haltMultiStepFlow(
-  tabId: number,
-  flowId: string | undefined,
-  reason: FlowHaltReason,
-  detail?: string,
-  stepCount?: number,
-  maxSteps?: number,
-): Promise<void> {
-  clearFlowTimers(tabId);
-  await flowStore.clear(tabId, flowId);
-  await broadcastFlowSync(tabId, {
-    type: "flowSync",
-    active: false,
-    ...(flowId ? { flowId } : {}),
-    reason,
-    detail: flowHaltMessage(reason, detail),
-    ...(stepCount !== undefined ? { stepCount } : {}),
-    ...(maxSteps !== undefined ? { maxSteps } : {}),
-  });
-}
-
-async function evaluateFlowFrames(tabId: number, flowId: string): Promise<FrameStepEvaluation[]> {
-  try {
-    const r = await toFrames<Omit<FrameStepEvaluation, "frameId">>(
-      { type: "flowEvaluate", flowId },
-      { registered: id => frameRegistry.list(id), tabId, timeoutMs: 5_000 },
-    );
-    return r.answered.map(a => ({ frameId: a.frameId, ...a.reply }));
-  } catch {
-    return [];
-  }
-}
-
-function scheduleFlowTransitionTimeout(tabId: number, flowId: string, lastSignature: string): void {
-  const prev = flowTransitionTimers.get(tabId);
-  if (prev !== undefined) clearTimeout(prev);
-  const timer = setTimeout(() => {
-    flowTransitionTimers.delete(tabId);
-    void (async () => {
-      const live = await flowStore.get(tabId);
-      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
-      const evals = await evaluateFlowFrames(tabId, flowId);
-      const nextSig = combineFrameSignatures(evals);
-      if (nextSig && nextSig !== lastSignature) {
-        const resumed = await flowStore.markRunning(tabId, flowId, nextSig);
-        if (resumed) void runMultiStepStep(tabId, flowId);
-        return;
-      }
-      await haltMultiStepFlow(tabId, flowId, "stagnation", undefined, live.stepCount, live.maxSteps);
-    })().catch(() => undefined);
-  }, multiStepConfig.stepWaitMs);
-  flowTransitionTimers.set(tabId, timer);
-}
-
-function scheduleFlowResume(tabId: number, flowId: string): void {
-  const prev = flowResumeTimers.get(tabId);
-  if (prev !== undefined) clearTimeout(prev);
-  const timer = setTimeout(() => {
-    flowResumeTimers.delete(tabId);
-    void (async () => {
-      const live = await flowStore.get(tabId);
-      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
-      clearFlowTimers(tabId);
-      const running = await flowStore.markRunning(tabId, flowId);
-      if (running) void runMultiStepStep(tabId, flowId);
-    })().catch(() => undefined);
-  }, multiStepConfig.resumeDelayMs);
-  flowResumeTimers.set(tabId, timer);
-}
-
-async function runMultiStepStep(tabId: number, flowId: string): Promise<void> {
-  if (inFlightFlowSteps.get(tabId) === flowId) return;
-  inFlightFlowSteps.set(tabId, flowId);
-  try {
-    const flow = await flowStore.get(tabId);
-    if (!flow || flow.flowId !== flowId) return;
-    if (flow.stepCount >= flow.maxSteps) {
-      await haltMultiStepFlow(tabId, flowId, "max_steps", undefined, flow.stepCount, flow.maxSteps);
-      return;
-    }
-    await broadcastFlowSync(tabId, {
-      type: "flowSync",
-      active: true,
-      flowId,
-      state: "running",
-      stepCount: flow.stepCount,
-      maxSteps: flow.maxSteps,
-    });
-
-    // Coordinate with fillLeases via runTabFill so two fills never run concurrently in one tab.
-    const fillRes = await runTabFill(tabId, { type: "fill" });
-    if ("error" in fillRes) {
-      const msg = fillRes.error === FILL_BUSY
-        ? "Stopped: a fill is already running in this tab."
-        : `Stopped: ${fillRes.error}`;
-      await haltMultiStepFlow(tabId, flowId, "fill_error", msg, flow.stepCount, flow.maxSteps);
-      return;
-    }
-
-    const afterFill = await flowStore.get(tabId);
-    if (!afterFill || afterFill.flowId !== flowId) return;
-
-    const evals = await evaluateFlowFrames(tabId, flowId);
-    const decision = aggregateStepEvaluations(evals, {
-      stepCount: afterFill.stepCount,
-      maxSteps: afterFill.maxSteps,
-    });
-    if (decision.action === "halt") {
-      await haltMultiStepFlow(tabId, flowId, decision.reason, decision.detail, afterFill.stepCount, afterFill.maxSteps);
-      return;
-    }
-
-    // Persist waiting_transition strictly before clicking Next so full-page reloads resume reliably.
-    let waiting: MultiStepFlowRecord | null = null;
-    try {
-      waiting = await flowStore.markWaiting(tabId, flowId, decision.signature, true);
-    } catch {
-      await haltMultiStepFlow(tabId, flowId, "fill_error", "Stopped: could not save multi-step state.", afterFill.stepCount, afterFill.maxSteps);
-      return;
-    }
-    if (!waiting) return;
-
-    await broadcastFlowSync(tabId, {
-      type: "flowSync",
-      active: true,
-      flowId,
-      state: "waiting_transition",
-      stepCount: waiting.stepCount,
-      maxSteps: waiting.maxSteps,
-    });
-    scheduleFlowTransitionTimeout(tabId, flowId, decision.signature);
-
-    const adv = await fanOut(
-      [decision.frameId],
-      frameId => chrome.tabs.sendMessage(tabId, {
-        type: "flowAdvance",
-        flowId,
-        expectedLabel: decision.label,
-        lastSignature: decision.signature,
-        timeoutMs: multiStepConfig.stepWaitMs,
-      } satisfies ToContent, { frameId }),
-      (x: unknown): x is { clicked: boolean; reason?: FlowHaltReason; detail?: string } => ACCEPT.flowAdvance(x),
-      5_000,
-    );
-    if (adv.answered.length > 0 && adv.answered[0]!.reply.clicked === false) {
-      const r = adv.answered[0]!.reply;
-      await haltMultiStepFlow(tabId, flowId, r.reason ?? "no_advance_button", r.detail, waiting.stepCount, waiting.maxSteps);
-    }
-  } finally {
-    if (inFlightFlowSteps.get(tabId) === flowId) inFlightFlowSteps.delete(tabId);
-  }
-}
 
 interface SubmitWaiter {
   onLoading(): void;
@@ -968,38 +766,6 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         : "The last submit was not confirmed, so it will not be clicked again.",
     };
   }
-  // Read-only, bounded tab-wide readiness gate before dispatching any submitPage click across frames.
-  // Fails closed if any frame reports missed fields, visible validation banners, or fails to reply.
-  try {
-    const tabAudit = await auditTab(tabId, {
-      registered: id => frameRegistry.list(id),
-      timeoutMs: AUDIT_TAB_TIMEOUT_MS,
-    });
-    if (!tabAudit.ready) {
-      const timedOut = tabAudit.failed.some(f => /no answer in/.test(f.error));
-      void emitBackgroundSubmitReport(
-        tabId,
-        { outcome: "blocked", gate: "audit" },
-        timedOut ? "timeout" : "done",
-        undefined,
-        undefined,
-        tabAudit.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : [],
-      );
-      return {
-        sent: false,
-        code: "audit",
-        detail: tabAudit.reason ?? "The page did not pass the tab-wide readiness check.",
-      };
-    }
-  } catch (e) {
-    void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "audit" }, "threw");
-    return {
-      sent: false,
-      code: "audit",
-      detail: e instanceof Error ? e.message : String(e),
-    };
-  }
-
   // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
   // Require a post-submit "loading" event before "complete" marks the redirect finished.
   let sawLoading = false;
@@ -1518,23 +1284,6 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       return undefined;
     }, () => undefined);
     void tabJobResolver.invalidate(tabId, info.url);
-    const nextOrigin = originOfUrl(info.url);
-    if (nextOrigin) {
-      void flowStore.clearIfOriginMismatch(tabId, nextOrigin).then(cleared => {
-        if (cleared) {
-          clearFlowTimers(tabId);
-          void broadcastFlowSync(tabId, {
-            type: "flowSync",
-            active: false,
-            flowId: cleared.flowId,
-            reason: "origin_changed",
-            detail: flowHaltMessage("origin_changed"),
-            stepCount: cleared.stepCount,
-            maxSteps: cleared.maxSteps,
-          });
-        }
-      }, () => undefined);
-    }
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
@@ -1571,9 +1320,6 @@ chrome.tabs.onRemoved.addListener(tabId => {
   void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
-  clearFlowTimers(tabId);
-  inFlightFlowSteps.delete(tabId);
-  void flowStore.clear(tabId);
 });
 
 /**
@@ -1768,6 +1514,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "clearLocal": {
       await clearLocal(msg.includeVault === true ? { includeVault: true } : undefined);
+      await Promise.resolve(browserAttachments.clear()).catch(() => undefined);
       await Promise.resolve(chrome.storage?.local?.remove("vaniContactsCopied")).catch(() => undefined);
       return { ok: true };
     }
@@ -1945,26 +1692,6 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
-    case "signInStatus":
-      if (ctx.origin === null) return { state: "none" };
-      return await signInStore.checkOrigin(ctx.origin);
-    case "signInFill":
-      if (ctx.origin === null) return { error: "sender origin is required", code: "bad_request" };
-      return await signInStore.getForOrigin(ctx.origin);
-    case "signInStoreStatus":
-      return { ok: true, signIn: await signInStore.status() };
-    case "signInStoreEnable":
-      return { ok: true, signIn: await signInStore.enable(msg.passphrase) };
-    case "signInStoreUnlock":
-      return { ok: true, signIn: await signInStore.unlock(msg.passphrase) };
-    case "signInStoreLock":
-      return { ok: true, signIn: await signInStore.lock() };
-    case "signInStoreReset":
-      return { ok: true, signIn: await signInStore.reset() };
-    case "signInCredPut":
-      return { ok: true, signIn: await signInStore.put(msg.origin, msg.username, msg.password) };
-    case "signInCredDelete":
-      return { ok: true, signIn: await signInStore.remove(msg.origin) };
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {
@@ -2004,16 +1731,6 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           void checkPostRedirectConfirm(ctx.tabId, pending.attemptId).catch(() => undefined);
         }
       }
-      // Resume an active multi-step flow after a full-page reload or cross-frame wizard step.
-      const activeFlow = await flowStore.get(ctx.tabId);
-      if (activeFlow) {
-        const topOrigin = ctx.frameId === 0 ? ctx.origin : (originOfUrl(ctx.tabURL) ?? ctx.origin);
-        if (topOrigin && topOrigin !== activeFlow.origin) {
-          void haltMultiStepFlow(ctx.tabId, activeFlow.flowId, "origin_changed", undefined, activeFlow.stepCount, activeFlow.maxSteps);
-        } else if (activeFlow.state === "waiting_transition") {
-          scheduleFlowResume(ctx.tabId, activeFlow.flowId);
-        }
-      }
       return { ok: true };
     }
     case "frames": {
@@ -2036,30 +1753,25 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "coverOpen": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const opRunner = (msg.type === "coverGet" || msg.type === "coverInfo")
-        ? withBrowserFallback(nativeOp, browserAttachments.coverOp)
-        : nativeOp;
-      const r = await runCover({ type: msg.type, url }, opRunner);
+      const opFn = await attachmentOp(msg.type === "coverGet" ? msg.budgetMs : undefined);
+      const r = await runCover({ type: msg.type, url }, opFn);
       if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
-        return runCover({ type: "coverGet", url: ctx.tabURL }, opRunner);
+        return runCover({ type: "coverGet", url: ctx.tabURL }, opFn);
       }
       return r;
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
-      return runResume({ type: "resumeRecent" }, native);
+      return runResume({ type: "resumeRecent" }, await attachmentOp());
     case "resumeLegacyInfo": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      return withoutResumeBytes(await legacyResumeInfo(url, native));
+      return withoutResumeBytes(await legacyResumeInfo(url, await attachmentOp()));
     }
     case "resumeUseLegacy": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const nativeOp = (op: object): Promise<unknown> => native(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await reuseLegacyResume(url, nativeOp);
+      const r = await reuseLegacyResume(url, await attachmentOp());
       // PDF bytes go only to a page content script so it can attach immediately; the popup never receives the file.
       return isPageKind(ctx.kind) ? r : withoutResumeBytes(r);
     }
@@ -2073,13 +1785,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The popup is in no tab and names the page in the message (Choose and Remove).
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const opRunner = msg.type !== "resumeUseRecent" ? resumeFallback(nativeOp) : nativeOp;
-      const r = await runResume({ ...msg, url }, opRunner);
+      // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
+      const opFn = await attachmentOp(msg.type === "resumeGet" ? msg.budgetMs : undefined);
+      const r = await runResume({ ...msg, url }, opFn);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, opRunner);
+        return runResume({ type: "resumeGet", url: ctx.tabURL }, opFn);
       }
       return r;
     }
@@ -2089,7 +1800,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
       // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
       if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
-      return runResume({ type: "resumeInfo", url: msg.url }, resumeFallback(native));
+      return runResume({ type: "resumeInfo", url: msg.url }, await attachmentOp());
     }
     case "resumePreview": {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name
@@ -2226,55 +1937,6 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       );
       return { ok };
     }
-    case "flowStart": {
-      const tabId = ctx.tabId;
-      if (tabId === undefined) return { ok: false, error: "no tab" };
-      const origin = originOfUrl(ctx.tabURL) ?? ctx.origin;
-      if (!origin) return { ok: false, error: "no origin" };
-      clearFlowTimers(tabId);
-      const rec = await flowStore.start({
-        tabId,
-        origin,
-        portalId: msg.portalId,
-        maxSteps: msg.maxSteps,
-      });
-      if (!rec) return { ok: false, error: "could not start multi-step flow" };
-      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
-      return { ok: true, flow: rec };
-    }
-    case "flowStop": {
-      const tabId = ctx.tabId;
-      if (tabId === undefined) return { ok: false, error: "no tab" };
-      const existing = await flowStore.get(tabId);
-      await haltMultiStepFlow(tabId, msg.flowId ?? existing?.flowId, "user_stopped", undefined, existing?.stepCount, existing?.maxSteps);
-      return { ok: true };
-    }
-    case "flowStatus": {
-      const tabId = ctx.tabId;
-      if (tabId === undefined) return { flow: null };
-      const rec = await flowStore.get(tabId);
-      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
-      if (!rec || (topOrigin && rec.origin !== topOrigin)) return { flow: null };
-      return { flow: rec };
-    }
-    case "flowStepChanged": {
-      const tabId = ctx.tabId;
-      if (tabId === undefined) return { ok: false };
-      const rec = await flowStore.get(tabId);
-      if (!rec || rec.state !== "waiting_transition") return { ok: false };
-      if (msg.flowId && rec.flowId !== msg.flowId) return { ok: false };
-      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
-      if (topOrigin && rec.origin !== topOrigin) {
-        await haltMultiStepFlow(tabId, rec.flowId, "origin_changed", undefined, rec.stepCount, rec.maxSteps);
-        return { ok: false };
-      }
-      if (msg.stepSignature === rec.lastStepSignature) return { ok: false };
-      clearFlowTimers(tabId);
-      const running = await flowStore.markRunning(tabId, rec.flowId, msg.stepSignature);
-      if (!running) return { ok: false };
-      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
-      return { ok: true };
-    }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,
       // which may be a different page by the time this runs.
@@ -2335,13 +1997,3 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
 chrome.commands.onCommand.addListener(command => {
   if (command === "fill-form") void fillActiveTab().catch(() => undefined);
 });
-
-// Keep dynamically registered content-boot.js scripts in sync with browser-granted custom origins.
-const syncCustomHostScripts = (): void => {
-  void reconcileDynamicHostScripts().catch(() => undefined);
-};
-syncCustomHostScripts();
-chrome.runtime.onStartup?.addListener(syncCustomHostScripts);
-chrome.runtime.onInstalled?.addListener(syncCustomHostScripts);
-chrome.permissions?.onRemoved?.addListener(syncCustomHostScripts);
-chrome.permissions?.onAdded?.addListener(syncCustomHostScripts);

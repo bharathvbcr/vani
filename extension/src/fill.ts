@@ -9,7 +9,8 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type Match, type 
 import {
   AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type FillMatch, WD_DATE_WRAPPER, asFillPass, byFill, committedWidgetValue, fillActing, fillMatch, fillTouching, comboOptions, forgetFill, forgetFills, hasValueDisplay, iconSignature, isComboPart, isEditableDialogInput, isMultiWidget, ownedListbox, partDisplay, putBackDone, readRefValue, readWidgetValue, recordFill, sameValues, shownDigits, widgetValueIcon,
 } from "./extract";
-import { comboExpanded, comboWrapperOf, parentOf } from "./domwidget";
+import { comboExpanded, comboWrapperOf } from "./domwidget";
+import { composedParent, composedQueryAll, composedQueryFirst, composedRootsFor } from "./composeddom";
 import { type ChoiceMap, mapChoiceFor, matchField, refusalOf, valueChoice } from "./match";
 import { searchWordsFor } from "./optionfamilies";
 import { type ContactChoice, type ContactGet, MAX_CONTACT_ASKS, NOT_RUN_NOTE, isCityPicker, jarvisKeyOf, cityPlaces, mayAskContactKey, savedCountry } from "./contacts";
@@ -471,7 +472,7 @@ function setGroup(els: HTMLInputElement[], values: string[], single: boolean, qu
 // --- ARIA drivers ---------------------------------------------------------------------
 
 const visibleOptions = (s: ParentNode): HTMLElement[] =>
-  Array.from(s.querySelectorAll<HTMLElement>("[role=option]")).filter(o => o.getClientRects().length > 0);
+  composedQueryAll<HTMLElement>(s, "[role=option]").filter(o => o.getClientRects().length > 0);
 
 /**
  * The options the widget is showing. A widget that names its list
@@ -491,7 +492,9 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
   const expanded = comboExpanded(trigger);
   const now = Date.now();
   if (expanded === "true" && strangers) for (const [o, at] of strangers) if (now - at <= STRANGER_GRACE_MS) strangers.delete(o);
-  for (const s of [trigger.getRootNode() as ParentNode, trigger.ownerDocument]) {
+  const ownRoot = trigger.getRootNode() as ParentNode;
+  const scopes = ownRoot === trigger.ownerDocument ? [ownRoot] : [ownRoot, trigger.ownerDocument];
+  for (const s of scopes) {
     const all = visibleOptions(s).filter(o => !before.has(o));
     const trusting = all.length > 0 && trust?.(all) === true;
     const opts = trusting ? all : all.filter(o => !strangers?.has(o));
@@ -506,18 +509,13 @@ function shown(trigger: HTMLElement, before: ReadonlySet<HTMLElement>, strangers
 
 /** Whether a list that appeared beside `trigger` belongs to some other widget: one that says it is open, or one that names it. */
 function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolean {
-  const roots = widgetRoots(trigger) as ParentNode[];
+  const doc = trigger.ownerDocument;
   const wrap = comboWrapperOf(trigger);
-  for (const root of roots) {
-    if (typeof root.querySelectorAll !== "function") continue;
-    for (const el of Array.from(root.querySelectorAll('[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]'))) {
-      if (el !== trigger && el !== wrap) return true;
-    }
-  }
+  for (const el of composedQueryAll<HTMLElement>(doc, '[aria-expanded="true"][role=combobox], [aria-expanded="true"][aria-haspopup]')) if (el !== trigger && el !== wrap) return true;
   const ids = new Set<string>();
   for (const o of opts) {
-    let n: HTMLElement | null = o.parentElement;
-    for (let d = 0; n && d < 12; d++, n = n.parentElement) {
+    let n: HTMLElement | null = composedParent(o);
+    for (let d = 0; n && d < 12; d++, n = composedParent(n)) {
       if (n.getAttribute("role") !== "listbox") continue;
       const id = n.getAttribute("id");
       if (id) ids.add(id);
@@ -525,14 +523,9 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
     }
   }
   if (ids.size === 0) return false;
-  for (const root of roots) {
-    if (typeof root.querySelectorAll !== "function") continue;
-    for (const el of Array.from(root.querySelectorAll("[aria-controls],[aria-owns]"))) {
-      if (el === trigger || el === wrap) continue;
-      for (const a of ["aria-controls", "aria-owns"]) {
-        for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
-      }
-    }
+  for (const el of composedQueryAll<HTMLElement>(doc, "[aria-controls],[aria-owns]")) {
+    if (el === trigger || el === wrap) continue;
+    for (const a of ["aria-controls", "aria-owns"]) for (const id of (el.getAttribute(a) ?? "").split(/\s+/)) if (id && ids.has(id)) return true;
   }
   return false;
 }
@@ -544,10 +537,9 @@ function foreignList(trigger: HTMLElement, opts: readonly HTMLElement[]): boolea
  * no other trigger names the list they sit in. Checked every read, so a later foreign list is never adopted.
  */
 function watchList(trigger: HTMLElement) {
-  const before = new Set<HTMLElement>(); // options on screen before this widget is opened are not its own
-  for (const root of widgetRoots(trigger)) {
-    for (const o of visibleOptions(root as ParentNode)) before.add(o);
-  }
+  const before = new Set<HTMLElement>(visibleOptions(trigger.ownerDocument));
+  const ownRoot = trigger.getRootNode() as ParentNode;
+  if (ownRoot && ownRoot !== trigger.ownerDocument) for (const o of visibleOptions(ownRoot)) before.add(o);
   const strangers = new Map<HTMLElement, number>();
   let allowed = false;
   return {
@@ -1352,11 +1344,9 @@ async function fillAriaCheckbox(el: HTMLElement, values: string[]): Promise<bool
   return waitFor(() => is() === want, 400, widgetRoots(el));
 }
 
-/** The roots a widget's changes can land in: its document, plus its shadow root when it has one. */
+/** The roots a widget's changes can land in: its shadow roots (open or closed) and its document. */
 export function widgetRoots(el: Element): Node[] {
-  const doc = el.ownerDocument;
-  const own = el.getRootNode();
-  return own !== doc && own.nodeType === 11 ? [doc, own] : [doc];
+  return composedRootsFor(el);
 }
 
 function setEditable(el: HTMLElement, text: string): boolean {
@@ -1407,13 +1397,13 @@ const datePartKept = (role: string) => (now: string, wrote: string): boolean => 
   return false;
 };
 
-/** Visible dialog or grid popups reachable from `el`'s roots. */
+/** Visible dialog or grid popups reachable from `el`'s composed roots. */
 function visibleDialogs(el: HTMLElement): HTMLElement[] {
-  const out: HTMLElement[] = [];
-  for (const root of widgetRoots(el)) {
-    if (typeof (root as ParentNode).querySelectorAll !== "function") continue;
-    for (const d of Array.from((root as ParentNode).querySelectorAll<HTMLElement>("[role=dialog], [role=grid]"))) {
-      if (d.getClientRects().length > 0) out.push(d);
+  const out = composedQueryAll<HTMLElement>(el.ownerDocument, "[role=dialog], [role=grid]").filter(d => d.getClientRects().length > 0);
+  const ownRoot = el.getRootNode() as ParentNode;
+  if (ownRoot && ownRoot !== el.ownerDocument) {
+    for (const d of composedQueryAll<HTMLElement>(ownRoot, "[role=dialog], [role=grid]")) {
+      if (d.getClientRects().length > 0 && !out.includes(d)) out.push(d);
     }
   }
   return out;
@@ -1558,85 +1548,181 @@ async function putBackShownPart(el: HTMLInputElement, display: HTMLElement, was:
   return back;
 }
 
-const BLANK_OPTION_RE = /^(?:select(?:\s+one)?|--+|none|month|day|year)$/i;
-const CLEAR_COMBO_SEL = 'button[aria-label*="clear" i],button[aria-label*="reset" i],[role="button"][aria-label*="clear" i],[data-clear]';
+/** Strict timeout for read-only combobox probing and inverse combobox rollback. */
+export const COMBO_PROBE_MS = 400;
+const COMBO_ROLLBACK_MS = 400;
+const BLANK_COMBO_RE = /^(?:select|choose|pick|month|day|year|country|code|--+|-|\s*)$/i;
 
-async function putBackComboPart(el: HTMLElement, was: string, stop?: () => boolean): Promise<boolean> {
-  const done = (): boolean => (readWidgetValue(el)[0] ?? "") === was;
-  if (!el.isConnected || stop?.()) return false;
-  if (done()) return true;
-  if (was !== "") {
-    const wn = exactLabel(was);
-    await driveCombo(el, opts => opts.find(o => o === was) ?? opts.find(o => exactLabel(o) === wn) ?? null, was, true);
-    return !stop?.() && done();
+type ComboProbeVerdict = "ok" | "no_option" | "list_empty" | "edited" | "timeout";
+
+/**
+ * Read-only probe of a combobox part before committing any multi-part write: checks static options first,
+ * else opens the popup within `COMBO_PROBE_MS` (capped by remaining budget/deadline) while honoring
+ * `edited()`, inspects option texts without clicking any option, and closes with Escape.
+ */
+async function probeComboOption(
+  trigger: HTMLElement,
+  pick: (options: string[]) => string | null,
+  opts: {
+    edited?: () => boolean;
+    budget?: PromptBudget;
+    excluding?: Typing["excluding"];
+    typeahead?: boolean;
+    probeMs?: number;
+  },
+): Promise<ComboProbeVerdict> {
+  if (opts.edited?.()) return "edited";
+  if (!trigger.isConnected) return "no_option";
+  const staticOpts = comboOptions(trigger);
+  if (staticOpts.length > 0) {
+    if (pick(staticOpts) !== null) return "ok";
+    return opts.typeahead && trigger.localName === "input" ? "ok" : "no_option";
   }
-  const clearBtn = (comboWrapperOf(el) ?? parentOf(el))?.querySelector?.<HTMLElement>(CLEAR_COMBO_SEL);
-  if (clearBtn && clearBtn !== el && clearBtn.isConnected) {
-    realClick(clearBtn);
-    await settle(el);
+
+  const b = opts.budget;
+  const cap = opts.probeMs ?? COMBO_PROBE_MS;
+  const room = Math.min(cap, b ? COMBO_FILL_CAP_MS - (b.comboSpent ?? 0) : Infinity, (b?.until ?? Infinity) - Date.now());
+  if (room <= 0) {
+    if (b) b.cut = true;
+    return "timeout";
+  }
+
+  const root = composedRootsFor(trigger);
+  const { strangers, showing, allowTrust } = watchList(trigger);
+  const start = Date.now();
+  const waitBounded = async (ms: number): Promise<boolean> => {
+    const left = Math.min(ms, Math.max(0, room - (Date.now() - start)));
+    if (left <= 0) return showing().length > 0 || opts.edited?.() === true;
+    const p = waitFor(() => showing().length > 0 || opts.edited?.() === true, left, root);
+    return opts.excluding ? opts.excluding(p) : p;
+  };
+
+  let opened = showing().length > 0;
+  try {
+    if (!opened && trigger.getAttribute("role") !== "listbox") {
+      trigger.focus();
+      realClick(trigger);
+      await waitBounded(Math.min(room, 250));
+      if (opts.edited?.()) return "edited";
+      if (showing().length === 0) {
+        key(trigger, "ArrowDown");
+        await waitBounded(Math.min(room, 150));
+        if (opts.edited?.()) return "edited";
+      }
+      if (showing().length === 0 && strangers.size > 0) allowTrust();
+      opened = showing().length > 0;
+    }
+    if (opts.edited?.()) return "edited";
+    const list = showing();
+    if (list.length === 0) {
+      if (Date.now() - start >= room) {
+        if (b) b.cut = true;
+        return opts.typeahead && trigger.localName === "input" ? "ok" : "list_empty";
+      }
+      return opts.typeahead && trigger.localName === "input" ? "ok" : "list_empty";
+    }
+    const texts = list.map(fillOptionText);
+    if (pick(texts) !== null) return "ok";
+    return opts.typeahead && trigger.localName === "input" ? "ok" : "no_option";
+  } finally {
+    if (b) b.comboSpent = (b.comboSpent ?? 0) + Math.max(0, Date.now() - start);
+    if (!opts.edited?.() && showing().length > 0 && trigger.getAttribute("role") !== "listbox") {
+      key(trigger, "Escape");
+      await settle(trigger);
+    }
+  }
+}
+
+/**
+ * Inverse rollback for a single combobox part: drives back to `targetVal` when non-empty, or clears /
+ * selects a placeholder option when `targetVal` was blank. Respects `stop()` at every step.
+ */
+async function restoreComboPart(
+  el: HTMLElement,
+  targetVal: string,
+  initialDisplay: string,
+  stop?: () => boolean,
+): Promise<boolean> {
+  if (stop?.()) return false;
+  if (!el.isConnected) return false;
+  if (partReads(el, targetVal)) return true;
+
+  if (targetVal !== "") {
+    const r = await driveCombo(
+      el,
+      opts => opts.find(o => exactLabel(o) === exactLabel(targetVal) || o.trim() === targetVal.trim()) ?? null,
+      targetVal,
+      false,
+      {},
+      undefined,
+      { budget: { until: Date.now() + COMBO_ROLLBACK_MS, spent: 0, comboSpent: 0 } },
+    );
     if (stop?.()) return false;
-    if (done()) return true;
+    return r !== false && partReads(el, targetVal);
+  }
+
+  // Prior value was empty: try clear button, then input clear, then selecting an explicit placeholder option.
+  const scope = comboWrapperOf(el) ?? composedParent(el);
+  if (scope) {
+    const clearBtn = composedQueryFirst<HTMLElement>(
+      scope,
+      "button[aria-label*='clear' i], button[aria-label*='remove' i], [data-automation-id*='clear' i]",
+    );
+    if (clearBtn && clearBtn !== el && clearBtn.isConnected) {
+      realClick(clearBtn);
+      await settle(el);
+      if (stop?.()) return false;
+      if (partReads(el, "")) return true;
+    }
   }
   if (el.localName === "input") {
     setText(el as HTMLInputElement, "");
     await settle(el);
     if (stop?.()) return false;
-    if (done()) return true;
+    if (partReads(el, "")) return true;
   }
-  el.focus?.({ preventScroll: true });
-  key(el, "Backspace");
-  await settle(el);
+  const wantDisplay = initialDisplay.trim();
+  await driveCombo(
+    el,
+    opts => opts.find(o => (wantDisplay !== "" && exactLabel(o) === exactLabel(wantDisplay)) || BLANK_COMBO_RE.test(o.trim())) ?? null,
+    "",
+    false,
+    {},
+    undefined,
+    { budget: { until: Date.now() + COMBO_ROLLBACK_MS, spent: 0, comboSpent: 0 } },
+  );
   if (stop?.()) return false;
-  if (done()) return true;
-  await driveCombo(el, opts => opts.find(o => o.trim() === "" || BLANK_OPTION_RE.test(o.trim())) ?? null, "", false);
-  return !stop?.() && done();
+  return partReads(el, "");
 }
 
-/**
- * Put every part of a multi-part widget back to `was` (its values before Fill), each through its own channel: a Workday part with a display
- * box by putBackShownPart, combobox parts by putBackComboPart, any other input by the setter, native selects by `.value`, last part first.
- * A part that will not go back stays as it is: the caller never reports it filled or restored. True only when every part reads back as it was.
- */
-async function putBackParts(ref: FieldRef, was: readonly string[], stop?: () => boolean): Promise<boolean> {
-  let all = true;
-  for (let i = ref.els.length - 1; i >= 0; i--) {
-    if (stop?.()) return false; // the person is in the field now: what they typed is never written over
-    const e = ref.els[i]!;
-    const v = was[i] ?? "";
-    if (!e.isConnected) { all = false; continue; }
-    if (e.localName === "select") {
-      const s = e as HTMLSelectElement;
-      if (s.value !== v) { s.value = v; fire(s, "input"); fire(s, "change"); }
-      if (s.value !== v) all = false;
-      continue;
-    }
-    if (isComboPart(e)) {
-      if ((readWidgetValue(e)[0] ?? "") !== v) {
-        if (!await putBackComboPart(e, v, stop)) all = false;
-      }
-      continue;
-    }
-    if (e.localName !== "input") continue;
-    const input = e as HTMLInputElement;
-    const display = partDisplay(input);
-    if (display) { if (!await putBackShownPart(input, display, v, stop)) all = false; continue; }
-    if (input.value !== v) setText(input, v);
-    if (input.value !== v) all = false;
+function rawComboDisplay(el: HTMLElement): string {
+  if (el.localName === "input") return (el as HTMLInputElement).value ?? "";
+  return (el.textContent ?? "").replace(/\s+/g, " ").trim();
+}
+
+/** Restore one part of a multi-part widget to `v` via its channel (select, combobox, Workday display box, or input). */
+async function restoreSinglePart(
+  e: HTMLElement,
+  v: string,
+  initialDisplay: string,
+  stop?: () => boolean,
+): Promise<boolean> {
+  if (stop?.()) return false;
+  if (!e.isConnected) return false;
+  if (e.localName === "select") {
+    const s = e as HTMLSelectElement;
+    if (s.value !== v) { s.value = v; fire(s, "input"); fire(s, "change"); }
+    return s.value === v;
   }
-  // A later part's write can change a part already put back (a month write that moves the year): every part is read again here, its
-  // input and its box, against what it held before Fill.
-  return all && ref.els.every((e, i) => partReads(e, was[i] ?? ""));
-}
-
-/**
- * Multi-part put-back after a failed write. A widget that does not read back as it was before Fill holds a value nobody entered
- * (Fill's month over the old year, or a calling code without its number): the tracker is told (putBackDone, not settled), unless the
- * person is typing in it (theirs).
- */
-async function putBackAfterFail(ref: FieldRef, was: readonly string[], edited?: () => boolean): Promise<boolean> {
-  const back = await putBackParts(ref, was, edited);
-  if (!back && !edited?.()) putBackDone(ref, false);
-  return back;
+  if (isComboPart(e)) {
+    return restoreComboPart(e, v, initialDisplay, stop);
+  }
+  if (e.localName !== "input") return true;
+  const input = e as HTMLInputElement;
+  const display = partDisplay(input);
+  if (display) return putBackShownPart(input, display, v, stop);
+  if (input.value !== v) setText(input, v);
+  return input.value === v;
 }
 
 type PartStep =
@@ -1644,65 +1730,120 @@ type PartStep =
   | { status: "ok"; check: () => boolean; review?: boolean }
   | { status: "fail"; reason?: FillOutcome["reason"]; detail?: string; code?: Detail; retryableIfClean?: boolean };
 
+interface PreflightPart {
+  el: HTMLElement;
+  index: number;
+  probe?: () => Promise<Result | null>;
+}
+
 /**
- * Shared atomic transaction runner for multi-part widgets (split-date, split-phone).
- * Snapshots initial values via `shownValues`, checks `edited()` and connectivity before and after every part,
- * collects per-part verification callbacks, runs post-loop cross-part re-verification, rolls back via
- * `putBackAfterFail` on any failure, and supplies a combined `recheck` for hidden tabs.
+ * Two-phase transaction coordinator for multi-part widgets (split-date, split-phone).
+ *  - Phase 1 (preflight): validates connectivity, prompt exclusion, static options, max lengths,
+ *    and read-only combobox option availability before any part is mutated.
+ *  - Phase 2 (commit): writes parts in order while logging an inverse rollback action for every
+ *    mutated part; on failure or cross-part drift, executes logged rollbacks in LIFO order.
  */
-async function runMultiPart(
-  ref: FieldRef,
-  edited: (() => boolean) | undefined,
-  writePart: (el: HTMLElement, index: number) => Promise<PartStep>,
-): Promise<Result> {
-  const before = shownValues(ref);
-  const checks: Array<() => boolean> = [];
-  let any = false, review = false;
-  let detail: string | undefined;
-  for (const [k, el] of ref.els.entries()) {
-    // The person typed in the field while Fill waited on a part: Fill stops, and writes nothing more there, a put-back included.
-    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
-    // Fill waits for the widget between parts: a part the page removed meanwhile is not written, and the field is not filled.
-    if (!el.isConnected) { await putBackAfterFail(ref, before, edited); return { ok: false, reason: "detached" }; }
-    const step = await writePart(el, k);
-    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
-    if (step.status === "skip") {
+class MultiPartCoordinator {
+  private readonly rollbackLog: Array<(stop?: () => boolean) => Promise<boolean>> = [];
+
+  /** Restore every part of `ref` back to `was` in reverse order (used by `restoreFor` / `undoFill`). */
+  static async restoreAll(
+    ref: FieldRef,
+    was: readonly string[],
+    initialDisplays: readonly string[],
+    stop?: () => boolean,
+  ): Promise<boolean> {
+    let all = true;
+    for (let i = ref.els.length - 1; i >= 0; i--) {
+      if (stop?.()) return false;
+      const ok = await restoreSinglePart(ref.els[i]!, was[i] ?? "", initialDisplays[i] ?? "", stop);
+      if (!ok) all = false;
+    }
+    return all && ref.els.every((e, i) => partReads(e, was[i] ?? ""));
+  }
+
+  private async runRollback(ref: FieldRef, before: readonly string[], edited?: () => boolean): Promise<boolean> {
+    let all = true;
+    for (let i = this.rollbackLog.length - 1; i >= 0; i--) {
+      if (edited?.()) return false;
+      const ok = await this.rollbackLog[i]!(edited);
+      if (!ok) all = false;
+    }
+    const clean = all && ref.els.every((e, i) => partReads(e, before[i] ?? ""));
+    if (!clean && !edited?.()) putBackDone(ref, false);
+    return clean;
+  }
+
+  async execute(
+    ref: FieldRef,
+    edited: (() => boolean) | undefined,
+    preflightParts: readonly PreflightPart[],
+    writePart: (el: HTMLElement, index: number) => Promise<PartStep>,
+  ): Promise<Result> {
+    const before = shownValues(ref);
+    const initialDisplays = ref.els.map(e => (isComboPart(e) ? rawComboDisplay(e) : ""));
+
+    // Phase 1: read-only preflight across all parts before mutating any control.
+    for (const part of preflightParts) {
+      if (edited?.()) return { ok: false, reason: "has_value" };
+      if (!part.el.isConnected) return { ok: false, reason: "detached" };
+      if (isPromptInput(part.el)) return { ok: false, reason: "manual", detail: KEPT_NOT };
+      if (part.probe) {
+        const err = await part.probe();
+        if (edited?.()) return { ok: false, reason: "has_value" };
+        if (err) return err;
+      }
+    }
+
+    // Phase 2: commit parts in order and log an inverse rollback action for every mutated part.
+    const checks: Array<() => boolean> = [];
+    let any = false, review = false;
+    let detail: string | undefined;
+    for (const [k, el] of ref.els.entries()) {
+      if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+      if (!el.isConnected) { await this.runRollback(ref, before, edited); return { ok: false, reason: "detached" }; }
+      const prevVal = before[k] ?? "";
+      const initDisp = initialDisplays[k] ?? "";
+      const step = await writePart(el, k);
+      if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+      if (step.status === "skip") {
+        if (step.review) review = true;
+        if (step.detail) detail ??= step.detail;
+        continue;
+      }
+      if (step.status === "fail") {
+        // Log rollback for current part too in case a partial write occurred before failure.
+        this.rollbackLog.push(stop => restoreSinglePart(el, prevVal, initDisp, stop));
+        const clean = await this.runRollback(ref, before, edited);
+        const retryable = Boolean(clean && step.retryableIfClean);
+        return {
+          ok: false,
+          reason: step.reason ?? "no_option",
+          ...(step.detail ? { detail: step.detail } : {}),
+          ...(step.code ? { code: step.code } : {}),
+          ...(retryable ? { retryable: true } : {}),
+        };
+      }
+      this.rollbackLog.push(stop => restoreSinglePart(el, prevVal, initDisp, stop));
       if (step.review) review = true;
-      if (step.detail) detail ??= step.detail;
-      continue;
+      checks.push(step.check);
+      any = true;
     }
-    if (step.status === "fail") {
-      const clean = await putBackAfterFail(ref, before, edited);
-      const retryable = Boolean(clean && step.retryableIfClean);
-      return {
-        ok: false,
-        reason: step.reason ?? "no_option",
-        ...(step.detail ? { detail: step.detail } : {}),
-        ...(step.code ? { code: step.code } : {}),
-        ...(retryable ? { retryable: true } : {}),
-      };
+    if (ref.els.some(e => !e.isConnected)) { await this.runRollback(ref, before, edited); return { ok: false, reason: "detached" }; }
+    if (!checks.every(c => c())) {
+      if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
+      await this.runRollback(ref, before, edited);
+      return { ok: false, reason: "manual", detail: KEPT_NOT };
     }
-    if (step.review) review = true;
-    checks.push(step.check);
-    any = true;
+    if (!any) return detail ? { ok: false, reason: "too_long", detail } : { ok: false, reason: "no_option" };
+    const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
+    return {
+      ok: true,
+      ...(review ? { review: true } : {}),
+      ...(detail ? { detail } : {}),
+      ...(hidden ? { recheck: () => checks.every(c => c()) } : {}),
+    };
   }
-  if (ref.els.some(e => !e.isConnected)) { await putBackAfterFail(ref, before, edited); return { ok: false, reason: "detached" }; }
-  // Each part was checked as it was written; a later part's write can still undo an earlier one (e.g. a year resetting its month,
-  // or a phone number resetting its calling code). Every written part is read again now: a widget that no longer shows all of them
-  // is put back and never reported filled.
-  if (!checks.every(c => c())) {
-    if (edited?.()) return { ok: false, reason: "has_value", ...(any ? { mutated: true } : {}) };
-    await putBackAfterFail(ref, before, edited);
-    return { ok: false, reason: "manual", detail: KEPT_NOT };
-  }
-  if (!any) return detail ? { ok: false, reason: "too_long", detail } : { ok: false, reason: "no_option" };
-  const hidden = ref.els[0]?.ownerDocument.hidden === true && checks.length > 0;
-  return {
-    ok: true,
-    ...(review ? { review: true } : {}),
-    ...(detail ? { detail } : {}),
-    ...(hidden ? { recheck: () => checks.every(c => c()) } : {}),
-  };
 }
 
 /** Whether one part of a split widget reads `v`: a Workday part by its box and its input, a combobox by readWidgetValue, any other by its value. */
@@ -1717,10 +1858,9 @@ function partReads(e: HTMLElement, v: string): boolean {
 }
 
 /**
- * Write one ISO date into its month/day/year controls through `runMultiPart`; a missing day leaves the day control alone (review).
- * Preflight when combobox parts are present: every structural precondition (`isConnected`, `isPromptInput`, `tooLong`, and an
- * option in every native `<select>` part, whatever its position) is checked before any part is mutated, because a combobox
- * part cannot be put back (putBackParts), so a refusal after one was driven would leave the date half written.
+ * Write one ISO date into its month/day/year controls through `MultiPartCoordinator`.
+ * Phase 1 probes all parts read-only (including combobox options) before committing any value;
+ * Phase 2 commits and rolls back all mutated parts on failure.
  */
 async function fillSplitDate(
   ref: FieldRef,
@@ -1732,36 +1872,50 @@ async function fillSplitDate(
   const p = parseDate(saved);
   if (!p) return { ok: false, reason: "no_option" };
   if (p.m === "" && ref.parts?.includes("month")) return { ok: false, reason: "no_option" }; // a year alone is no month and year: never half a date
-  // Static preflight before mutating any combobox part: fail early on detached controls, prompt inputs, missing <select> options,
-  // populated ownedListbox combobox parts with no matching option, or tooLong inputs.
-  if (ref.els.some(isComboPart)) {
-    for (const [k, el] of ref.els.entries()) {
-      if (!el.isConnected) return { ok: false, reason: "detached" };
-      if (isPromptInput(el)) return { ok: false, reason: "manual", detail: KEPT_NOT };
-      const role = ref.parts?.[k] ?? "";
-      const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
-      if (!want) continue;
-      if (isComboPart(el)) {
-        const lb = ownedListbox(el);
-        if (lb) {
-          const opts = visibleOptions(lb).map(fillOptionText).filter(Boolean);
-          if (opts.length > 0 && !opts.some(o => matchDatePartOption(o, role, want))) {
+
+  const hasCombo = ref.els.some(isComboPart);
+  const preflightParts: PreflightPart[] = ref.els.map((el, k) => {
+    const role = ref.parts?.[k] ?? "";
+    const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
+    return {
+      el,
+      index: k,
+      probe: async (): Promise<Result | null> => {
+        if (!want) return null;
+        if (isComboPart(el)) {
+          const verdict = await probeComboOption(
+            el,
+            opts => opts.find(o => matchDatePartOption(o, role, want)) ?? null,
+            {
+              edited,
+              ...(typing?.budget ? { budget: typing.budget } : {}),
+              ...(typing?.excluding ? { excluding: typing.excluding } : {}),
+              typeahead,
+            },
+          );
+          if (verdict === "ok") return null;
+          if (verdict === "edited") return { ok: false, reason: "has_value" };
+          if (verdict === "timeout") return { ok: false, reason: "manual", code: "search_slow" };
+          if (verdict === "list_empty") return { ok: false, reason: "manual", code: "list_empty", retryable: true };
+          return { ok: false, reason: "manual", code: "no_option_matched", retryable: true };
+        }
+        if (el.localName === "select") {
+          if (!matchDateSelectOption(Array.from((el as HTMLSelectElement).options), role, want)) {
             return { ok: false, reason: "no_option" };
           }
+          return null;
         }
-        continue;
-      }
-      if (el.localName === "select") {
-        if (!matchDateSelectOption(Array.from((el as HTMLSelectElement).options), role, want)) {
-          return { ok: false, reason: "no_option" };
+        if (hasCombo) {
+          const tooBig = tooLong(el, want, "answer");
+          if (tooBig) return { ok: false, reason: "too_long", detail: tooBig };
         }
-        continue;
-      }
-      const tooBig = tooLong(el, want, "answer");
-      if (tooBig) return { ok: false, reason: "too_long", detail: tooBig };
-    }
-  }
-  return runMultiPart(ref, edited, async (el, k) => {
+        return null;
+      },
+    };
+  });
+
+  const coordinator = new MultiPartCoordinator();
+  return coordinator.execute(ref, edited, preflightParts, async (el, k) => {
     const role = ref.parts?.[k] ?? "";
     const want = role === "year" ? p.y : role === "month" ? p.m : p.d;
     if (!want) return { status: "skip", review: true };
@@ -1865,7 +2019,43 @@ async function fillSplitPhone(
   const codeTyped = codeEl.localName !== "select" && !codeCombo;
   const long = tooLong(numEl, p.national, "answer") ?? (p.cc && codeTyped ? tooLong(codeEl, `+${p.cc}`, "answer") : null);
   if (long) return { ok: false, reason: "too_long", detail: long };
-  return runMultiPart(ref, typing?.edited, async (el, k) => {
+
+  const preflightParts: PreflightPart[] = [
+    {
+      el: codeEl,
+      index: 0,
+      probe: async (): Promise<Result | null> => {
+        if (!p.cc) return null;
+        if (codeEl.localName === "select") {
+          const opts = Array.from((codeEl as HTMLSelectElement).options);
+          const picked = pickPhoneCode(opts.map(x => x.text), p.cc, country);
+          return picked !== null ? null : { ok: false, reason: "no_option" };
+        }
+        if (codeCombo) {
+          const verdict = await probeComboOption(
+            codeEl,
+            opts => pickPhoneCode(opts, p.cc, country),
+            {
+              edited: typing?.edited,
+              ...(typing?.budget ? { budget: typing.budget } : {}),
+              ...(typing?.excluding ? { excluding: typing.excluding } : {}),
+              typeahead,
+            },
+          );
+          if (verdict === "ok") return null;
+          if (verdict === "edited") return { ok: false, reason: "has_value" };
+          if (verdict === "timeout") return { ok: false, reason: "manual", code: "search_slow" };
+          if (verdict === "list_empty") return { ok: false, reason: "manual", code: "list_empty", retryable: true };
+          return { ok: false, reason: "manual", code: "no_option_matched", retryable: true };
+        }
+        return null;
+      },
+    },
+    { el: numEl, index: 1 },
+  ];
+
+  const coordinator = new MultiPartCoordinator();
+  return coordinator.execute(ref, typing?.edited, preflightParts, async (el, k) => {
     if (k === 0) {
       if (!p.cc) return { status: "skip" };
       if (el.localName === "select") {
@@ -2362,11 +2552,10 @@ export function restoreFor(ref: FieldRef): Restore | null {
       return () => { if (was === "") { el.textContent = ""; fire(el, "input"); } else setEditable(el, was); };
     }
     case "split-date": case "split-phone": {
-      // A split widget with combobox parts or Workday display boxes goes back through putBackParts
-      // to what its controls showed before Fill, and is judged by partReads (undoFill).
+      const shown = shownValues(ref);
+      const initialDisplays = els.map(p => (isComboPart(p) ? rawComboDisplay(p) : ""));
       if (els.some(p => isComboPart(p)) || (ref.widget === "split-date" && els.some(p => p.localName === "input" && partDisplay(p) !== null))) {
-        const shown = shownValues(ref);
-        return async (stop?: () => boolean) => putBackParts(ref, shown, stop);
+        return async (stop?: () => boolean) => MultiPartCoordinator.restoreAll(ref, shown, initialDisplays, stop);
       }
       const was = els.map(p => (p as HTMLInputElement).value);
       return (stop?: () => boolean) => {
@@ -2822,23 +3011,13 @@ export function insertDraft(ref: FieldRef, text: string, opts: { overwrite?: boo
   return { label, filled: true, review: true };
 }
 
-/** Bounded async debounce window before confirming a non-Workday upload solely from `el.files`. */
-const NON_WORKDAY_DEBOUNCE_MS = 120;
-
-const canRetryUpload = (el: HTMLInputElement): boolean =>
-  el.isConnected
-  && !el.disabled
-  && !el.hasAttribute("disabled")
-  && el.getAttribute("aria-disabled") !== "true"
-  && !el.hasAttribute("inert")
-  && (el as HTMLElement).inert !== true;
+/** Bounded retention window for non-Workday file inputs without an immediate preview. */
+const NON_WORKDAY_RETENTION_MS = 250;
 
 /**
- * Put a file into an input through DataTransfer, the way a drop does, and read it back. "refused": the page dropped it.
- * A non-Workday upload is "taken" when a new visible preview renders or the input retains its FileList past a bounded
- * async debounce window; a Workday upload widget is watched up to UPLOAD_CONFIRM_MS (capped by the fill's deadline) for
- * an upload item to appear (wdupload.uploadChanged). If the page empties the input and shows nothing new, it is "refused";
- * otherwise "unconfirmed": it was sent, so it is for the person to check and is never sent again (wdupload.uploadWasSent).
+ * Unified upload lifecycle controller: puts a file into an input through DataTransfer, observes composed roots
+ * (open/closed shadow roots + document) for verified DOM acceptance or bounded retention, and marks transient
+ * failures so callers can retry safely. Never logs file names or PDF bytes.
  */
 async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, opts: FillOptions): Promise<"taken" | "unconfirmed" | "refused"> {
   const w = winOf(el);
@@ -2858,27 +3037,31 @@ async function putFile(el: HTMLInputElement, name: string, bytes: Uint8Array, op
   fire(el, "input");
   fire(el, "change");
   const kept = (): number => el.files?.length ?? 0; // read again: the page may have emptied the input since it was set
-  const roots = widgetRoots(el);
+  const roots = composedRootsFor(el);
   const waitMs = uploadWaitMs(opts.uploadMs ?? UPLOAD_CONFIRM_MS, opts.until, Date.now());
   if (!widget || !before) {
+    const started = Date.now();
     await settle(el);
     const previews = beforePreviews ?? new Map<Element, string>();
     if (hasNewUploadedPreview(el, previews)) {
       setUploadState(el, "confirmed");
       return "taken";
     }
-    let remainingMs = waitMs;
     if (kept() > 0) {
-      const debounceMs = Math.min(waitMs, NON_WORKDAY_DEBOUNCE_MS);
-      const t0 = Date.now();
-      const debounce = waitFor(() => hasNewUploadedPreview(el, previews) || kept() === 0, debounceMs, roots);
-      await (opts.excluding ? opts.excluding(debounce) : debounce);
-      remainingMs = Math.max(0, waitMs - (Date.now() - t0));
-      if (hasNewUploadedPreview(el, previews) || kept() > 0) {
+      // Wait for either verified DOM preview acceptance or async clearing within a bounded retention window.
+      const retentionMs = Math.min(waitMs, NON_WORKDAY_RETENTION_MS);
+      const changed = waitFor(() => hasNewUploadedPreview(el, previews) || kept() === 0, retentionMs, roots);
+      await (opts.excluding ? opts.excluding(changed) : changed);
+      if (hasNewUploadedPreview(el, previews)) {
+        setUploadState(el, "confirmed");
+        return "taken";
+      }
+      if (kept() > 0) {
         setUploadState(el, "confirmed");
         return "taken";
       }
     }
+    const remainingMs = Math.max(0, waitMs - (Date.now() - started));
     const wait = waitFor(() => hasNewUploadedPreview(el, previews), remainingMs, roots);
     if (await (opts.excluding ? opts.excluding(wait) : wait)) {
       setUploadState(el, "confirmed");
@@ -2936,15 +3119,13 @@ async function attachResume(ref: FieldRef, get: () => Promise<ResumeFetch>, opts
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
   if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" }; // one appeared while the file was fetched
   const res = await putFile(el, r.name, r.bytes, opts);
-  if (res === "refused") {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE, ...(canRetryUpload(el) ? { retryable: true } : {}) };
-  }
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_FILE, retryable: true };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   const when = r.pickedAt ? `, chosen ${r.pickedAt.slice(0, 10)}` : "";
   if (res === "unconfirmed") {
     mark(ref, true, `resume: ${r.name}${when}. Check the upload: the page has not shown the file yet`);
-    return { label, filled: true, review: true, check: true, ...(canRetryUpload(el) ? { retryable: true } : {}) };
+    return { label, filled: true, review: true, check: true, retryable: true };
   }
   mark(ref, true, `resume: ${r.name}${when}. Check it is the version for this job`);
   return { label, filled: true, review: true };
@@ -2963,14 +3144,12 @@ async function attachCover(ref: FieldRef, get: () => Promise<CoverFetch>, opts: 
   if (!el.isConnected) return { label, filled: false, reason: "detached" };
   if (holdsFile(ref, el, opts)) return { label, filled: false, reason: "has_value" };
   const res = await putFile(el, r.name, r.bytes, opts);
-  if (res === "refused") {
-    return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER, ...(canRetryUpload(el) ? { retryable: true } : {}) };
-  }
+  if (res === "refused") return { label, filled: false, reason: "refused", detail: PAGE_REFUSED_COVER, retryable: true };
   el.setAttribute("data-vani-file", `${r.name}\t${r.bytes.length}`);
   noteVaniAttach(el);
   if (res === "unconfirmed") {
     mark(ref, true, `cover letter: ${r.name}. Check the upload: the page has not shown the file yet`);
-    return { label, filled: true, review: true, check: true, ...(canRetryUpload(el) ? { retryable: true } : {}) };
+    return { label, filled: true, review: true, check: true, retryable: true };
   }
   mark(ref, true, `cover letter: ${r.name}. Check it is the letter for this job`);
   return { label, filled: true, review: true };
