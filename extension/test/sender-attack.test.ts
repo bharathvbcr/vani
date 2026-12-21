@@ -349,6 +349,13 @@ describe("attack: rights", () => {
     vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
     vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
     vaultReset: { type: "vaultReset" },
+    signInStoreStatus: { type: "signInStoreStatus" },
+    signInStoreEnable: { type: "signInStoreEnable", passphrase: "correct horse battery staple" },
+    signInStoreUnlock: { type: "signInStoreUnlock", passphrase: "correct horse battery staple" },
+    signInStoreLock: { type: "signInStoreLock" },
+    signInStoreReset: { type: "signInStoreReset" },
+    signInCredPut: { type: "signInCredPut", origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
+    signInCredDelete: { type: "signInCredDelete", origin: "https://acme.myworkdayjobs.com" },
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));
@@ -437,7 +444,7 @@ describe("attack round 2: a sender in no tab is the popup only when it is this e
     const keys = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].includes("popup") && !SENDER_POLICY[k].includes("topFrame"));
     expect(keys.length).toBeGreaterThan(3);
     for (const k of keys) {
-      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
+      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", origin: "https://a.example", username: "u", password: "p", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
       expect([k, (r.replies[0] as { code?: string })?.code]).toEqual([k, "bad_request"]);
       expect(nativeSent.length).toBe(0);
     }

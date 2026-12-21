@@ -48,9 +48,10 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
-  computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  computeTipPosition, fillShortcutLabel, signInPill,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type SignInPillHandle, type SignInPillState, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
+import { detectLoginForm, fillLoginForm } from "./login";
 import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
@@ -2448,6 +2449,99 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   }
 }
 
+let signInPillH: SignInPillHandle | null = null;
+let signInPillState: SignInPillState | null = null;
+let signInDismissedHref: string | null = null;
+let signInCheckSeq = 0;
+
+function removeSignInPill(): void {
+  const had = signInPillH !== null;
+  if (signInPillH) {
+    signInPillH.el.remove();
+    signInPillH = null;
+  }
+  signInPillState = null;
+  if (had) destroyIdleUi();
+}
+
+async function runSignInAction(): Promise<void> {
+  if (!signInPillH || !signInPillState) return;
+  if (signInPillState.kind === "locked") {
+    signInPillH.setNote("Open the Vani popup to unlock sign-in credentials.");
+    return;
+  }
+  const match = detectLoginForm(document, location.href);
+  if (!match) {
+    removeSignInPill();
+    return;
+  }
+  signInPillH.setBusy(true);
+  try {
+    const r = await send<{ state?: string; username?: string; password?: string; error?: string }>({ type: "signInFill" });
+    if (!signInPillH) return;
+    if (r?.state === "locked") {
+      signInPillState = { kind: "locked" };
+      signInPillH.setState(signInPillState);
+      signInPillH.setNote("Open the Vani popup to unlock sign-in credentials.");
+      return;
+    }
+    if (r?.state === "ready" && typeof r.username === "string" && typeof r.password === "string") {
+      const filled = fillLoginForm(match, { username: r.username, password: r.password });
+      signInPillH.setNote(filled.filledCount > 0 ? "Filled sign-in fields. Review and sign in." : "Could not write to sign-in fields.");
+      return;
+    }
+    signInPillH.setNote(r?.error ? r.error : "No saved sign-in credential for this site.");
+  } catch {
+    signInPillH?.setNote("Could not reach Vani background worker.");
+  } finally {
+    signInPillH?.setBusy(false);
+  }
+}
+
+async function syncSignInPill(disabled: boolean): Promise<void> {
+  const href = location.href;
+  if (disabled || signInDismissedHref === href) {
+    removeSignInPill();
+    return;
+  }
+  const match = detectLoginForm(document, href);
+  if (!match) {
+    removeSignInPill();
+    return;
+  }
+  const seq = ++signInCheckSeq;
+  let r: { state?: string; username?: string } | undefined;
+  try {
+    r = await send<{ state?: string; username?: string }>({ type: "signInStatus" });
+  } catch {
+    return;
+  }
+  if (seq !== signInCheckSeq || location.href !== href || signInDismissedHref === href) return;
+  let next: SignInPillState | null = null;
+  if (r?.state === "ready" && typeof r.username === "string") next = { kind: "ready", username: r.username };
+  else if (r?.state === "locked") next = { kind: "locked" };
+  if (!next) {
+    removeSignInPill();
+    return;
+  }
+  signInPillState = next;
+  if (signInPillH?.el.isConnected) {
+    signInPillH.setState(next);
+    return;
+  }
+  const u = getUi();
+  const h = signInPill(document, {
+    state: next,
+    onAction: () => { void runSignInAction(); },
+    onClose: () => {
+      signInDismissedHref = location.href;
+      removeSignInPill();
+    },
+  });
+  signInPillH = h;
+  u.dock.append(h.el);
+}
+
 /** Retries of a scan left for after a fill, and the wait between them: a fill that never settles must not leave a timer running for ever. */
 let scanRetries = 0;
 let scanDeferred: ReturnType<typeof setTimeout> | undefined;
@@ -2465,6 +2559,7 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   }
   scanRetries = 0;
   const { reply: s, bankUnreadable } = await scanRead(true, opts);
+  void syncSignInPill(s.disabled);
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
