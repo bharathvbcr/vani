@@ -106,6 +106,16 @@ func triageDescriptions(d config.Decide) map[string]map[string]string {
 	return desc
 }
 
+// triagePerSlotInstructions returns the per-slot question map for every unified
+// triage slot: all jdtriage families plus category, and domain_fit when enabled.
+func triagePerSlotInstructions(d config.Decide) map[string]string {
+	instr := jobcategory.UnifiedInstructions()
+	if d.DomainFit {
+		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
+	}
+	return instr
+}
+
 // triageInstructions is the per-slot question map for the run's unified
 // triage question: nil for providers configured with CombinedTriagePrompt
 // (keeping OpenRouter's Liquid requests byte-identical), and every slot's own
@@ -119,7 +129,7 @@ func triageInstructionsFor(p config.DecisionProvider, domainFit bool) map[string
 	if p.CombinedTriagePrompt {
 		return nil
 	}
-	instr := jobcategory.UnifiedInstructions()
+	instr := triagePerSlotInstructions(d)
 	if domainFit {
 		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
 	}

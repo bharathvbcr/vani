@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/expyears"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/resume"
@@ -582,6 +583,13 @@ type DropPolicy struct {
 	// conservatively assumes Exclude reads descriptions whenever Exclude is
 	// non-nil, keeping direct DropPolicy{Exclude: ...} callers safe.
 	ExcludeReadsDescriptions func() bool
+	// Calibration, keyed by backend name, holds optional backend-level Platt
+	// calibration loaded from rankfit. Used as a fallback when SlotCalibration
+	// has no valid entry for (backend, slot).
+	Calibration map[string]jobinsight.Calibration
+	// SlotCalibration, keyed by (backend, slot), holds optional slot-specific
+	// Platt calibration loaded from rankfit. Checked before Calibration.
+	SlotCalibration map[jobinsight.CalibrationKey]jobinsight.Calibration
 }
 
 // TitleBackend is the backend name a title reading is recorded under.
@@ -803,18 +811,49 @@ func (p DropPolicy) evaluate(a decide.Answer, description string) (status postin
 	return posting.Triaged, "triaged", false
 }
 
+// fittedConf looks up slot-specific Platt calibration first, falling back to
+// backend-level calibration, and evaluates cal.Conf on raw. Returns (0, false)
+// when no valid calibration entry exists for (backend, slot).
+func (p DropPolicy) fittedConf(backend, slot string, raw float64) (float64, bool) {
+	if cal, ok := p.SlotCalibration[jobinsight.CalibrationKey{Backend: backend, Slot: slot}]; ok && cal.Valid() {
+		return cal.Conf(raw, true)
+	}
+	if cal, ok := p.Calibration[backend]; ok && cal.Valid() {
+		return cal.Conf(raw, true)
+	}
+	return 0, false
+}
+
 // calibrated reports whether the backend's own calibration clears the rule.
 // Only the configured OpenRouter model and Lappi can; an LLM answer carries
-// none and never drops, and neither does any backend not named here.
+// none and never drops, and neither does any backend not named here. When
+// rankfit Platt calibration is configured for (backend, rule.Slot) or backend,
+// cal.Conf is compared against the rule's threshold; otherwise raw scores apply.
 func (p DropPolicy) calibrated(backend string, sr decide.SlotReading, rule DropRule) (string, bool) {
 	switch {
 	case p.OpenRouter != "" && backend == p.OpenRouter:
-		if sr.Jev != nil && rule.MinOpenRouterProb > 0 && sr.Jev.Probability >= rule.MinOpenRouterProb {
-			return fmt.Sprintf("%s p=%.3f >= %.3f", backend, sr.Jev.Probability, rule.MinOpenRouterProb), true
+		if sr.Jev != nil && rule.MinOpenRouterProb > 0 {
+			if c, ok := p.fittedConf(backend, rule.Slot, sr.Jev.Probability); ok {
+				if c >= rule.MinOpenRouterProb {
+					return fmt.Sprintf("%s cal=%.3f (raw p=%.3f) >= %.3f", backend, c, sr.Jev.Probability, rule.MinOpenRouterProb), true
+				}
+				return "", false
+			}
+			if sr.Jev.Probability >= rule.MinOpenRouterProb {
+				return fmt.Sprintf("%s p=%.3f >= %.3f", backend, sr.Jev.Probability, rule.MinOpenRouterProb), true
+			}
 		}
 	case backend == "lappi":
-		if sr.Lappi != nil && rule.MinLappiScore > 0 && sr.Lappi.Score >= rule.MinLappiScore {
-			return fmt.Sprintf("lappi score=%.3f >= %.3f", sr.Lappi.Score, rule.MinLappiScore), true
+		if sr.Lappi != nil && rule.MinLappiScore > 0 {
+			if c, ok := p.fittedConf(backend, rule.Slot, sr.Lappi.Score); ok {
+				if c >= rule.MinLappiScore {
+					return fmt.Sprintf("lappi cal=%.3f (raw score=%.3f) >= %.3f", c, sr.Lappi.Score, rule.MinLappiScore), true
+				}
+				return "", false
+			}
+			if sr.Lappi.Score >= rule.MinLappiScore {
+				return fmt.Sprintf("lappi score=%.3f >= %.3f", sr.Lappi.Score, rule.MinLappiScore), true
+			}
 		}
 	}
 	return "", false
