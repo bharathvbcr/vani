@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -26,14 +27,20 @@ import (
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
-const digestRelevanceFixturePath = "testdata/digest_relevance_golden.json"
+const (
+	digestRelevanceFixturePath  = "testdata/digest_relevance_golden.json"
+	digestRelevanceBaselinePath = "testdata/digest_relevance_baseline.json"
+	relevanceBaselineSchema     = "digest-relevance-eval-baseline.v1"
+	relevanceScorecardSchema    = "digest-relevance-eval-scorecard.v1"
+	relevanceFloatEps           = 1e-9
+)
 
 type relevanceFloors struct {
-	P5     float64
-	P10    float64
-	P20    float64
-	NDCG10 float64
-	NDCG20 float64
+	P5     float64 `json:"p5"`
+	P10    float64 `json:"p10"`
+	P20    float64 `json:"p20"`
+	NDCG10 float64 `json:"ndcg10"`
+	NDCG20 float64 `json:"ndcg20"`
 }
 
 // Explicit relevance floors for digest_relevance_golden.json under
@@ -297,11 +304,245 @@ func ndcgAtK(keys []posting.Key, grades map[posting.Key]int, k int) float64 {
 }
 
 type relevanceMetrics struct {
-	P5     float64
-	P10    float64
-	P20    float64
-	NDCG10 float64
-	NDCG20 float64
+	P5     float64 `json:"p5"`
+	P10    float64 `json:"p10"`
+	P20    float64 `json:"p20"`
+	NDCG10 float64 `json:"ndcg10"`
+	NDCG20 float64 `json:"ndcg20"`
+}
+
+type relevanceTolerances struct {
+	P5Drop     float64 `json:"p5_drop"`
+	P10Drop    float64 `json:"p10_drop"`
+	P20Drop    float64 `json:"p20_drop"`
+	NDCG10Drop float64 `json:"ndcg10_drop"`
+	NDCG20Drop float64 `json:"ndcg20_drop"`
+}
+
+type relevanceBaseline struct {
+	Schema         string                      `json:"schema"`
+	FixtureVersion int                         `json:"fixture_version"`
+	Tolerances     relevanceTolerances         `json:"tolerances"`
+	Orderings      map[string]relevanceMetrics `json:"orderings"`
+}
+
+type relevanceOrderingDiff struct {
+	Ordering          string           `json:"ordering"`
+	Current           relevanceMetrics `json:"current"`
+	Baseline          relevanceMetrics `json:"baseline"`
+	Delta             relevanceMetrics `json:"delta"`
+	New               bool             `json:"new,omitempty"`
+	Missing           bool             `json:"missing,omitempty"`
+	Regressed         bool             `json:"regressed"`
+	RegressionReasons []string         `json:"regression_reasons,omitempty"`
+}
+
+type relevanceBaselineDiff struct {
+	Schema      string                  `json:"schema"`
+	Passed      bool                    `json:"passed"`
+	Tolerances  relevanceTolerances     `json:"tolerances"`
+	Rows        []relevanceOrderingDiff `json:"rows"`
+	Regressions []string                `json:"regressions,omitempty"`
+}
+
+type relevanceScorecard struct {
+	Schema         string                `json:"schema"`
+	FixtureVersion int                   `json:"fixture_version"`
+	Passed         bool                  `json:"passed"`
+	StaticPassed   bool                  `json:"static_passed"`
+	BaselinePassed bool                  `json:"baseline_passed"`
+	Floors         relevanceFloors       `json:"floors"`
+	StaticFailures []string              `json:"static_failures,omitempty"`
+	Baseline       relevanceBaselineDiff `json:"baseline"`
+}
+
+func loadRelevanceBaseline(path string) (relevanceBaseline, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return relevanceBaseline{}, err
+	}
+	var b relevanceBaseline
+	if err := json.Unmarshal(raw, &b); err != nil {
+		return relevanceBaseline{}, fmt.Errorf("parse relevance baseline %s: %w", path, err)
+	}
+	if b.Schema != relevanceBaselineSchema {
+		return relevanceBaseline{}, fmt.Errorf("relevance baseline %s schema = %q, want %q", path, b.Schema, relevanceBaselineSchema)
+	}
+	if len(b.Orderings) == 0 {
+		return relevanceBaseline{}, fmt.Errorf("relevance baseline %s has no orderings", path)
+	}
+	return b, nil
+}
+
+func saveRelevanceBaseline(path string, fixtureVersion int, measured map[string]relevanceMetrics) (relevanceBaseline, error) {
+	var tol relevanceTolerances
+	if existing, err := loadRelevanceBaseline(path); err == nil {
+		tol = existing.Tolerances
+	}
+	updated := relevanceBaseline{
+		Schema:         relevanceBaselineSchema,
+		FixtureVersion: fixtureVersion,
+		Tolerances:     tol,
+		Orderings:      measured,
+	}
+	out, err := json.MarshalIndent(updated, "", "  ")
+	if err != nil {
+		return relevanceBaseline{}, err
+	}
+	out = append(out, '\n')
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return relevanceBaseline{}, err
+	}
+	if err := os.WriteFile(path, out, 0o644); err != nil {
+		return relevanceBaseline{}, err
+	}
+	return updated, nil
+}
+
+func compareRelevanceBaseline(base relevanceBaseline, orderNames []string, measured map[string]relevanceMetrics) relevanceBaselineDiff {
+	diff := relevanceBaselineDiff{
+		Schema:     base.Schema,
+		Passed:     true,
+		Tolerances: base.Tolerances,
+	}
+	seen := make(map[string]bool, len(orderNames))
+	for _, name := range orderNames {
+		seen[name] = true
+		curr := measured[name]
+		bm, inBase := base.Orderings[name]
+		if !inBase {
+			diff.Rows = append(diff.Rows, relevanceOrderingDiff{
+				Ordering: name,
+				Current:  curr,
+				New:      true,
+			})
+			continue
+		}
+		row := relevanceOrderingDiff{
+			Ordering: name,
+			Current:  curr,
+			Baseline: bm,
+			Delta: relevanceMetrics{
+				P5:     curr.P5 - bm.P5,
+				P10:    curr.P10 - bm.P10,
+				P20:    curr.P20 - bm.P20,
+				NDCG10: curr.NDCG10 - bm.NDCG10,
+				NDCG20: curr.NDCG20 - bm.NDCG20,
+			},
+		}
+		check := func(metric string, got, want, tol float64) {
+			if got < want-tol-relevanceFloatEps {
+				msg := fmt.Sprintf("%s %s dropped from %.4f to %.4f (delta %+.4f, max drop %.4f)",
+					name, metric, want, got, got-want, tol)
+				row.Regressed = true
+				row.RegressionReasons = append(row.RegressionReasons, msg)
+				diff.Passed = false
+				diff.Regressions = append(diff.Regressions, msg)
+			}
+		}
+		check("P@5", curr.P5, bm.P5, base.Tolerances.P5Drop)
+		check("P@10", curr.P10, bm.P10, base.Tolerances.P10Drop)
+		check("P@20", curr.P20, bm.P20, base.Tolerances.P20Drop)
+		check("NDCG@10", curr.NDCG10, bm.NDCG10, base.Tolerances.NDCG10Drop)
+		check("NDCG@20", curr.NDCG20, bm.NDCG20, base.Tolerances.NDCG20Drop)
+		diff.Rows = append(diff.Rows, row)
+	}
+
+	var missing []string
+	for name := range base.Orderings {
+		if !seen[name] {
+			missing = append(missing, name)
+		}
+	}
+	slices.Sort(missing)
+	for _, name := range missing {
+		bm := base.Orderings[name]
+		msg := fmt.Sprintf("ordering %s missing from current relevance metrics", name)
+		diff.Passed = false
+		diff.Regressions = append(diff.Regressions, msg)
+		diff.Rows = append(diff.Rows, relevanceOrderingDiff{
+			Ordering:          name,
+			Baseline:          bm,
+			Missing:           true,
+			Regressed:         true,
+			RegressionReasons: []string{msg},
+		})
+	}
+	return diff
+}
+
+func fmtRelDelta(d float64) string {
+	if math.Abs(d) < relevanceFloatEps {
+		return "0.0000"
+	}
+	return fmt.Sprintf("%+.4f", d)
+}
+
+func formatRelevanceMarkdown(sc relevanceScorecard) string {
+	var b strings.Builder
+	status := "PASS"
+	if !sc.Passed {
+		status = "FAIL"
+	}
+	staticStatus := "PASS"
+	if !sc.StaticPassed {
+		staticStatus = "FAIL"
+	}
+	baseStatus := "PASS"
+	if !sc.BaselinePassed {
+		baseStatus = "FAIL (regression detected)"
+	}
+	fmt.Fprintf(&b, "## Digest Relevance Evaluation — %s\n\n", status)
+	fmt.Fprintf(&b, "- **Fixture**: `digest_relevance_golden.json` (schema v%d)\n", sc.FixtureVersion)
+	fmt.Fprintf(&b, "- **Static floors**: %s (`P@5 >= %.2f`, `P@10 >= %.2f`, `P@20 >= %.2f`, `NDCG@10 >= %.2f`, `NDCG@20 >= %.2f`)\n",
+		staticStatus, sc.Floors.P5, sc.Floors.P10, sc.Floors.P20, sc.Floors.NDCG10, sc.Floors.NDCG20)
+	fmt.Fprintf(&b, "- **Baseline delta gate**: %s (%d regressions)\n\n", baseStatus, len(sc.Baseline.Regressions))
+
+	b.WriteString("| Ordering | P@5 (Δ) | P@10 (Δ) | P@20 (Δ) | NDCG@10 (Δ) | NDCG@20 (Δ) | Status |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---|\n")
+	for _, r := range sc.Baseline.Rows {
+		rowStatus := "PASS"
+		switch {
+		case r.Missing:
+			rowStatus = "**MISSING**"
+		case r.Regressed:
+			rowStatus = "**REGRESSED**"
+		case r.New:
+			rowStatus = "PASS (new)"
+		}
+		if r.Missing {
+			fmt.Fprintf(&b, "| `%s` | — | — | — | — | — | %s |\n", r.Ordering, rowStatus)
+			continue
+		}
+		if r.New {
+			fmt.Fprintf(&b, "| `%s` | %.4f (new) | %.4f (new) | %.4f (new) | %.4f (new) | %.4f (new) | %s |\n",
+				r.Ordering, r.Current.P5, r.Current.P10, r.Current.P20, r.Current.NDCG10, r.Current.NDCG20, rowStatus)
+			continue
+		}
+		fmt.Fprintf(&b, "| `%s` | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %.4f (%s) | %s |\n",
+			r.Ordering,
+			r.Current.P5, fmtRelDelta(r.Delta.P5),
+			r.Current.P10, fmtRelDelta(r.Delta.P10),
+			r.Current.P20, fmtRelDelta(r.Delta.P20),
+			r.Current.NDCG10, fmtRelDelta(r.Delta.NDCG10),
+			r.Current.NDCG20, fmtRelDelta(r.Delta.NDCG20),
+			rowStatus,
+		)
+	}
+
+	if len(sc.StaticFailures) > 0 {
+		b.WriteString("\n### Static Floor Failures\n\n")
+		for _, f := range sc.StaticFailures {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+	}
+	if len(sc.Baseline.Regressions) > 0 {
+		b.WriteString("\n### Baseline Regressions\n\n")
+		for _, r := range sc.Baseline.Regressions {
+			fmt.Fprintf(&b, "- %s\n", r)
+		}
+	}
+	return b.String()
 }
 
 func measureOrdering(rel eval.Relevance, orderingName string, keys []posting.Key, grades map[posting.Key]int) (relevanceMetrics, error) {
@@ -547,17 +788,76 @@ func TestDigestRelevanceGate(t *testing.T) {
 			t.Fatalf("eval.BuildRelevance judged = %d, want %d", rel.Judged, len(fx.Postings))
 		}
 
+		measured := make(map[string]relevanceMetrics, len(orderings))
+		orderNames := make([]string, 0, len(orderings))
+		var staticFails []string
 		for _, ord := range orderings {
 			m, err := measureOrdering(rel, ord.Name, ord.Keys, grades)
 			if err != nil {
 				t.Fatalf("measureOrdering(%s): %v", ord.Name, err)
 			}
+			measured[ord.Name] = m
+			orderNames = append(orderNames, ord.Name)
 			t.Logf("%-20s P@5=%.3f (floor %.2f) P@10=%.3f (floor %.2f) P@20=%.3f (floor %.2f) NDCG@10=%.4f (floor %.2f) NDCG@20=%.4f (floor %.2f)",
 				ord.Name, m.P5, digestRelevanceFloors.P5, m.P10, digestRelevanceFloors.P10,
 				m.P20, digestRelevanceFloors.P20, m.NDCG10, digestRelevanceFloors.NDCG10,
 				m.NDCG20, digestRelevanceFloors.NDCG20)
-			for _, f := range checkRelevanceFloors(ord.Name, m, digestRelevanceFloors) {
-				t.Errorf("FAIL %s", f)
+			staticFails = append(staticFails, checkRelevanceFloors(ord.Name, m, digestRelevanceFloors)...)
+		}
+
+		if os.Getenv("VANI_UPDATE_RELEVANCE_BASELINE") == "1" {
+			if _, err := saveRelevanceBaseline(digestRelevanceBaselinePath, fx.SchemaVersion, measured); err != nil {
+				t.Fatalf("saveRelevanceBaseline(%s): %v", digestRelevanceBaselinePath, err)
+			}
+			t.Logf("updated digest relevance baseline at %s", digestRelevanceBaselinePath)
+		}
+
+		baseline, err := loadRelevanceBaseline(digestRelevanceBaselinePath)
+		if err != nil {
+			t.Fatalf("loadRelevanceBaseline(%s): %v", digestRelevanceBaselinePath, err)
+		}
+		diff := compareRelevanceBaseline(baseline, orderNames, measured)
+		sc := relevanceScorecard{
+			Schema:         relevanceScorecardSchema,
+			FixtureVersion: fx.SchemaVersion,
+			Passed:         len(staticFails) == 0 && diff.Passed,
+			StaticPassed:   len(staticFails) == 0,
+			BaselinePassed: diff.Passed,
+			Floors:         digestRelevanceFloors,
+			StaticFailures: staticFails,
+			Baseline:       diff,
+		}
+		md := formatRelevanceMarkdown(sc)
+		t.Log("\n" + md)
+
+		if summaryPath := os.Getenv("VANI_RELEVANCE_EVAL_SUMMARY"); summaryPath != "" {
+			if err := os.MkdirAll(filepath.Dir(summaryPath), 0o755); err != nil {
+				t.Fatalf("mkdir relevance summary dir: %v", err)
+			}
+			if err := os.WriteFile(summaryPath, []byte(md), 0o644); err != nil {
+				t.Fatalf("write relevance summary %s: %v", summaryPath, err)
+			}
+		}
+		if jsonPath := os.Getenv("VANI_RELEVANCE_EVAL_JSON"); jsonPath != "" {
+			rawJSON, err := json.MarshalIndent(sc, "", "  ")
+			if err != nil {
+				t.Fatalf("marshal relevance scorecard: %v", err)
+			}
+			rawJSON = append(rawJSON, '\n')
+			if err := os.MkdirAll(filepath.Dir(jsonPath), 0o755); err != nil {
+				t.Fatalf("mkdir relevance scorecard dir: %v", err)
+			}
+			if err := os.WriteFile(jsonPath, rawJSON, 0o644); err != nil {
+				t.Fatalf("write relevance scorecard %s: %v", jsonPath, err)
+			}
+		}
+
+		for _, f := range staticFails {
+			t.Errorf("FAIL %s", f)
+		}
+		if !diff.Passed {
+			for _, r := range diff.Regressions {
+				t.Errorf("BASELINE REGRESSION: %s", r)
 			}
 		}
 
@@ -603,4 +903,105 @@ func TestDigestRelevanceGate(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestCompareRelevanceBaselineDetectsRegressionsAboveStaticFloors(t *testing.T) {
+	baseMetrics := relevanceMetrics{P5: 1.0, P10: 1.0, P20: 1.0, NDCG10: 1.0, NDCG20: 0.9992}
+	base := relevanceBaseline{
+		Schema:         relevanceBaselineSchema,
+		FixtureVersion: 1,
+		Tolerances:     relevanceTolerances{},
+		Orderings: map[string]relevanceMetrics{
+			"digest_render_shown": baseMetrics,
+			"digest_select":       baseMetrics,
+		},
+	}
+	orderNames := []string{"digest_render_shown", "digest_select"}
+
+	// Identical metrics pass.
+	if diff := compareRelevanceBaseline(base, orderNames, base.Orderings); !diff.Passed {
+		t.Fatalf("identical relevance metrics should pass, got %v", diff.Regressions)
+	}
+
+	// Degrade P@10 from 1.00 to 0.90 (still above 0.80 static floor).
+	p10Degraded := baseMetrics
+	p10Degraded.P10 = 0.90
+	if fails := checkRelevanceFloors("digest_render_shown", p10Degraded, digestRelevanceFloors); len(fails) != 0 {
+		t.Fatalf("expected P@10=0.90 to remain above static floors, got %v", fails)
+	}
+	diffP10 := compareRelevanceBaseline(base, orderNames, map[string]relevanceMetrics{
+		"digest_render_shown": p10Degraded,
+		"digest_select":       baseMetrics,
+	})
+	if diffP10.Passed {
+		t.Fatal("P@10 drop beyond baseline tolerance must fail delta gate")
+	}
+
+	// Degrade NDCG@10 from 1.00 to 0.92 (still above 0.85 static floor).
+	ndcgDegraded := baseMetrics
+	ndcgDegraded.NDCG10 = 0.92
+	if fails := checkRelevanceFloors("digest_render_shown", ndcgDegraded, digestRelevanceFloors); len(fails) != 0 {
+		t.Fatalf("expected NDCG@10=0.92 to remain above static floors, got %v", fails)
+	}
+	diffNDCG := compareRelevanceBaseline(base, orderNames, map[string]relevanceMetrics{
+		"digest_render_shown": ndcgDegraded,
+		"digest_select":       baseMetrics,
+	})
+	if diffNDCG.Passed {
+		t.Fatal("NDCG@10 drop beyond baseline tolerance must fail delta gate")
+	}
+
+	// Configured tolerances permit bounded drops.
+	relaxed := base
+	relaxed.Tolerances.P10Drop = 0.10
+	relaxed.Tolerances.NDCG10Drop = 0.08
+	if diff := compareRelevanceBaseline(relaxed, orderNames, map[string]relevanceMetrics{
+		"digest_render_shown": p10Degraded,
+		"digest_select":       ndcgDegraded,
+	}); !diff.Passed {
+		t.Fatalf("expected configured tolerances to allow bounded drop, got %v", diff.Regressions)
+	}
+}
+
+func TestSaveRelevanceBaselinePreservesTolerancesDeterministically(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "digest_relevance_baseline.json")
+	metrics := map[string]relevanceMetrics{
+		"digest_render_shown": {P5: 1, P10: 1, P20: 1, NDCG10: 1, NDCG20: 0.9992},
+		"digest_select":       {P5: 1, P10: 1, P20: 1, NDCG10: 1, NDCG20: 0.9992},
+	}
+	seed := relevanceBaseline{
+		Schema:         relevanceBaselineSchema,
+		FixtureVersion: 1,
+		Tolerances:     relevanceTolerances{P10Drop: 0.02, NDCG10Drop: 0.01},
+		Orderings:      metrics,
+	}
+	raw, err := json.MarshalIndent(seed, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(raw, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	saved, err := saveRelevanceBaseline(path, 1, metrics)
+	if err != nil {
+		t.Fatalf("saveRelevanceBaseline(1): %v", err)
+	}
+	if saved.Tolerances.P10Drop != 0.02 || saved.Tolerances.NDCG10Drop != 0.01 {
+		t.Fatalf("saveRelevanceBaseline did not preserve tolerances: %+v", saved.Tolerances)
+	}
+	b1, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := saveRelevanceBaseline(path, 1, metrics); err != nil {
+		t.Fatalf("saveRelevanceBaseline(2): %v", err)
+	}
+	b2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b1) != string(b2) {
+		t.Fatal("saveRelevanceBaseline output is not byte-for-byte deterministic")
+	}
 }
