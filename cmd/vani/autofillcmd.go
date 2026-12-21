@@ -256,8 +256,15 @@ func (e *env) autofillProbe(live bool) error {
 			case cfg.LLM.Provider == "" || cfg.LLM.Model == "":
 				row.Detail = "no llm.provider and llm.model in the config"
 			default:
-				row.Available, row.Model = true, cfg.LLM.Model
-				row.Detail = "Manvi " + cfg.LLM.Provider + ", metered by the llm daily cap"
+				llmR := checkLLMReadiness(ctx, cfg, os.Getenv, keychainExists)
+				row.Model = cfg.LLM.Model
+				if llmR.Ready {
+					row.Available = true
+					row.Detail = "Manvi " + cfg.LLM.Provider + ", metered by the llm daily cap"
+				} else {
+					row.Available = false
+					row.Detail = llmR.Detail
+				}
 			}
 		default:
 			explicit, model := cfg.Autofill.ClaudePath, cfg.Autofill.EffectiveClaudeModel()

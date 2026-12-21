@@ -36,6 +36,68 @@ final class ModelSwitchTests: XCTestCase {
         XCTAssertEqual(items.map(\.title), ["OpenRouter API key", "SubQ API key", "Google AI Studio API key"])
         // The Go table's items are exactly the ones Settings may write.
         XCTAssertEqual(Set(items.map(\.service)), Set(Keychain.modelKeyServices))
+        // Legacy replies without readiness or autofill decode cleanly with nil optional fields.
+        XCTAssertNil(c.decision.readiness)
+        XCTAssertNil(c.llm.readiness)
+        XCTAssertNil(c.autofill)
+    }
+
+    func testDecodesReplyWithAIReadinessAndAutofill() throws {
+        let json = #"""
+        {
+          "decision": {
+            "provider": "openrouter",
+            "model": "liquid/d1.3-ultra",
+            "choices": [
+              {"id":"openrouter","label":"Liquid (OpenRouter)","model":"liquid/d1.3-ultra","host":"openrouter.ai","keychain_service":"openrouter-api-key","key_envs":["OPENROUTER_API_KEY"]}
+            ],
+            "readiness": {
+              "configured": true,
+              "ready": false,
+              "status": "key_missing",
+              "provider": "openrouter",
+              "model": "liquid/d1.3-ultra",
+              "key_envs": ["OPENROUTER_API_KEY"],
+              "keychain_service": "openrouter-api-key",
+              "detail": "OPENROUTER_API_KEY is unset; login Keychain item \"openrouter-api-key\" not found"
+            }
+          },
+          "llm": {
+            "provider": "",
+            "model": "",
+            "triage_model": "",
+            "choices": [
+              {"id":"anthropic","label":"Claude (Manvi)","models":[{"id":"claude-sonnet-5-5","label":"Claude Sonnet 5.5"}]}
+            ],
+            "readiness": {
+              "configured": false,
+              "ready": false,
+              "status": "not_configured",
+              "detail": "no llm.provider and llm.model configured"
+            }
+          },
+          "autofill": {
+            "configured": true,
+            "ready": true,
+            "status": "ready",
+            "provider": "claude-code",
+            "model": "claude-sonnet-5-5",
+            "source": "cli",
+            "detail": "uses your local CLI login"
+          }
+        }
+        """#
+        let c = try JSONDecoder().decode(ModelChoices.self, from: Data(json.utf8))
+        XCTAssertEqual(c.decision.readiness?.configured, true)
+        XCTAssertEqual(c.decision.readiness?.ready, false)
+        XCTAssertEqual(c.decision.readiness?.status, "key_missing")
+        XCTAssertEqual(c.decision.readiness?.keyEnvs, ["OPENROUTER_API_KEY"])
+        XCTAssertEqual(c.decision.readiness?.keychainService, Keychain.openRouterService)
+        XCTAssertEqual(c.llm.readiness?.configured, false)
+        XCTAssertEqual(c.llm.readiness?.status, "not_configured")
+        XCTAssertEqual(c.autofill?.ready, true)
+        XCTAssertEqual(c.autofill?.provider, "claude-code")
+        XCTAssertEqual(c.autofill?.source, "cli")
     }
 
     func testSelectionArguments() {

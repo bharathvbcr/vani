@@ -44,7 +44,12 @@ case "$1" in
 #!/bin/sh
 case "$1" in
   init) [ -n "$FAKE_VANI_INIT_OUT" ] && echo "$FAKE_VANI_INIT_OUT"; exit ${FAKE_VANI_INIT_RC:-0} ;;
-  config) echo "ok: stub config"; exit ${FAKE_VANI_CHECK_RC:-0} ;;
+  config)
+    if [ "$2" = check ] && [ "$3" = --json ] && [ -n "$FAKE_VANI_CHECK_JSON" ]; then
+      printf '%s\n' "$FAKE_VANI_CHECK_JSON"
+      exit ${FAKE_VANI_CHECK_RC:-0}
+    fi
+    echo "ok: stub config"; exit ${FAKE_VANI_CHECK_RC:-0} ;;
 esac
 exit 0
 STUB
@@ -426,5 +431,22 @@ func TestBootstrapNoBuildStopsAfterResolving(t *testing.T) {
 	}
 	if !exists(filepath.Join(f.root, "go.work")) {
 		t.Fatal("--no-build should still write go.work")
+	}
+}
+
+func TestBootstrapStep6ReportsAIReadinessFromJSON(t *testing.T) {
+	if _, err := exec.LookPath("python3"); err != nil {
+		t.Skip("python3 not installed")
+	}
+	f := newBootFixture(t)
+	checkJSON := `{"config":"c","boards":0,"allowed_hosts":1,"ai_readiness":{"decision":{"configured":true,"ready":false,"status":"key_missing","provider":"subq","model":"subq-snap-1.2","detail":"SUBQ_API_KEY is unset","hint":"export SUBQ_API_KEY=..."},"llm":{"configured":true,"ready":true,"status":"ready","provider":"gemini","model":"gemini-4-hydrogen","detail":"GEMINI_API_KEY is set"},"autofill":{"configured":true,"ready":true,"status":"ready","provider":"claude-code","model":"claude-sonnet-5-5","detail":"uses your local CLI login"}}}`
+	out, code := f.run([]string{"FAKE_VANI_CHECK_JSON=" + checkJSON}, "--deps", f.deps)
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	for _, want := range []string{"Decision model", "subq (subq-snap-1.2)", "SUBQ_API_KEY", "Language model", "gemini (gemini-4-hydrogen)", "Autofill", "claude-code"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Step 6 output lacks %q:\n%s", want, out)
+		}
 	}
 }

@@ -1,6 +1,9 @@
 package main
 
 import (
+	"context"
+	"os"
+
 	"github.com/bharathvbcr/Vani/internal/config"
 )
 
@@ -9,15 +12,17 @@ import (
 // app never keeps its own copy of the provider tables. It names Keychain
 // items and variables, never a key.
 type modelsReply struct {
-	Decision decisionModels `json:"decision"`
-	LLM      llmModels      `json:"llm"`
+	Decision decisionModels        `json:"decision"`
+	LLM      llmModels             `json:"llm"`
+	Autofill *aiComponentReadiness `json:"autofill,omitempty"`
 	failure
 }
 
 type decisionModels struct {
-	Provider string           `json:"provider"`
-	Model    string           `json:"model"`
-	Choices  []decisionChoice `json:"choices"`
+	Provider  string                `json:"provider"`
+	Model     string                `json:"model"`
+	Choices   []decisionChoice      `json:"choices"`
+	Readiness *aiComponentReadiness `json:"readiness,omitempty"`
 }
 
 type decisionChoice struct {
@@ -34,6 +39,7 @@ type llmModels struct {
 	Model       string                     `json:"model"`
 	TriageModel string                     `json:"triage_model"`
 	Choices     []config.LLMProviderChoice `json:"choices"`
+	Readiness   *aiComponentReadiness      `json:"readiness,omitempty"`
 }
 
 // cmdConfigModels prints the model switch's state, or with --set applies one
@@ -68,9 +74,21 @@ func (e *env) cmdConfigModels(args []string) error {
 }
 
 func modelsOf(cfg config.Config) *modelsReply {
+	ai := checkAIReadiness(context.Background(), cfg, os.Getenv, keychainExists)
 	r := &modelsReply{
-		Decision: decisionModels{Provider: cfg.Decide.ProviderID(), Model: cfg.Decide.DecisionModel()},
-		LLM:      llmModels{Provider: cfg.LLM.Provider, Model: cfg.LLM.Model, TriageModel: cfg.LLM.EffectiveTriageModel(), Choices: config.LLMProviders()},
+		Decision: decisionModels{
+			Provider:  cfg.Decide.ProviderID(),
+			Model:     cfg.Decide.DecisionModel(),
+			Readiness: &ai.Decision,
+		},
+		LLM: llmModels{
+			Provider:    cfg.LLM.Provider,
+			Model:       cfg.LLM.Model,
+			TriageModel: cfg.LLM.EffectiveTriageModel(),
+			Choices:     config.LLMProviders(),
+			Readiness:   &ai.LLM,
+		},
+		Autofill: &ai.Autofill,
 	}
 	for _, p := range config.DecisionProviders() {
 		m := p.DefaultModel

@@ -1,16 +1,100 @@
 import Foundation
 
+/// Non-interactive credential or CLI readiness for one AI subsystem, as reported by
+/// `vani config models` and `vani config check --json`. Never carries a secret value.
+public struct AIReadiness: Decodable, Equatable, Sendable {
+    public var configured: Bool
+    public var ready: Bool
+    public var status: String
+    public var provider: String
+    public var model: String
+    public var source: String
+    public var keyEnvs: [String]
+    public var keychainService: String
+    public var detail: String
+    public var hint: String
+
+    enum CodingKeys: String, CodingKey {
+        case configured, ready, status, provider, model, source, detail, hint
+        case keyEnvs = "key_envs"
+        case keychainService = "keychain_service"
+    }
+
+    public init(
+        configured: Bool,
+        ready: Bool,
+        status: String,
+        provider: String = "",
+        model: String = "",
+        source: String = "",
+        keyEnvs: [String] = [],
+        keychainService: String = "",
+        detail: String = "",
+        hint: String = ""
+    ) {
+        self.configured = configured
+        self.ready = ready
+        self.status = status
+        self.provider = provider
+        self.model = model
+        self.source = source
+        self.keyEnvs = keyEnvs
+        self.keychainService = keychainService
+        self.detail = detail
+        self.hint = hint
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        configured = try c.decodeIfPresent(Bool.self, forKey: .configured) ?? false
+        ready = try c.decodeIfPresent(Bool.self, forKey: .ready) ?? false
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        provider = try c.decodeIfPresent(String.self, forKey: .provider) ?? ""
+        model = try c.decodeIfPresent(String.self, forKey: .model) ?? ""
+        source = try c.decodeIfPresent(String.self, forKey: .source) ?? ""
+        keyEnvs = try c.decodeIfPresent([String].self, forKey: .keyEnvs) ?? []
+        keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? ""
+        detail = try c.decodeIfPresent(String.self, forKey: .detail) ?? ""
+        hint = try c.decodeIfPresent(String.self, forKey: .hint) ?? ""
+    }
+}
+
 /// Which decision model and which language model Vani uses, and every choice it offers, as
 /// `vani config models` replies. Vani owns the provider tables, the prices and the write; the
 /// app shows what it replies and saves a choice through it. Keys are never part of a reply.
 public struct ModelChoices: Decodable, Equatable, Sendable {
     public var decision: Decision
     public var llm: LLM
+    public var autofill: AIReadiness?
+
+    enum CodingKeys: String, CodingKey {
+        case decision, llm, autofill
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        decision = try c.decode(Decision.self, forKey: .decision)
+        llm = try c.decode(LLM.self, forKey: .llm)
+        autofill = try c.decodeIfPresent(AIReadiness.self, forKey: .autofill)
+    }
 
     public struct Decision: Decodable, Equatable, Sendable {
         public var provider: String
         public var model: String
         public var choices: [DecisionChoice]
+        public var readiness: AIReadiness?
+
+        enum CodingKeys: String, CodingKey {
+            case provider, model, choices, readiness
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try c.decode(String.self, forKey: .provider)
+            model = try c.decode(String.self, forKey: .model)
+            choices = try c.decode([DecisionChoice].self, forKey: .choices)
+            readiness = try c.decodeIfPresent(AIReadiness.self, forKey: .readiness)
+        }
     }
 
     public struct DecisionChoice: Decodable, Equatable, Sendable, Identifiable {
@@ -33,10 +117,20 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         public var model: String
         public var triageModel: String
         public var choices: [LLMProvider]
+        public var readiness: AIReadiness?
 
         enum CodingKeys: String, CodingKey {
-            case provider, model, choices
+            case provider, model, choices, readiness
             case triageModel = "triage_model"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try c.decode(String.self, forKey: .provider)
+            model = try c.decode(String.self, forKey: .model)
+            triageModel = try c.decode(String.self, forKey: .triageModel)
+            choices = try c.decode([LLMProvider].self, forKey: .choices)
+            readiness = try c.decodeIfPresent(AIReadiness.self, forKey: .readiness)
         }
     }
 

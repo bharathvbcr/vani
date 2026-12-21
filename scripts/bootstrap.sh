@@ -220,19 +220,70 @@ step "6/6 optional layers (each adds a capability; the core pipeline runs withou
 layer() { printf '  %-18s %-12s %s\n' "$1" "$2" "$3"; }
 OS=$(uname -s); ARCH=$(uname -m)
 
-if [ -n "${OPENROUTER_API_KEY:-}" ]; then
-  layer "OpenRouter key" found "OPENROUTER_API_KEY is set in this shell"
-elif [ "$OS" != Darwin ]; then
-  layer "OpenRouter key" missing "export OPENROUTER_API_KEY=... (triage needs it, or an llm block)"
-elif [ -n "${VANI_NO_KEYCHAIN:-}" ]; then
-  layer "OpenRouter key" "not checked" "VANI_NO_KEYCHAIN is set, so the Keychain was not asked"
+CHECK_JSON=""
+if [ "$CONFIG_OK" = 1 ]; then
+  CHECK_JSON=$("$V" config check --json 2>/dev/null || true)
+fi
+
+if printf '%s' "$CHECK_JSON" | grep -q '"ai_readiness"' && command -v python3 >/dev/null 2>&1; then
+  CHECK_JSON="$CHECK_JSON" python3 - "$V" <<'PY'
+import json, os, sys
+
+vani_bin = sys.argv[1]
+try:
+    data = json.loads(os.environ.get("CHECK_JSON", ""))
+except Exception:
+    sys.exit(1)
+
+ai = data.get("ai_readiness") or {}
+
+def status_word(c):
+    st = c.get("status", "")
+    if c.get("ready"):
+        return "found"
+    if st == "not_configured":
+        return "not set"
+    if st in ("keychain_skipped", "keychain_unavailable"):
+        return "not checked"
+    return "missing"
+
+def detail_text(c):
+    parts = []
+    prov = c.get("provider", "")
+    model = c.get("model", "")
+    if prov and model:
+        parts.append(f"{prov} ({model})")
+    elif prov:
+        parts.append(prov)
+    detail = c.get("detail", "")
+    if detail:
+        parts.append(detail)
+    hint = c.get("hint", "")
+    if not c.get("ready") and hint:
+        parts.append("fix: " + hint)
+    return " — ".join(parts) if parts else ""
+
+for label, key in [("Decision model", "decision"), ("Language model", "llm"), ("Autofill", "autofill")]:
+    c = ai.get(key)
+    if not isinstance(c, dict):
+        continue
+    print(f"  {label:<18} {status_word(c):<12} {detail_text(c)}")
+PY
 else
-  security find-generic-password -s openrouter-api-key >/dev/null 2>&1; rc=$?
-  case "$rc" in
-    0) layer "OpenRouter key" found "Keychain item openrouter-api-key exists (not read)" ;;
-    44) layer "OpenRouter key" missing "security add-generic-password -U -a \"\$USER\" -s openrouter-api-key -T $V -w" ;;
-    *) layer "OpenRouter key" "not checked" "security exited $rc" ;;
-  esac
+  if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+    layer "OpenRouter key" found "OPENROUTER_API_KEY is set in this shell"
+  elif [ "$OS" != Darwin ]; then
+    layer "OpenRouter key" missing "export OPENROUTER_API_KEY=... (triage needs it, or an llm block)"
+  elif [ -n "${VANI_NO_KEYCHAIN:-}" ]; then
+    layer "OpenRouter key" "not checked" "VANI_NO_KEYCHAIN is set, so the Keychain was not asked"
+  else
+    security find-generic-password -s openrouter-api-key >/dev/null 2>&1; rc=$?
+    case "$rc" in
+      0) layer "OpenRouter key" found "Keychain item openrouter-api-key exists (not read)" ;;
+      44) layer "OpenRouter key" missing "security add-generic-password -U -a \"\$USER\" -s openrouter-api-key -T $V -w" ;;
+      *) layer "OpenRouter key" "not checked" "security exited $rc" ;;
+    esac
+  fi
 fi
 
 if [ -x "$ROOT/build/rkb" ]; then

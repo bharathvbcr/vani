@@ -89,6 +89,37 @@ func (v *Vault) ModelKey(ctx context.Context, service, account string) (string, 
 	return strings.TrimSpace(key), nil
 }
 
+// ModelKeyExists reports whether a login Keychain item exists for (service,
+// account) using a metadata-only lookup (find-generic-password without -w), so
+// it never reads secret data or triggers a Keychain secret-access prompt.
+// Returns (false, nil) on exit 44 (not found), (false, ErrNoKeychain) off
+// macOS, and ErrKeychainTimeout / ErrKeychainDenied on timeout or refusal.
+func (v *Vault) ModelKeyExists(ctx context.Context, service, account string) (bool, error) {
+	if !slices.Contains(modelServices, service) {
+		return false, fmt.Errorf("vault: %q is not a model-key service", truncate(service))
+	}
+	if account == "" {
+		return false, errors.New("vault: model key needs an account")
+	}
+	if v.err != nil {
+		return false, v.err
+	}
+	_, err := v.r.Run(ctx, securityBin, "find-generic-password", "-s", service, "-a", account)
+	if err != nil {
+		var ec exitCoder
+		switch {
+		case errors.As(err, &ec) && ec.ExitCode() == exitItemNotFound:
+			return false, nil
+		case ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded):
+			return false, fmt.Errorf("%w: %s", ErrKeychainTimeout, service)
+		case errors.As(err, &ec):
+			return false, fmt.Errorf("%w: %s (security exit status %d)", ErrKeychainDenied, service, ec.ExitCode())
+		}
+		return false, fmt.Errorf("%w: %s", ErrKeychainDenied, service)
+	}
+	return true, nil
+}
+
 // DeleteModelKey removes a model or job-board API key item for (service, account).
 // A missing item (exit 44) is ErrNotFound, distinct from a removal. Errors never carry values.
 func (v *Vault) DeleteModelKey(ctx context.Context, service, account string) error {

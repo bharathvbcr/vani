@@ -981,11 +981,17 @@ func (e *env) cmdConfig(args []string) error {
 		err = checkPromptSummary(cfg, e.stateDir, false)
 	}
 	var readiness []sources.BoardReadiness
+	var ai *aiReadiness
 	if err == nil {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
 		if note := himalayasKeyNote(cfg.Watchlist, os.Getenv); note != "" {
+			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
+		}
+		r := checkAIReadiness(context.Background(), cfg, os.Getenv, keychainExists)
+		ai = &r
+		for _, note := range aiReadinessNotes(r) {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
 		for _, warn := range configCheckReadinessWarnings(cfg.Watchlist, e.stateDir) {
@@ -998,6 +1004,7 @@ func (e *env) cmdConfig(args []string) error {
 		Boards:       len(cfg.Watchlist),
 		AllowedHosts: len(cfg.AllowedHosts),
 		JobBoards:    readiness,
+		AIReadiness:  ai,
 	}, err, func() {
 		fmt.Fprintf(e.stdout, "ok: %s (%d boards, %d allowed hosts)\n", e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts))
 	})
@@ -1009,6 +1016,7 @@ type configCheckReply struct {
 	Boards       int                      `json:"boards"`
 	AllowedHosts int                      `json:"allowed_hosts"`
 	JobBoards    []sources.BoardReadiness `json:"job_boards,omitempty"`
+	AIReadiness  *aiReadiness             `json:"ai_readiness,omitempty"`
 }
 
 // daemonClock drives `vani daemon`'s schedule. Tests replace it.
