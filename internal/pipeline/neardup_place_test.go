@@ -164,6 +164,13 @@ func TestBoardPlaceFit(t *testing.T) {
 		{"trailing state code other city: Austin-TX vs Dallas TX", "Austin-TX", "Dallas, TX", false, false, placeConflict},
 		{"foreign subdivision after country code: CA-NS-Halifax vs Halifax Canada", "CA-NS-Halifax", "Halifax, Canada", false, false, placeArea},
 		{"foreign subdivision after country code: Halifax Canada vs CA-NS-Halifax", "Halifax, Canada", "CA-NS-Halifax", false, false, placeArea},
+		// Slash-separated cross-country locations keep both countries so they
+		// neither fold onto single-country survivors nor split same-city pairs.
+		{"slash cross-country against single-country survivor: SF / Toronto Canada vs Canada", "San Francisco / Toronto, Canada", "Canada", false, false, placeConflict},
+		{"slash bare country against single-country survivor: Germany / Austin TX vs United States", "Germany / Austin, TX", "United States", false, false, placeConflict},
+		{"slash cross-country same-city pair: SF CA vs SF / Toronto Canada", "San Francisco, CA", "San Francisco / Toronto, Canada", false, false, placeArea},
+		{"slash cross-country same-city pair: London UK vs London / Berlin Germany", "London, UK", "London / Berlin, Germany", false, false, placeArea},
+		{"slash bare country same-country pair: Germany vs Germany / Austin TX", "Germany", "Germany / Austin, TX", false, false, placeCountry},
 		{"only punctuation", "!!! ;;; ---", "Austin, TX", false, false, placeUnnamed},
 		{"non-UTF-8", "Aus\xfftin, \xc3TX", "Austin, TX", false, false, placeConflict},
 		{"very long", long, "Austin, TX", false, false, placeEqual},
