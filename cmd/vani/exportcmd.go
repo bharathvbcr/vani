@@ -208,7 +208,7 @@ func (e *env) cmdExportRetriage(args []string) error {
 }
 
 // exportHeldout writes the held-out export for s to path (atomically) and
-// returns the row count and the labelled keys that had no usable text.
+// returns the posting count and the labelled keys that had no usable text.
 func (e *env) exportHeldout(s *eval.Store, path string) (int, []posting.Key, error) {
 	recs, err := e.ledgerRecords()
 	if err != nil {
@@ -222,7 +222,7 @@ func (e *env) exportHeldout(s *eval.Store, path string) (int, []posting.Key, err
 	if err != nil {
 		return 0, nil, err
 	}
-	return x.Rows, x.Missing, nil
+	return x.Postings, x.Missing, nil
 }
 
 // reexportHeldout is the label store's AfterWrite hook: both owner_labels.jsonl

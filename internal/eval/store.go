@@ -465,8 +465,10 @@ func (s *Store) update(key posting.Key, fn func(prev Entry, exists bool) (Entry,
 	if l.V == 0 {
 		l.V = SchemaVersion
 	}
-	if l.Op == "" {
-		l.Op = opSet
+	// A set line carries no op, as in the labels.jsonl contract with
+	// Lappi-decision (testdata/owner_labels_contract_labels.jsonl).
+	if l.Op == opSet {
+		l.Op = ""
 	}
 	if l.LabeledAt.IsZero() {
 		l.LabeledAt = s.now().UTC()
@@ -581,8 +583,8 @@ func (s *Store) compactLocked(path string, m map[posting.Key]Entry, maxBytes int
 		if e.V == 0 {
 			e.V = SchemaVersion
 		}
-		if e.Op == "" {
-			e.Op = opSet
+		if e.Op == opSet {
+			e.Op = ""
 		}
 		line, err := json.Marshal(e)
 		if err != nil {
