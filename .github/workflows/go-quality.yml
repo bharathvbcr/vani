@@ -25,7 +25,6 @@ on:
       - "internal/eval/testdata/**"
       - "internal/pipeline/testdata/**"
       - ".github/workflows/go-quality.yml"
-  merge_group:
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -40,7 +39,7 @@ concurrency:
 
 jobs:
   gofmt:
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
+    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -72,7 +71,7 @@ jobs:
         run: node scripts/sync-aggregator-hosts.mjs --check
 
   go-race:
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
+    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -94,8 +93,8 @@ jobs:
           export VANI_CONFIG="$RUNNER_TEMP/vani/config.json" VANI_STATE_DIR="$RUNNER_TEMP/vani/state"
           scripts/bootstrap.sh
 
-      - name: Run targeted Go race tests (pull request / merge group)
-        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+      - name: Run targeted Go race tests (pull request)
+        if: github.event_name == 'pull_request'
         run: |
           go test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race \
             ./cmd/vani \
@@ -111,11 +110,11 @@ jobs:
           GOWORK=off go -C rkb test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race ./...
 
       - name: Run full Go race suite (main / nightly / dispatch)
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        if: github.event_name != 'pull_request'
         run: scripts/test.sh --suite go --fresh --race
 
       - name: Show failing tests from full race suite
-        if: failure() && github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        if: failure() && github.event_name != 'pull_request'
         run: |
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:|WARNING: DATA RACE' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true

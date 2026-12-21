@@ -15,7 +15,6 @@ on:
       - "scripts/deps.lock"
       - "scripts/test.sh"
       - ".github/workflows/macos-swift-ci.yml"
-  merge_group:
   workflow_call:
   schedule:
     - cron: "0 7 * * *"
@@ -30,7 +29,7 @@ concurrency:
 
 jobs:
   macos-swift-ci:
-    if: (github.event_name != 'pull_request' && github.event_name != 'merge_group') || github.workflow == 'ci-gate'
+    if: github.event_name != 'pull_request' || github.workflow == 'ci-gate'
     runs-on: macos-latest
     timeout-minutes: 30
     env:

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { evaluateChangedPaths, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
@@ -81,10 +81,17 @@ describe("ci-gate-paths evaluator", () => {
 });
 
 describe("CI workflow guardrails", () => {
-  test("all 5 reusable workflows define merge_group, workflow_call, schedule, and workflow_dispatch", () => {
+  // Merge queues need an organization-owned repository; this one is owned by a user account.
+  test("no workflow carries merge_group wiring", () => {
+    for (const name of readdirSync(join(REPO_ROOT, ".github/workflows"))) {
+      const yaml = readFileSync(join(REPO_ROOT, ".github/workflows", name), "utf8");
+      assert.doesNotMatch(yaml, /merge_group|merge queue|merge group/i, `${name} mentions merge_group`);
+    }
+  });
+
+  test("all 5 reusable workflows define workflow_call, schedule, and workflow_dispatch", () => {
     for (const target of WORKFLOW_TARGETS) {
       const yaml = readFileSync(join(REPO_ROOT, target.workflow), "utf8");
-      assert.match(yaml, /^  merge_group:/m, `${target.workflow} missing merge_group trigger`);
       assert.match(yaml, /^  workflow_call:/m, `${target.workflow} missing workflow_call trigger`);
       assert.match(yaml, /^  schedule:/m, `${target.workflow} missing schedule trigger`);
       assert.match(yaml, /^  workflow_dispatch:/m, `${target.workflow} missing workflow_dispatch trigger`);
@@ -108,10 +115,9 @@ describe("CI workflow guardrails", () => {
     assert.match(yaml, /run\.event !== "pull_request"/);
   });
 
-  test("ci-gate.yml runs on pull_request and merge_group and publishes a ci-gate summary job", () => {
+  test("ci-gate.yml runs on pull_request and publishes a ci-gate summary job", () => {
     const yaml = readFileSync(join(REPO_ROOT, ".github/workflows/ci-gate.yml"), "utf8");
     assert.match(yaml, /^  pull_request:/m);
-    assert.match(yaml, /^  merge_group:/m);
     assert.match(yaml, /^  ci-gate:\n    name: ci-gate/m);
     assert.match(yaml, /if: always\(\)/);
   });

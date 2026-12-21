@@ -1,4 +1,4 @@
-# Unified required status check (`ci-gate`) for pull requests and GitHub Merge Queue groups.
+# Unified required status check (`ci-gate`) for pull requests.
 # Evaluates changed paths once on ubuntu-latest, invokes only affected reusable workflows
 # (skipping macos-swift-ci when no macos/** or bootstrap/test files change), and publishes
 # one final `ci-gate` summary job for branch protection / repository rulesets.
@@ -6,14 +6,13 @@ name: ci-gate
 
 on:
   pull_request:
-  merge_group:
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-gate-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -37,18 +36,11 @@ jobs:
       - name: Evaluate changed paths
         id: filter
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "merge_group" ]; then
-            BASE_SHA="$MG_BASE_SHA"
-          else
-            BASE_SHA="$PR_BASE_SHA"
-          fi
           if [ -z "$BASE_SHA" ]; then
-            echo "Could not determine base SHA for event '$EVENT_NAME'" >&2
+            echo "Could not determine the pull request base SHA" >&2
             exit 1
           fi
           git cat-file -e "${BASE_SHA}^{commit}"
