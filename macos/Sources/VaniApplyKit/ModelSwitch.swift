@@ -116,12 +116,26 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         public var provider: String
         public var model: String
         public var triageModel: String
+        public var inputNanoUSD: Int64
+        public var outputNanoUSD: Int64
         public var choices: [LLMProvider]
         public var readiness: AIReadiness?
 
         enum CodingKeys: String, CodingKey {
             case provider, model, choices, readiness
             case triageModel = "triage_model"
+            case inputNanoUSD = "input_nano_usd_per_token"
+            case outputNanoUSD = "output_nano_usd_per_token"
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            provider = try c.decode(String.self, forKey: .provider)
+            model = try c.decode(String.self, forKey: .model)
+            triageModel = try c.decode(String.self, forKey: .triageModel)
+            inputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .inputNanoUSD) ?? 0
+            outputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .outputNanoUSD) ?? 0
+            choices = try c.decode([LLMProvider].self, forKey: .choices)
         }
 
         public init(from decoder: Decoder) throws {
@@ -137,21 +151,58 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
     public struct LLMProvider: Decodable, Equatable, Sendable, Identifiable {
         public var id: String
         public var label: String
+        /// Protocol type ("anthropic", "gemini", "openai_compat").
+        public var type: String
+        /// Custom or OpenAI-compatible API root URL, when applicable.
+        public var baseURL: String
         /// Empty for Claude, whose key anthropic-account supplies.
         public var keychainService: String
+        public var keyEnvs: [String]
+        public var defaultModel: String
+        public var defaultTriageModel: String
+        public var inputNanoUSD: Int64
+        public var outputNanoUSD: Int64
+        public var custom: Bool
         public var models: [LLMModel]
 
         enum CodingKeys: String, CodingKey {
-            case id, label, models
+            case id, label, type, custom, models
+            case baseURL = "base_url"
             case keychainService = "keychain_service"
+            case keyEnvs = "key_envs"
+            case defaultModel = "default_model"
+            case defaultTriageModel = "default_triage_model"
+            case inputNanoUSD = "input_nano_usd_per_token"
+            case outputNanoUSD = "output_nano_usd_per_token"
         }
 
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             id = try c.decode(String.self, forKey: .id)
             label = try c.decode(String.self, forKey: .label)
+            type = try c.decodeIfPresent(String.self, forKey: .type) ?? ""
+            baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL) ?? ""
             keychainService = try c.decodeIfPresent(String.self, forKey: .keychainService) ?? ""
-            models = try c.decode([LLMModel].self, forKey: .models)
+            keyEnvs = try c.decodeIfPresent([String].self, forKey: .keyEnvs) ?? []
+            defaultModel = try c.decodeIfPresent(String.self, forKey: .defaultModel) ?? ""
+            defaultTriageModel = try c.decodeIfPresent(String.self, forKey: .defaultTriageModel) ?? ""
+            inputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .inputNanoUSD) ?? 0
+            outputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .outputNanoUSD) ?? 0
+            custom = try c.decodeIfPresent(Bool.self, forKey: .custom) ?? false
+            models = try c.decodeIfPresent([LLMModel].self, forKey: .models) ?? []
+        }
+
+        /// The default triage model to assign when switching to this provider:
+        /// prefers `defaultTriageModel` when distinct from `draft`, otherwise any
+        /// distinct preset model, falling back to `draft`.
+        public func suggestedTriageModel(for draft: String) -> String {
+            if !defaultTriageModel.isEmpty, defaultTriageModel != draft {
+                return defaultTriageModel
+            }
+            if let distinct = models.first(where: { !$0.id.isEmpty && $0.id != draft }) {
+                return distinct.id
+            }
+            return draft
         }
     }
 
@@ -201,12 +252,23 @@ public struct ModelSelection: Equatable, Sendable {
     public var llmProvider: String
     public var model: String
     public var triageModel: String
+    public var inputNanoUSD: Int64?
+    public var outputNanoUSD: Int64?
 
-    public init(decisionProvider: String = "", llmProvider: String = "", model: String = "", triageModel: String = "") {
+    public init(
+        decisionProvider: String = "",
+        llmProvider: String = "",
+        model: String = "",
+        triageModel: String = "",
+        inputNanoUSD: Int64? = nil,
+        outputNanoUSD: Int64? = nil
+    ) {
         self.decisionProvider = decisionProvider
         self.llmProvider = llmProvider
         self.model = model
         self.triageModel = triageModel
+        self.inputNanoUSD = inputNanoUSD
+        self.outputNanoUSD = outputNanoUSD
     }
 
     /// `vani config models --set` arguments for this selection.
@@ -216,7 +278,59 @@ public struct ModelSelection: Equatable, Sendable {
         if !llmProvider.isEmpty {
             args += ["--llm", llmProvider, "--model", model]
             if !triageModel.isEmpty, triageModel != model { args += ["--triage-model", triageModel] }
+            if let inputNanoUSD, inputNanoUSD > 0 { args += ["--input-price", String(inputNanoUSD)] }
+            if let outputNanoUSD, outputNanoUSD > 0 { args += ["--output-price", String(outputNanoUSD)] }
         }
+        return args
+    }
+}
+
+/// A custom OpenAI-compatible (or other) provider entry saved via `vani config models --add-provider`.
+/// Carries only metadata (env var name or Keychain service name), never a secret value.
+public struct CustomProviderSpec: Equatable, Sendable {
+    public var id: String
+    public var type: String
+    public var label: String
+    public var baseURL: String
+    public var keyEnv: String
+    public var keychainService: String
+    public var defaultModel: String
+    public var inputNanoUSD: Int64
+    public var outputNanoUSD: Int64
+
+    public init(
+        id: String,
+        type: String = "openai_compat",
+        label: String = "",
+        baseURL: String,
+        keyEnv: String = "",
+        keychainService: String = "",
+        defaultModel: String = "",
+        inputNanoUSD: Int64 = 0,
+        outputNanoUSD: Int64 = 0
+    ) {
+        self.id = id
+        self.type = type
+        self.label = label
+        self.baseURL = baseURL
+        self.keyEnv = keyEnv
+        self.keychainService = keychainService
+        self.defaultModel = defaultModel
+        self.inputNanoUSD = inputNanoUSD
+        self.outputNanoUSD = outputNanoUSD
+    }
+
+    /// `vani config models --add-provider` arguments for this provider entry.
+    public var arguments: [String] {
+        var args = ["config", "models", "--add-provider", id]
+        if !type.isEmpty { args += ["--provider-type", type] }
+        if !label.isEmpty { args += ["--provider-label", label] }
+        if !baseURL.isEmpty { args += ["--base-url", baseURL] }
+        if !keyEnv.isEmpty { args += ["--key-env", keyEnv] }
+        if !keychainService.isEmpty { args += ["--keychain-service", keychainService] }
+        if !defaultModel.isEmpty { args += ["--default-model", defaultModel] }
+        if inputNanoUSD > 0 { args += ["--input-price", String(inputNanoUSD)] }
+        if outputNanoUSD > 0 { args += ["--output-price", String(outputNanoUSD)] }
         return args
     }
 }
@@ -248,6 +362,24 @@ public struct ModelSwitchClient: Sendable {
             throw BankError("Choose a decision model or a language model to save")
         }
         return try call(selection.arguments)
+    }
+
+    /// Adds or updates a provider entry in `providers.<id>`. Vani validates the config atomically.
+    public func saveProvider(_ provider: CustomProviderSpec) throws -> ModelChoices {
+        let trimmed = provider.id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw BankError("Provider ID is required")
+        }
+        return try call(provider.arguments)
+    }
+
+    /// Removes a provider entry from `providers.<id>`.
+    public func removeProvider(id: String) throws -> ModelChoices {
+        let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw BankError("Provider ID is required")
+        }
+        return try call(["config", "models", "--remove-provider", trimmed])
     }
 
     private func call(_ args: [String]) throws -> ModelChoices {

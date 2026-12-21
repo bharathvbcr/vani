@@ -110,6 +110,58 @@ final class ModelSwitchTests: XCTestCase {
         XCTAssertThrowsError(try ModelSwitchClient(vaniBinary: vani).save(ModelSelection()), "an empty selection is not sent")
     }
 
+    func testCustomModelPricingAndProviderArguments() throws {
+        let sel = ModelSelection(
+            llmProvider: "openrouter",
+            model: "anthropic/claude-sonnet-4",
+            triageModel: "google/gemini-2.5-flash",
+            inputNanoUSD: 3000,
+            outputNanoUSD: 15000
+        )
+        XCTAssertEqual(sel.arguments, [
+            "config", "models", "--set",
+            "--llm", "openrouter",
+            "--model", "anthropic/claude-sonnet-4",
+            "--triage-model", "google/gemini-2.5-flash",
+            "--input-price", "3000",
+            "--output-price", "15000",
+        ])
+
+        let spec = CustomProviderSpec(
+            id: "my-gateway",
+            type: "openai_compat",
+            label: "My Gateway",
+            baseURL: "https://gateway.example.com/v1",
+            keyEnv: "MY_GATEWAY_API_KEY",
+            keychainService: "my-gateway-api-key",
+            defaultModel: "custom/model-v1",
+            inputNanoUSD: 1200,
+            outputNanoUSD: 6000
+        )
+        XCTAssertEqual(spec.arguments, [
+            "config", "models", "--add-provider", "my-gateway",
+            "--provider-type", "openai_compat",
+            "--provider-label", "My Gateway",
+            "--base-url", "https://gateway.example.com/v1",
+            "--key-env", "MY_GATEWAY_API_KEY",
+            "--keychain-service", "my-gateway-api-key",
+            "--default-model", "custom/model-v1",
+            "--input-price", "1200",
+            "--output-price", "6000",
+        ])
+
+        let extendedJSON = #"""
+        {"decision":{"provider":"openrouter","model":"liquid/d1.3-ultra","choices":[]},"llm":{"provider":"gemini","model":"gemini-4-hydrogen","triage_model":"gemini-3.8-flash","input_nano_usd_per_token":1500,"output_nano_usd_per_token":7500,"choices":[{"id":"gemini","label":"Google AI Studio","type":"gemini","keychain_service":"gemini-api-key","key_envs":["GEMINI_API_KEY","GOOGLE_API_KEY"],"default_model":"gemini-4-hydrogen","default_triage_model":"gemini-3.8-flash","input_nano_usd_per_token":1500,"output_nano_usd_per_token":7500,"models":[{"id":"gemini-4-hydrogen","label":"Gemini 4 Hydrogen"},{"id":"gemini-3.8-flash","label":"Gemini 3.8 Flash"}]},{"id":"my-gateway","label":"My Gateway","type":"openai_compat","base_url":"https://gateway.example.com/v1","keychain_service":"my-gateway-api-key","key_envs":["MY_GATEWAY_API_KEY"],"custom":true,"models":[]}]}}
+        """#
+        let decoded = try JSONDecoder().decode(ModelChoices.self, from: Data(extendedJSON.utf8))
+        XCTAssertEqual(decoded.llm.choices[0].suggestedTriageModel(for: "gemini-4-hydrogen"), "gemini-3.8-flash")
+        XCTAssertEqual(decoded.llm.choices[1].baseURL, "https://gateway.example.com/v1")
+        XCTAssertTrue(decoded.llm.choices[1].custom)
+        XCTAssertTrue(Keychain.isAllowedModelKeyService("my-gateway-api-key"))
+        XCTAssertFalse(Keychain.isAllowedModelKeyService(Keychain.anthropicService))
+        XCTAssertFalse(Keychain.isAllowedModelKeyService("anything-else"))
+    }
+
     // MARK: pasted keys
 
     func testPastedKeyValidation() throws {

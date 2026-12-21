@@ -27,7 +27,7 @@ var keychainRead = func(ctx context.Context, service string) (string, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, vault.ModelKeyTimeout)
 	defer cancel()
-	return vault.New().ModelKey(ctx, service, u.Username)
+	return vault.New().ProviderKey(ctx, service, u.Username)
 }
 
 // keychainCache is one model key read from the Keychain: a success is kept
@@ -107,6 +107,12 @@ func (w *wired) modelKey(ctx context.Context, what string, envs []string, servic
 		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
 			return v, keyFromEnvironment, ""
 		}
+	}
+	if service == "" {
+		return "", "", "no Keychain service is configured"
+	}
+	if !vault.ValidProviderKeychainService(service) {
+		return "", "", fmt.Sprintf("the Keychain service %q is not allowed", service)
 	}
 	if os.Getenv(noKeychainEnv) != "" {
 		return "", "", "the Keychain was not read because " + noKeychainEnv + " is set"

@@ -193,3 +193,19 @@ func TestModelKeyExistsStatesAndRefusals(t *testing.T) {
 		t.Fatalf("security ran for refused call: %+v", f.calls)
 	}
 }
+
+func TestProviderKeyAllowsValidatedCustomServiceAndRefusesAnthropic(t *testing.T) {
+	f := &keyRunner{out: "  sk-custom  \n"}
+	got, err := NewWithRunner(f).ProviderKey(context.Background(), "my-gateway-api-key", "owner")
+	if err != nil || got != "sk-custom" {
+		t.Fatalf("ProviderKey(my-gateway-api-key) = %q, %v", got, err)
+	}
+	for _, bad := range []string{"anthropic-api-key", "vani", "", "anything-else", "My-Key-api-key", "-bad-api-key"} {
+		if ValidProviderKeychainService(bad) {
+			t.Errorf("ValidProviderKeychainService(%q) = true, want false", bad)
+		}
+		if _, err := NewWithRunner(&keyRunner{out: "x"}).ProviderKey(context.Background(), bad, "owner"); err == nil {
+			t.Errorf("ProviderKey(%q) succeeded, want error", bad)
+		}
+	}
+}

@@ -41,11 +41,11 @@ func (w *wired) decisionJev(c jev.Config, endpoint string) (jev.Config, error) {
 
 func (w *wired) decisionJevCtx(ctx context.Context, c jev.Config, endpoint string) (jev.Config, error) {
 	d := w.cfg.Decide
-	p, ok := d.DecisionProvider()
+	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
 	if !ok {
 		return c, fmt.Errorf("decide.provider %q is not a decision provider", d.Provider)
 	}
-	c.Name, c.Model = d.DecisionName(), d.DecisionModel()
+	c.Name, c.Model = w.cfg.DecisionName(), w.cfg.DecisionModel()
 	c.Endpoint = p.Endpoint
 	if endpoint != "" {
 		c.Endpoint = endpoint
@@ -144,11 +144,14 @@ func (w *wired) decisionKey() (key, from, why string) {
 
 func (w *wired) decisionKeyCtx(ctx context.Context) (key, from, why string) {
 	d := w.cfg.Decide
-	p, ok := d.DecisionProvider()
+	p, ok := w.cfg.LookupDecisionProvider(d.Provider)
 	switch {
 	case !ok:
 		return "", "", ""
 	case p.ID == config.DecisionOpenRouter:
+		if len(p.KeyEnvs) > 0 {
+			return w.modelKey(ctx, p.ID, p.KeyEnvs, p.KeychainService)
+		}
 		return w.openRouterKey(ctx, d.OpenRouterKeyEnv)
 	}
 	return w.modelKey(ctx, p.ID, p.KeyEnvs, p.KeychainService)
