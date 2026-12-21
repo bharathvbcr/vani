@@ -896,6 +896,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 		StaleBoards:         opts.StaleBoards,
 		WatchedBoards:       opts.WatchedBoards,
 		PartialFreshnessTTL: opts.PartialFreshnessTTL,
+		AbsentDropped:       opts.AbsentDropped,
 	}
 
 	// Optional sensitivity fault injection: simulate age-decay leaking into
@@ -915,7 +916,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// Build the eligible TopOpen Digested grade pool for NDCG IDCG.
 	topOpenPoolGrades := make(map[posting.Key]int)
 	for _, r := range g.recs {
-		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			if gr, ok := g.grades[r.Key]; ok {
 				topOpenPoolGrades[r.Key] = gr
 			}
@@ -963,7 +964,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
 	expiredInTopOpen := 0
 	for _, s := range topOpenShown {
-		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge) {
+		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
 			expiredInTopOpen++
 		}
 	}
@@ -999,7 +1000,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	exploreBelowFold, exploreDropped, exploreValid := 0, 0, 0
 	for _, s := range exploreShown {
 		rec, ok := g.recByKey[s.Key]
-		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge)
+		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge, opts.AgeNeutral)
 		switch stratum {
 		case digest.ExploreSourceBelowFold:
 			exploreBelowFold++
@@ -1117,25 +1118,32 @@ func newRolesBuckets(shown []digest.Shown, renderedKeys []posting.Key) [][]posti
 
 // exploreRowValid reports an Explore row's stratum and whether it is a draw
 // production's explore could make: the source record is unmarked, not in Top
-// open, active for surfacing (pipeline.IsActiveForSurface), within the max age,
-// and in the stratum its own status names (not only the row's copy of it).
-func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration) (string, bool) {
+// open, active for surfacing (pipeline.IsActiveForSurface), within the max age
+// (with undated AgeNeutral employers exempt), not hard-excluded
+// (pipeline.Excluded), and in the stratum its own status names (not only the
+// row's copy of it).
+func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) (string, bool) {
 	valid := ok &&
 		!topOpenSet[s.Key] &&
 		m[s.Key] == marks.None &&
 		s.PSelect > 0 && s.PSelect <= 1 &&
 		pipeline.IsActiveForSurface(rec, vis) &&
-		!exceedsMaxAge(rec, vis.Now, maxAge)
+		!exceedsMaxAge(rec, vis.Now, maxAge, ageNeutral)
 	switch {
 	case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
 		return digest.ExploreSourceBelowFold, valid && rec.Status == posting.Digested
 	case s.Source == digest.ExploreSourceDropped && s.Status == posting.Dropped:
-		return digest.ExploreSourceDropped, valid && rec.Status == posting.Dropped
+		return digest.ExploreSourceDropped, valid && rec.Status == posting.Dropped && !pipeline.Excluded(rec)
 	}
 	return "", false
 }
 
-func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
+	if len(ageNeutral) > 0 {
+		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+			return false
+		}
+	}
 	if maxAge < 0 || now.IsZero() {
 		return false
 	}
@@ -1270,7 +1278,7 @@ func topOpenPoolOrder(recs []ledger.Record, m map[posting.Key]marks.Mark, rc job
 	var pool []ledger.Record
 	scores := make(map[posting.Key]jobinsight.Result)
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge, rc.AgeNeutral) {
 			pool = append(pool, r)
 			scores[r.Key] = rc.ScoreOf(r)
 		}
