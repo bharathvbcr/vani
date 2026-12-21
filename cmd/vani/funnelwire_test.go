@@ -31,8 +31,6 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 	if err := os.WriteFile(ggufPath, []byte("gguf-v1-weights"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	belowA, belowB := 0.5, 0.35
-	maxA, maxB := 200, 50
 	changes := map[string]func(c *config.Config){
 		"openrouter model": func(c *config.Config) { c.Decide.OpenRouterModel = "other/model" },
 		"llm model":        func(c *config.Config) { c.LLM.Model = "other" },
@@ -41,15 +39,6 @@ func TestTriageModelIDTracksWhatAReadingDependsOn(t *testing.T) {
 		"target summary":   func(c *config.Config) { c.TargetSummary = "data engineering" },
 		"lappi shadow":     func(c *config.Config) { c.Decide.Lappi = &config.Lappi{} },
 		"lappi primary":    func(c *config.Config) { c.Decide.Lappi = &config.Lappi{Primary: true} },
-		"escalate enabled": func(c *config.Config) {
-			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowA, MaxPerRun: &maxA}
-		},
-		"escalate below_p": func(c *config.Config) {
-			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowB, MaxPerRun: &maxA}
-		},
-		"escalate max_run": func(c *config.Config) {
-			c.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &belowA, MaxPerRun: &maxB}
-		},
 		"local gguf server": func(c *config.Config) {
 			c.Decide.Local = &config.Local{Model: "d3", Server: &config.LocalServer{ModelPath: ggufPath}}
 		},
@@ -151,6 +140,18 @@ func TestBuildFunnel(t *testing.T) {
 	cfg.Funnel.ScoreAfterTriage = true
 	if buildFunnel(cfg, true, nil, nil).ScoreFirst {
 		t.Fatal("score_after_triage ignored")
+	}
+	if f.EscalateEnabled || f.EscalateBelowP != 0 || f.EscalateModel != "" {
+		t.Fatalf("escalation disabled should leave policy zeroed: %+v", f)
+	}
+	below := 0.65
+	cfg.LLM.Provider = "anthropic"
+	cfg.LLM.Model = "claude-opus-5-5"
+	cfg.LLM.TriageModel = "claude-haiku-5-5"
+	cfg.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below}
+	escFunnel := buildFunnel(cfg, true, nil, nil)
+	if !escFunnel.EscalateEnabled || escFunnel.EscalateBelowP != 0.65 || escFunnel.EscalateModel != "claude-haiku-5-5" {
+		t.Fatalf("escalation policy not carried in buildFunnel: %+v", escFunnel)
 	}
 }
 
@@ -286,36 +287,27 @@ func TestTriageModelIDTracksEffectiveTriageModelAndEscalation(t *testing.T) {
 		t.Fatalf("changing llm.triage_model did not change id: %q", got)
 	}
 
-	// Enabling decide.escalate changes the id and includes default below_p.
+	// Enabling decide.escalate, tuning below_p, or changing max_per_run must
+	// keep triageModelID unchanged so primary ReadCache entries stay reusable.
 	escDefault := pinned
 	escDefault.Decide.Escalate = &config.Escalate{Enabled: true}
-	idEscDefault := triageModelID(escDefault)
-	if idEscDefault == idPinned {
-		t.Fatalf("enabling decide.escalate did not change id: %q", idEscDefault)
-	}
-	if !strings.HasSuffix(idEscDefault, ";escalate=0.5") {
-		t.Fatalf("id %q does not end with default escalate suffix", idEscDefault)
+	if got := triageModelID(escDefault); got != idPinned {
+		t.Fatalf("enabling decide.escalate changed primary triageModelID: got %q, want %q", got, idPinned)
 	}
 
-	// Explicit below_p equal to default produces the same id, and max_per_run does not alter it.
 	defP := config.DefaultEscalateBelowP
 	maxRun := 42
 	escExplicitDef := pinned
 	escExplicitDef.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &defP, MaxPerRun: &maxRun}
-	if got := triageModelID(escExplicitDef); got != idEscDefault {
-		t.Fatalf("explicit default below_p / max_per_run changed id: got %q, want %q", got, idEscDefault)
+	if got := triageModelID(escExplicitDef); got != idPinned {
+		t.Fatalf("explicit below_p / max_per_run changed primary triageModelID: got %q, want %q", got, idPinned)
 	}
 
-	// Changing decide.escalate.below_p changes the id.
 	higherP := 0.75
 	escHigher := pinned
 	escHigher.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &higherP}
-	idEscHigher := triageModelID(escHigher)
-	if idEscHigher == idEscDefault {
-		t.Fatalf("changing decide.escalate.below_p did not change id: %q", idEscHigher)
-	}
-	if !strings.HasSuffix(idEscHigher, ";escalate=0.75") {
-		t.Fatalf("id %q does not carry below_p=0.75", idEscHigher)
+	if got := triageModelID(escHigher); got != idPinned {
+		t.Fatalf("changing decide.escalate.below_p changed primary triageModelID: got %q, want %q", got, idPinned)
 	}
 }
 
@@ -403,6 +395,17 @@ func TestRetriagePolicyDropsTracksEffectiveTriageModel(t *testing.T) {
 	}
 	if got.Unjudged != 0 || !slices.Equal(got.Model, []posting.Key{p.Key}) {
 		t.Fatalf("changed llm.model with pinned triage_model: got %+v, want Unjudged=0 Model=[%s]", got, p.Key)
+	}
 
+	// Toggling decide.escalate or tuning below_p must keep the drop judged (Rule 7).
+	below := 0.75
+	changedEsc := baseCfg
+	changedEsc.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below}
+	got, err = pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedEsc, "", nil), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Unjudged != 0 || !slices.Equal(got.Model, []posting.Key{p.Key}) {
+		t.Fatalf("changed decide.escalate: got %+v, want Unjudged=0 Model=[%s]", got, p.Key)
 	}
 }

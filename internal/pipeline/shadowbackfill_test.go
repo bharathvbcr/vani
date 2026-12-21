@@ -140,7 +140,7 @@ func TestRecordShadowsReplacesTheTiersOutageOnce(t *testing.T) {
 		Annotations: shadowAnnotations("remote", true, "remote", down)}); err != nil {
 		t.Fatal(err)
 	}
-	if !ShadowPending(rec(t, l, key).Annotations, "remote", escBackend) {
+	if !ShadowPending(rec(t, l, key).Annotations, "remote", escBackend, "") {
 		t.Fatal("the tier's own outage reading is not pending")
 	}
 	asked, reads := map[string]string{"remote": "remote"}, map[string]decide.SlotReading{"remote": escalated("remote")}
@@ -151,7 +151,7 @@ func TestRecordShadowsReplacesTheTiersOutageOnce(t *testing.T) {
 	if a.Annotations["triage.remote.shadow_reading"] != "answered" || a.Annotations["triage.remote.shadow"] != "remote" {
 		t.Fatalf("not replaced: %v", a.Annotations)
 	}
-	if ShadowPending(a.Annotations, "remote", escBackend) {
+	if ShadowPending(a.Annotations, "remote", escBackend, "") {
 		t.Fatal("a recorded answer is still pending")
 	}
 	if n, err := r.RecordShadows(ctx, posting.Posting{Key: key}, escBackend, asked, reads); n != 0 || err != nil || !rec(t, l, key).LastEvent.Equal(a.LastEvent) {
@@ -160,7 +160,7 @@ func TestRecordShadowsReplacesTheTiersOutageOnce(t *testing.T) {
 }
 
 func TestShadowPending(t *testing.T) {
-	ann := func(reading, backend string) map[string]string {
+	ann := func(reading, backend, model string) map[string]string {
 		m := map[string]string{}
 		if reading != "" {
 			m["triage.remote.shadow_reading"] = reading
@@ -168,24 +168,80 @@ func TestShadowPending(t *testing.T) {
 		if backend != "" {
 			m["triage.remote.shadow_backend"] = backend
 		}
+		if model != "" {
+			m["triage.remote.shadow_model"] = model
+		}
 		return m
 	}
 	for name, c := range map[string]struct {
-		ann  map[string]string
-		want bool
+		ann   map[string]string
+		model string
+		want  bool
 	}{
-		"none":                    {ann("", ""), true},
-		"blank":                   {ann("  ", ""), true},
-		"tier outage":             {ann("unavailable", " escalate "), true},
-		"tier answered":           {ann("answered", escBackend), false},
-		"tier failed":             {ann("failed", escBackend), false},
-		"another shadow's outage": {ann("unavailable", "lappi"), false},
-		"outage, backend unnamed": {ann("unavailable", ""), false},
-		"another shadow answered": {ann("answered", "lappi"), false},
+		"none":                       {ann("", "", ""), "", true},
+		"blank":                      {ann("  ", "", ""), "", true},
+		"tier outage":                {ann("unavailable", " escalate ", ""), "", true},
+		"tier outage matching model": {ann("unavailable", escBackend, "claude-haiku-5-5"), "claude-haiku-5-5", true},
+		"tier answered no model req": {ann("answered", escBackend, ""), "", false},
+		"tier answered matching":     {ann("answered", escBackend, "claude-haiku-5-5"), "claude-haiku-5-5", false},
+		"tier answered stale model":  {ann("answered", escBackend, "claude-haiku-4-5"), "claude-haiku-5-5", true},
+		"tier answered missing mdl":  {ann("answered", escBackend, ""), "claude-haiku-5-5", true},
+		"tier failed no model req":   {ann("failed", escBackend, ""), "", false},
+		"tier failed stale model":    {ann("failed", escBackend, "claude-haiku-4-5"), "claude-haiku-5-5", true},
+		"another shadow's outage":    {ann("unavailable", "lappi", ""), "claude-haiku-5-5", false},
+		"outage, backend unnamed":    {ann("unavailable", "", ""), "claude-haiku-5-5", false},
+		"another shadow answered":    {ann("answered", "lappi", "lappi-v1"), "claude-haiku-5-5", false},
 	} {
-		if got := ShadowPending(c.ann, "remote", escBackend); got != c.want {
+		if got := ShadowPending(c.ann, "remote", escBackend, c.model); got != c.want {
 			t.Errorf("%s: %v, want %v", name, got, c.want)
 		}
+	}
+}
+
+func TestRecordShadowsRefreshesStaleShadowModel(t *testing.T) {
+	l := openLedger(t)
+	r, key := triagedPosting(t, l, "1", posting.Explained, 0.3)
+
+	oldReading := decide.SlotReading{
+		Reading: decide.Answered,
+		Value:   "hybrid",
+		Detail:  TagModel("backend="+escBackend, "claude-haiku-4-5"),
+	}
+	asked := map[string]string{"remote": "remote"}
+	if n, err := r.RecordShadows(ctx, posting.Posting{Key: key}, escBackend, asked, map[string]decide.SlotReading{"remote": oldReading}); n != 1 || err != nil {
+		t.Fatalf("initial record: n=%d err=%v", n, err)
+	}
+	got1 := rec(t, l, key)
+	if got1.Annotations["triage.remote.shadow_model"] != "claude-haiku-4-5" || got1.Annotations["triage.remote.disagree"] != "true" {
+		t.Fatalf("initial annotations unexpected: %v", got1.Annotations)
+	}
+	if ShadowPending(got1.Annotations, "remote", escBackend, "claude-haiku-4-5") {
+		t.Fatal("fresh shadow for active model must not be pending")
+	}
+	if !ShadowPending(got1.Annotations, "remote", escBackend, "claude-haiku-5-5") {
+		t.Fatal("stale shadow_model must be pending for new active model")
+	}
+
+	// Recording with the new model refreshes the shadow and clears stale .disagree
+	// when the new model agrees with the primary reading.
+	freshReading := decide.SlotReading{
+		Reading: decide.Answered,
+		Value:   "remote",
+		Detail:  TagModel("backend="+escBackend, "claude-haiku-5-5"),
+	}
+	if n, err := r.RecordShadows(ctx, posting.Posting{Key: key}, escBackend, asked, map[string]decide.SlotReading{"remote": freshReading}); n != 1 || err != nil {
+		t.Fatalf("refresh record: n=%d err=%v", n, err)
+	}
+	got2 := rec(t, l, key)
+	if got2.Annotations["triage.remote.shadow"] != "remote" ||
+		got2.Annotations["triage.remote.shadow_model"] != "claude-haiku-5-5" ||
+		got2.Annotations["triage.remote.disagree"] != "" {
+		t.Fatalf("refreshed annotations unexpected: %v", got2.Annotations)
+	}
+
+	// Second pass under the same model is idempotent.
+	if n, err := r.RecordShadows(ctx, posting.Posting{Key: key}, escBackend, asked, map[string]decide.SlotReading{"remote": freshReading}); n != 0 || err != nil || !rec(t, l, key).LastEvent.Equal(got2.LastEvent) {
+		t.Fatalf("idempotent pass wrote: n=%d err=%v", n, err)
 	}
 }
 

@@ -225,7 +225,7 @@ func TestReadCacheLookupDoesNotHoldMutexDuringDiskHydration(t *testing.T) {
 	c := NewReadCache()
 	done := make(chan error, 1)
 	go func() {
-		_, _, _, _, err := c.lookup(context.Background(), bl, "gh:acme:other", readKey(a, "m1"), "m1")
+		_, _, _, _, err := c.lookup(context.Background(), bl, "gh:acme:other", readKey(a, "m1"), "m1", escalateCachePolicy{})
 		done <- err
 	}()
 

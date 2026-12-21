@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -57,11 +56,6 @@ func triageModelID(cfg config.Config) string {
 			h.Write([]byte(o.Description))
 		}
 	}
-	if cfg.Decide.EscalateEnabled() {
-		h.Write([]byte{0})
-		h.Write([]byte("escalate=on;below_p=" + strconv.FormatFloat(cfg.Decide.EscalateBelowP(), 'g', -1, 64) +
-			";max_per_run=" + strconv.Itoa(cfg.Decide.EscalateMaxPerRun())))
-	}
 	if cfg.Decide.Local != nil && cfg.Decide.Local.Server != nil {
 		h.Write([]byte{0})
 		h.Write([]byte("local_gguf=" + localCheckpointDigest(cfg.Decide.Local.Server.ModelPath)))
@@ -88,12 +82,8 @@ func triageModelID(cfg config.Config) string {
 	if p := cfg.Decide.ProviderID(); p != config.DecisionOpenRouter {
 		dm = p + ":" + cfg.Decide.DecisionModel()
 	}
-	id := fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
+	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
 		hex.EncodeToString(h.Sum(nil))[:12])
-	if cfg.Decide.EscalateEnabled() {
-		id += ";escalate=" + strconv.FormatFloat(cfg.Decide.EscalateBelowP(), 'g', -1, 64)
-	}
-	return id
 }
 
 // localCheckpointDigest returns a fast content digest for the GGUF checkpoint
