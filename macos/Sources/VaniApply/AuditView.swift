@@ -50,6 +50,7 @@ struct AuditView: View {
                 .popover(isPresented: $showDrawOptions, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Draw options").font(.headline)
+                            .accessibleHeading(.h2)
                         Stepper("Disagreement picks: \(model.disagree)", value: $model.disagree, in: 0...model.maxDisagree)
                             .help("Postings a teacher model wants that the engine dropped or ranked low, added to the next draw. Vani skips them, and says why, until the teacher has read the postings. Their answers stay out of every estimate.")
                             .disabled(model.loading)
@@ -108,7 +109,7 @@ struct AuditView: View {
                 Cards(session: s, seed: model.seed)
             }
         } else {
-            ProgressView().paneColumn(maxWidth: 760)
+            AccessibleSpinner("Loading audit", controlSize: nil).paneColumn(maxWidth: 760)
         }
     }
 }
@@ -122,6 +123,7 @@ private struct Message: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(title).font(.title3).fontWeight(.semibold)
+                .accessibleHeading(.h1)
             Text(detail).foregroundStyle(.secondary).textSelection(.enabled)
             Button(button, action: action)
         }
@@ -137,6 +139,7 @@ private struct Done: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Audit done").font(.title3).fontWeight(.semibold)
+                .accessibleHeading(.h1)
             Text("\(session.answered) answered" + (seed.map { " (draw \($0))" } ?? ""))
                 .foregroundStyle(.secondary)
             HStack(spacing: 16) {

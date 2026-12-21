@@ -58,15 +58,16 @@ struct DoctorSection: View {
             }
         case .estimating:
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Reading the run history and pricing a review…")
+                InlineLoadingStatus("Reading the run history and pricing a review…", secondary: false)
                 Spacer()
                 Button("Cancel") { doctor.cancel() }
             }
         case let .running(cancelling):
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.")
+                InlineLoadingStatus(
+                    cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.",
+                    secondary: false
+                )
                 Spacer()
                 Button("Stop", role: .destructive) { doctor.cancel() }.disabled(cancelling)
             }
@@ -194,7 +195,7 @@ struct DoctorConfirmSheet: View {
                 HStack {
                     Text("Spend at most")
                     TextField("Budget", value: $doctor.budget, format: .currency(code: "USD").locale(Locale(identifier: "en_US")))
-                        .frame(width: 100).monospacedDigit()
+                        .scaledNumericFieldWidth(100).monospacedDigit()
                         .accessibilityIdentifier("pipeline.doctor.budget")
                     Stepper("Adjust maximum budget", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25)
                         .labelsHidden()

@@ -94,7 +94,7 @@ struct SettingsView: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Freshness half-life, days")
                         Text("days")
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
@@ -134,15 +134,28 @@ struct SettingsView: View {
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
+                let byteCount = collapsedBytes(notes)
+                let notesOverLimit = savedNotes.map { byteCount > $0.maxBytes } ?? false
                 HStack {
                     if let savedNotes {
-                        Text("\(collapsedBytes(notes)) of \(savedNotes.maxBytes) bytes")
-                            .font(.caption).foregroundStyle(collapsedBytes(notes) > savedNotes.maxBytes ? .red : .secondary)
+                        if notesOverLimit {
+                            Label(
+                                "\(byteCount) of \(savedNotes.maxBytes) bytes — over limit by \(byteCount - savedNotes.maxBytes) bytes. Shorten to save.",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("\(byteCount) of \(savedNotes.maxBytes) bytes")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button("Reload", action: loadNotes).disabled(notesBusy)
                     Button("Save", action: saveNotes)
-                        .disabled(notesBusy || savedNotes == nil || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
+                        .disabled(notesBusy || savedNotes == nil || notesOverLimit || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
                 }
                 if let notesProblem {
                     InlineErrorBanner(
@@ -189,8 +202,7 @@ struct SettingsView: View {
                 .disabled(exclusions.saved == nil)
                 HStack {
                     if exclusions.busy {
-                        ProgressView().controlSize(.small)
-                        Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                        InlineLoadingStatus("Saving…", font: .caption)
                     } else if exclusions.unsaved {
                         Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
                     } else if exclusions.saved != nil {
@@ -205,7 +217,7 @@ struct SettingsView: View {
                     }
                 }
                 if let problem = exclusions.problem {
-                    Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(message: problem, announce: false)
                 }
                 Text("Type an entry and press Return; paste several lines to add each. Any case. Each change is saved at once, and Jobs hides the roles it matches; the next run drops them, and removing an entry brings its roles back. Roles you saved, applied to or hid are never dropped. The line under each list says how it matches. `vani prefilter --list` shows what the next run will do. Saved as exclude in the Vani config above.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -404,12 +416,24 @@ struct SettingsView: View {
                         Button("Add", action: add)
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if let cap {
-                            Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
-                                .foregroundStyle(entries.count > cap ? .red : .secondary)
+                            if entries.count > cap {
+                                Label(
+                                    "\(entries.count) of \(cap) — over limit by \(entries.count - cap)",
+                                    systemImage: "exclamationmark.triangle.fill"
+                                )
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.red)
+                            } else {
+                                Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if let refused {
-                        Text(refused).font(.caption).foregroundStyle(.red)
+                        InlineErrorBanner(message: refused) {
+                            self.refused = nil
+                        }
                     }
                     Text(help)
                         .font(.caption)

@@ -17,7 +17,7 @@ struct ResumeStudioWindow: View {
             if let editor {
                 ResumeStudioContent(editor: editor, closer: closer)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                AccessibleSpinner("Loading Resume Studio").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 960, minHeight: 620)
@@ -273,8 +273,7 @@ struct ResumeStudioStatus: View {
         case let .fitting(cancelling): (cancelling ? "Stopping…" : "Fitting the page in Chrome…",
                                          "This can take up to \(Int(ResumeStudioClient.Timeouts.standard.renderFit / 60)) minutes. Your draft is kept if you stop.")
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
+        return InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -336,7 +335,7 @@ struct ResumeOutline: View {
                     ResumeSectionBlock(editor: editor, section: section)
                 }
             } else if editor.loading == .loading {
-                ProgressView().controlSize(.small)
+                AccessibleSpinner("Loading resume outline")
             } else {
                 Text(verbatim: editor.editBlockedReason ?? "There is nothing to edit yet.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -355,27 +354,39 @@ private struct ResumeSectionBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(verbatim: section.title).font(.headline)
-                    .accessibleHeading(.h2)
-                if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                if editor.reorderable.contains(section.title) {
-                    let canUp = editor.canMoveSection(section.title, by: -1)
-                    let canDown = editor.canMoveSection(section.title, by: 1)
-                    ReorderControlPair(
-                        itemName: "\(section.title) section",
-                        canMoveUp: canUp,
-                        canMoveDown: canDown,
-                        isEnabled: editor.canEdit,
-                        moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
-                        moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
-                        onMoveUp: { editor.moveSection(section.title, by: -1) },
-                        onMoveDown: { editor.moveSection(section.title, by: 1) }
-                    )
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: section.title).font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibleHeading(.h2)
+                    if section.isEmpty {
+                        Text("not on the page")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                if section.kind == .entries { addEntryMenu }
-                if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    if editor.reorderable.contains(section.title) {
+                        let canUp = editor.canMoveSection(section.title, by: -1)
+                        let canDown = editor.canMoveSection(section.title, by: 1)
+                        ReorderControlPair(
+                            itemName: "\(section.title) section",
+                            canMoveUp: canUp,
+                            canMoveDown: canDown,
+                            isEnabled: editor.canEdit,
+                            moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
+                            moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
+                            onMoveUp: { editor.moveSection(section.title, by: -1) },
+                            onMoveDown: { editor.moveSection(section.title, by: 1) }
+                        )
+                    }
+                    if section.kind == .entries { addEntryMenu }
+                    if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
             ForEach(editor.issues(for: .section(section.title))) { IssueText(issue: $0) }
             switch section.kind {
@@ -410,6 +421,9 @@ private struct ResumeSectionBlock: View {
 }
 
 private struct ResumeEntryBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let editor: ResumeStudioEditor
     let section: ResumeDraft.Section
     let entry: ResumeDraft.EntryRow
@@ -418,53 +432,81 @@ private struct ResumeEntryBlock: View {
     private var pool: ResumePool.Entry? { editor.pool?.entry(entry.id) }
 
     var body: some View {
+        let entryIssues = editor.issues(for: .entry(entry.id))
+        let hasBlockingIssue = entryIssues.contains { $0.blocking }
         VStack(alignment: .leading, spacing: 6) {
             let entryTitle = entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: entryTitle).font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .accessibleHeading(.h3)
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
+                    if !sub.isEmpty {
+                        Text(verbatim: sub)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if hasBlockingIssue && dynamicTypeSize.isAccessibilitySize {
+                        AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                            .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
+                            .padding(.top, 2)
+                    }
                 }
-                Spacer()
-                SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
-                AccessibleDisclosureButton(
-                    "Override \(entryTitle) fields",
-                    systemImage: "slider.horizontal.3",
-                    help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
-                    isExpanded: showOverrides || !entry.overrides.isEmpty
-                ) {
-                    showOverrides.toggle()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                if hasBlockingIssue && !dynamicTypeSize.isAccessibilitySize {
+                    AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                        .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
                 }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("studio.overrides.\(entry.id)")
-                let canUp = editor.canMoveEntry(entry.id, by: -1)
-                let canDown = editor.canMoveEntry(entry.id, by: 1)
-                ReorderControlPair(
-                    itemName: entryTitle,
-                    canMoveUp: canUp,
-                    canMoveDown: canDown,
-                    isEnabled: editor.canEdit,
-                    moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
-                    moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
-                    onMoveUp: { editor.moveEntry(entry.id, by: -1) },
-                    onMoveDown: { editor.moveEntry(entry.id, by: 1) }
-                )
-                AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
-                    editor.removeEntry(entry.id)
+                HStack(spacing: 6) {
+                    SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
+                    AccessibleDisclosureButton(
+                        "Override \(entryTitle) fields",
+                        systemImage: "slider.horizontal.3",
+                        help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
+                        isExpanded: showOverrides || !entry.overrides.isEmpty
+                    ) {
+                        showOverrides.toggle()
+                    }
+                    .accessibilityIdentifier("studio.overrides.\(entry.id)")
+                    let canUp = editor.canMoveEntry(entry.id, by: -1)
+                    let canDown = editor.canMoveEntry(entry.id, by: 1)
+                    ReorderControlPair(
+                        itemName: entryTitle,
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
+                        moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
+                        onMoveUp: { editor.moveEntry(entry.id, by: -1) },
+                        onMoveDown: { editor.moveEntry(entry.id, by: 1) }
+                    )
+                    AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
+                        editor.removeEntry(entry.id)
+                    }
+                    .disabled(!editor.canEdit)
                 }
-                .buttonStyle(.borderless)
-                .disabled(!editor.canEdit)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            ForEach(editor.issues(for: .entry(entry.id))) { IssueText(issue: $0) }
+            ForEach(entryIssues) { IssueText(issue: $0) }
             if showOverrides || !entry.overrides.isEmpty { overrides }
             BulletGroups(editor: editor, place: .entry(entry.id), rows: entry.bullets)
         }
         .padding(10)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(editor.issues(for: .entry(entry.id)).contains { $0.blocking } ? Color.red.opacity(0.6) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    hasBlockingIssue
+                        ? AccessibleStatusTone.error.borderColor(for: colorScheme, contrast: colorSchemeContrast)
+                        : Color.clear,
+                    lineWidth: hasBlockingIssue ? (colorSchemeContrast == .increased ? 2.5 : 2) : 0
+                )
+        )
     }
 
     private var overrides: some View {
@@ -524,25 +566,23 @@ private struct BulletGroups: View {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, range in
                 let canUp = index > 0
                 let canDown = index < groups.count - 1
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
                             BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
-                        ReorderControlPair(
-                            itemName: "bullet group \(index + 1)",
-                            canMoveUp: canUp,
-                            canMoveDown: canDown,
-                            isEnabled: editor.canEdit,
-                            moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
-                            moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
-                            onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
-                            onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
-                        )
-                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    ReorderControlPair(
+                        itemName: "bullet group \(index + 1)",
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
+                        moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
+                        onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
+                        onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                    )
                 }
                 .padding(.vertical, 2)
                 .accessibilityElement(children: .contain)
@@ -705,11 +745,11 @@ private struct SwapPopover: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .scaledMaxHeight(360)
             }
         }
         .padding(14)
-        .frame(width: 440)
+        .scaledPopoverFrame(width: 440)
     }
 }
 

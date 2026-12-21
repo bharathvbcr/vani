@@ -213,7 +213,7 @@ private struct SavedSearchesSection: View {
                 Button("Retry") { jobs.reloadSearches() }.controlSize(.small)
             }
         } else if jobs.searchesLoading && jobs.searches.isEmpty {
-            ProgressView().controlSize(.small)
+            AccessibleSpinner("Loading saved searches")
         } else if jobs.searches.isEmpty {
             HStack(spacing: 8) {
                 Text("Nothing saved yet. Add a board in guided setup, save a listing page from the browser extension, or run `vani watchlist add`.")
@@ -698,7 +698,7 @@ private struct LocationPopover: View {
             ViewThatFits(in: .vertical) {
                 placeLists
                 ScrollView { placeLists }
-                    .frame(height: 360)
+                    .scaledFrameHeight(360)
             }
             HStack {
                 Spacer()
@@ -708,8 +708,7 @@ private struct LocationPopover: View {
             }
         }
         .padding(14)
-        .frame(width: 340)
-        .frame(maxHeight: 640)
+        .scaledPopoverFrame(width: 340, maxHeight: 640)
         .onAppear { searchFocused = true }
     }
 
@@ -1315,7 +1314,7 @@ private struct JobList: View {
         Divider()
         SourceAttributionFooter(notes: SourceAttribution.deduplicatedNotes(for: shown))
         HStack(spacing: 6) {
-            if jobs.loading { ProgressView().controlSize(.small) }
+            if jobs.loading { AccessibleSpinner("Refreshing jobs") }
             if page.shown < page.total {
                 Text("\(page.shown) of \(page.total) roles")
             } else {
@@ -1787,7 +1786,7 @@ private struct JobDetailContent: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .firstTextBaseline) {
+            HStack(alignment: .center, spacing: 6) {
                 Text(verbatim: job.title)
                     .font(.title2.bold())
                     .textSelection(.enabled)
@@ -2336,7 +2335,7 @@ private struct JobDetailDescriptionSection: View {
             } else if let err = detailError {
                 Text(verbatim: err).foregroundStyle(.red)
             } else {
-                ProgressView().controlSize(.small)
+                AccessibleSpinner("Loading job description")
             }
         } label: {
             HStack {

@@ -23,17 +23,15 @@ struct RetriageSection: View {
 
     var body: some View {
         if retriage.isAvailable, !job.isUntriaged {
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Sonnet re-triage").font(.headline)
-                    Spacer()
-                    Text("manual: you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-                }
+            AccessibleSectionCard(
+                "Sonnet re-triage",
+                headingLevel: .h2,
+                style: .card(spacing: 12),
+                caption: "manual: you confirm the cost first"
+            ) {
                 state
                 if !workingOnThis { actionRow }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Re-triage with Sonnet")
         }
@@ -69,10 +67,11 @@ struct RetriageSection: View {
 
     private func progress(_ title: String, detail: String, stoppable: Bool, stopLabel: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+            InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if stoppable {
@@ -213,26 +212,16 @@ struct RetriageSection: View {
     @ViewBuilder
     private func failureView(_ failure: RetriageFailure) -> some View {
         if let text = RetriagePresentation.errorText(for: failure) {
-            VStack(alignment: .leading, spacing: 6) {
-                Label {
-                    Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                }
-                if let cost = text.costNote {
-                    Text(verbatim: cost).font(.callout).fixedSize(horizontal: false, vertical: true)
-                }
-                HStack {
-                    if text.canRetry {
-                        Button("Retry") { retriage.retry() }
-                            .accessibilityIdentifier("retriage.retry")
-                            .help("Ask for the cost again. You confirm before anything is spent.")
-                    }
-                    Button("Dismiss") { retriage.dismiss() }
-                        .accessibilityIdentifier("retriage.dismiss")
-                }
-            }
-            .accessibilityElement(children: .contain)
+            InlineErrorBanner(
+                error: UserFacingError(
+                    message: text.message,
+                    canRetry: text.canRetry,
+                    recoveryHint: text.costNote
+                ),
+                announce: false,
+                onRetry: text.canRetry ? { retriage.retry() } : nil,
+                onDismiss: { retriage.dismiss() }
+            )
             .accessibilityIdentifier("retriage.error")
         }
     }

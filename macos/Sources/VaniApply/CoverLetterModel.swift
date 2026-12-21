@@ -21,18 +21,25 @@ final class CoverLetterModel {
     var statusIsWarning = false
     var busy = false
     var available: Bool { client != nil }
+    @ObservationIgnored var feedback: FeedbackCoordinator?
 
-    init(client: (() -> CoverLetterClient)?, bankStore: @escaping () -> BankStore? = { nil }) {
+    init(client: (() -> CoverLetterClient)?, bankStore: @escaping () -> BankStore? = { nil }, feedback: FeedbackCoordinator? = nil) {
         self.client = client
         self.bankStore = bankStore
+        self.feedback = feedback
+    }
+
+    private func updateStatus(_ message: String, warning: Bool? = nil) {
+        if let warning { statusIsWarning = warning }
+        status = message
+        feedback?.announceStatus(message)
     }
 
     func build(_ job: Job) {
         guard !busy, let make = client else { return }
         busy = true
         statusKey = job.key
-        statusIsWarning = false
-        status = "Building the letter…"
+        updateStatus("Building the letter…", warning: false)
         let key = job.key
         let letter = make()
         Task {
@@ -40,11 +47,12 @@ final class CoverLetterModel {
             busy = false
             switch result {
             case let .success(saved):
-                statusIsWarning = !saved.pdf
-                status = saved.pdf ? "Saved v\(saved.version)." : "Saved the text of v\(saved.version). The PDF could not be drawn."
+                updateStatus(
+                    saved.pdf ? "Saved v\(saved.version)." : "Saved the text of v\(saved.version). The PDF could not be drawn.",
+                    warning: !saved.pdf
+                )
             case let .failure(_, message):
-                statusIsWarning = true
-                status = BoundedText.sentence(message)
+                updateStatus(BoundedText.sentence(message), warning: true)
             }
         }
     }
@@ -55,8 +63,7 @@ final class CoverLetterModel {
         guard !busy, let make = client else { return }
         busy = true
         statusKey = job.key
-        statusIsWarning = false
-        status = "Using the letter…"
+        updateStatus("Using the letter…", warning: false)
         let key = job.key
         let targets = CoverBinding.targets(url: job.url, applyURL: job.applyURL)
         let letter = make()
@@ -64,8 +71,7 @@ final class CoverLetterModel {
         Task {
             let result = await BlockingWork.value { Self.useLetter(key: key, targets: targets, letter: letter, store: store) }
             busy = false
-            status = result.message
-            statusIsWarning = result.isWarning
+            updateStatus(result.message, warning: result.isWarning)
         }
     }
 
@@ -73,7 +79,7 @@ final class CoverLetterModel {
     func export(_ job: Job) {
         guard !busy else { return }
         guard let store = bankStore() else {
-            status = "The cover letter store is unavailable."
+            updateStatus("The cover letter store is unavailable.")
             return
         }
         busy = true
@@ -86,9 +92,9 @@ final class CoverLetterModel {
             busy = false
             switch fetched {
             case let .failure(error):
-                status = BoundedText.sentence(error.localizedDescription)
+                updateStatus(BoundedText.sentence(error.localizedDescription))
             case .success(nil):
-                status = "No stored cover letter to export for this job."
+                updateStatus("No stored cover letter to export for this job.")
             case let .success(letter?):
                 let panel = NSSavePanel()
                 if let pdf = letter.pdf {
@@ -98,9 +104,9 @@ final class CoverLetterModel {
                     do {
                         try pdf.write(to: url, options: .atomic)
                         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-                        status = "Exported \(url.lastPathComponent)."
+                        updateStatus("Exported \(url.lastPathComponent).")
                     } catch {
-                        status = BoundedText.sentence(error.localizedDescription)
+                        updateStatus(BoundedText.sentence(error.localizedDescription))
                     }
                 } else {
                     panel.allowedContentTypes = [.plainText]
@@ -109,9 +115,9 @@ final class CoverLetterModel {
                     do {
                         try Data(letter.body.utf8).write(to: url, options: .atomic)
                         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-                        status = "Exported \(url.lastPathComponent)."
+                        updateStatus("Exported \(url.lastPathComponent).")
                     } catch {
-                        status = BoundedText.sentence(error.localizedDescription)
+                        updateStatus(BoundedText.sentence(error.localizedDescription))
                     }
                 }
             }
@@ -122,16 +128,16 @@ final class CoverLetterModel {
     func delete(_ job: Job) {
         guard !busy else { return }
         guard let store = bankStore() else {
-            status = "The cover letter store is unavailable."
+            updateStatus("The cover letter store is unavailable.")
             return
         }
         busy = true
-        status = "Deleting the letter…"
+        updateStatus("Deleting the letter…")
         let key = job.key
         Task {
             let message = await BlockingWork.value { Self.deleteLetter(key: key, store: store) }
             busy = false
-            status = message
+            updateStatus(message)
         }
     }
 

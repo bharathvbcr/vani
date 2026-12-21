@@ -5,6 +5,7 @@ import VaniApplyKit
 /// save it as a review-flagged answer.
 struct DraftSheet: View {
     @Environment(AppModel.self) private var model
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     @Environment(\.dismiss) private var dismiss
     @State private var question = ""
     @State private var company = ""
@@ -42,7 +43,7 @@ struct DraftSheet: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Maximum words")
                         Text("words")
                         Stepper("Length", value: $words, in: 40...400, step: 20)
@@ -63,7 +64,7 @@ struct DraftSheet: View {
             HStack {
                 Button(running ? "Drafting…" : "Draft") { Task { await run() } }
                     .disabled(running || question.trimmingCharacters(in: .whitespaces).isEmpty)
-                if running { ProgressView().controlSize(.small) }
+                if running { AccessibleSpinner("Drafting answer") }
                 Spacer()
             }
             if let status {
@@ -105,7 +106,9 @@ struct DraftSheet: View {
         let reply = await model.draft(DraftRequest(question: question, job: job, maxWords: words))
         if let text = reply.draft {
             draft = text
-            status = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
+            let draftStatus = "Drafted with \(reply.model ?? "Claude") from \(reply.evidence_items ?? 0) knowledge-base entries."
+            status = draftStatus
+            feedback?.announceStatus(draftStatus)
         } else {
             errorMessage = message(for: reply)
         }

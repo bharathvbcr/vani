@@ -277,4 +277,40 @@ final class CoverLetterModelTests: XCTestCase {
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
         XCTAssertFalse(try store.recentActivity().isEmpty)
     }
+
+    func testCoverLetterModelAnnouncesBuildUseAndDeleteThroughFeedbackCoordinator() async throws {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            announcer: AccessibilityAnnouncer { message, _ in announcements.append(message) },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
+        let r = try rig()
+        let store = BankStore(directory: r.bank, lockWait: 5)
+        let m = model(r, store: store)
+        m.feedback = coordinator
+
+        m.build(job)
+        try await eventually("build") { !m.busy }
+        XCTAssertEqual(announcements, [
+            "Building the letter…",
+            "Saved the text of v1. The PDF could not be drawn.",
+        ])
+
+        announcements.removeAll()
+        m.use(job)
+        try await eventually("use") { !m.busy }
+        XCTAssertEqual(announcements, [
+            "Using the letter…",
+            "v1 is the letter the browser may attach.",
+        ])
+
+        announcements.removeAll()
+        m.delete(job)
+        try await eventually("delete") { !m.busy }
+        XCTAssertEqual(announcements, [
+            "Deleting the letter…",
+            "No stored cover letter to delete for this job.",
+        ])
+    }
 }

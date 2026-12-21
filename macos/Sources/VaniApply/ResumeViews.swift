@@ -36,12 +36,12 @@ struct ResumeSection: View {
 
     var body: some View {
         if resume.isAvailable {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Tailored resume").font(.headline)
-                    Spacer()
-                    Text("\(ResumeWords.modelName): you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-                }
+            AccessibleSectionCard(
+                "Tailored resume",
+                headingLevel: .h2,
+                style: .card(spacing: 10),
+                caption: "\(ResumeWords.modelName): you confirm the cost first"
+            ) {
                 ResumePhaseView(job: job)
                 if !workingOnThis {
                     switch known {
@@ -49,11 +49,8 @@ struct ResumeSection: View {
                         summaryView
                         actionRow
                     case .loading:
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Checking this job's resumes…").font(.callout).foregroundStyle(.secondary)
-                        }
-                        .accessibilityIdentifier("resume.loading")
+                        InlineLoadingStatus("Checking this job's resumes…", font: .callout)
+                            .accessibilityIdentifier("resume.loading")
                     case .failed:
                         Label("This job's details could not be read, so its tailored resumes are not known. Select another role and come back to try again.",
                               systemImage: "exclamationmark.triangle.fill")
@@ -63,8 +60,6 @@ struct ResumeSection: View {
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Tailored resume")
             .accessibilityIdentifier("resume.card")
@@ -170,7 +165,9 @@ struct ResumeSection: View {
                     .accessibilityIdentifier("resume.openStudio")
             }
             if let previewError {
-                Text(verbatim: previewError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(message: previewError) {
+                    self.previewError = nil
+                }
             }
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

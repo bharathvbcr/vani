@@ -55,36 +55,130 @@ extension EnvironmentValues {
     }
 }
 
+/// Shared button style for inline and borderless icon controls that enforces
+/// at least a 28x28pt hit target (Apple HIG macOS default, exceeding WCAG 2.2 SC 2.5.8),
+/// a rounded hit shape, contrast-aware hover/pressed chrome, and Reduce Motion-safe transitions.
+struct AccessibleIconButtonStyle: ButtonStyle {
+    var minWidth: CGFloat = 28
+    var minHeight: CGFloat = 28
+    var cornerRadius: CGFloat = 6
+
+    func makeBody(configuration: Configuration) -> some View {
+        AccessibleIconButtonBody(
+            configuration: configuration,
+            minWidth: minWidth,
+            minHeight: minHeight,
+            cornerRadius: cornerRadius
+        )
+    }
+}
+
+private struct AccessibleIconButtonBody: View {
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @State private var isHovering = false
+
+    let configuration: ButtonStyleConfiguration
+    let minWidth: CGFloat
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius)
+        configuration.label
+            .frame(minWidth: minWidth, minHeight: minHeight)
+            .background(fillColor, in: shape)
+            .overlay {
+                shape
+                    .strokeBorder(borderColor, lineWidth: colorSchemeContrast == .increased ? 1.5 : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.45)
+            .onHover { hovering in
+                isHovering = hovering
+            }
+            .motionSafeAnimation(.easeOut(duration: 0.12), value: isHovering)
+            .motionSafeAnimation(.easeOut(duration: 0.08), value: configuration.isPressed)
+    }
+
+    private var fillColor: Color {
+        guard isEnabled else { return .clear }
+        if configuration.isPressed {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.20 : 0.14)
+        }
+        if isHovering {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.14 : 0.08)
+        }
+        return .clear
+    }
+
+    private var borderColor: Color {
+        guard isEnabled else { return .clear }
+        if configuration.isPressed {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.60 : 0.18)
+        }
+        if isHovering {
+            return Color.primary.opacity(colorSchemeContrast == .increased ? 0.45 : 0.12)
+        }
+        return .clear
+    }
+}
+
+extension ButtonStyle where Self == AccessibleIconButtonStyle {
+    static var accessibleIcon: AccessibleIconButtonStyle { AccessibleIconButtonStyle() }
+
+    static func accessibleIcon(
+        minWidth: CGFloat = 28,
+        minHeight: CGFloat = 28,
+        cornerRadius: CGFloat = 6
+    ) -> AccessibleIconButtonStyle {
+        AccessibleIconButtonStyle(minWidth: minWidth, minHeight: minHeight, cornerRadius: cornerRadius)
+    }
+}
+
 /// An icon-only button that requires an explicit accessibility label and applies
 /// both `.accessibilityLabel` and `.help` so VoiceOver and hover tooltips stay in sync.
 struct AccessibleIconButton: View {
+    nonisolated static let defaultHitTarget = CGSize(width: 28, height: 28)
+
     let label: String
     let systemImage: String
     let help: String
     let minHitTarget: CGSize?
+    let bordered: Bool
     let action: () -> Void
 
     init(
         _ label: String,
         systemImage: String,
         help: String? = nil,
-        minHitTarget: CGSize? = nil,
+        minHitTarget: CGSize? = AccessibleIconButton.defaultHitTarget,
+        bordered: Bool = false,
         action: @escaping () -> Void
     ) {
         self.label = label
         self.systemImage = systemImage
         self.help = help ?? label
         self.minHitTarget = minHitTarget
+        self.bordered = bordered
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            if let minHitTarget {
-                Image(systemName: systemImage)
-                    .accessibleHitTarget(minWidth: minHitTarget.width, minHeight: minHitTarget.height)
+        let target = minHitTarget ?? Self.defaultHitTarget
+        Group {
+            if bordered {
+                Button(action: action) {
+                    Image(systemName: systemImage)
+                        .accessibleHitTarget(minWidth: target.width, minHeight: target.height)
+                }
             } else {
-                Image(systemName: systemImage)
+                Button(action: action) {
+                    Image(systemName: systemImage)
+                }
+                .buttonStyle(AccessibleIconButtonStyle(minWidth: target.width, minHeight: target.height))
             }
         }
         .accessibilityLabel(label)
@@ -113,50 +207,183 @@ struct AccessibleTextEditor: View {
     }
 }
 
-/// An icon-only clipboard copy button that flashes a green checkmark for 1.5 s
-/// while keeping a stable accessibility label and exposing "Copied" as its value.
+/// An icon-only clipboard copy button that flashes a green checkmark for 1.5 s,
+/// keeps a stable accessibility label, exposes "Copied" as its value, and posts
+/// a VoiceOver confirmation via `accessibilityAnnouncer` without shifting focus.
 struct AccessibleCopyButton: View {
+    @Environment(\.accessibilityAnnouncer) private var accessibilityAnnouncer
+
     let label: String
     let help: String
+    let announcement: String
     let text: () -> String
     @State private var copied = false
+    @State private var resetTask: Task<Void, Never>?
 
     init(
         _ label: String,
         help: String? = nil,
+        announcement: String? = nil,
         text: @escaping () -> String
     ) {
         self.label = label
         self.help = help ?? label
+        self.announcement = announcement ?? Self.defaultAnnouncement(for: label)
         self.text = text
     }
 
     init(
         _ label: String,
         help: String? = nil,
+        announcement: String? = nil,
         text: String
     ) {
-        self.init(label, help: help, text: { text })
+        self.init(label, help: help, announcement: announcement, text: { text })
+    }
+
+    nonisolated static func defaultAnnouncement(for label: String) -> String {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.lowercased().hasPrefix("copy ") {
+            let subject = trimmed.dropFirst(5).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !subject.isEmpty {
+                return "Copied \(subject)"
+            }
+        }
+        return "Copied to clipboard"
+    }
+
+    @MainActor
+    static func performCopy(
+        text: String,
+        announcement: String,
+        announcer: AccessibilityAnnouncer,
+        writeToPasteboard: (String) -> Void = { value in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(value, forType: .string)
+        }
+    ) {
+        writeToPasteboard(text)
+        announcer.announce(announcement)
     }
 
     var body: some View {
         Button {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(text(), forType: .string)
+            Self.performCopy(
+                text: text(),
+                announcement: announcement,
+                announcer: accessibilityAnnouncer
+            )
             copied = true
-            Task {
+            resetTask?.cancel()
+            resetTask = Task {
                 try? await Task.sleep(for: .milliseconds(1500))
+                guard !Task.isCancelled else { return }
                 copied = false
             }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .foregroundStyle(copied ? .green : .secondary)
+                .accessibleHitTarget(minWidth: 28, minHeight: 28)
         }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
+        .buttonStyle(AccessibleIconButtonStyle(minWidth: 28, minHeight: 28))
         .accessibilityLabel(label)
         .accessibilityValue(copied ? "Copied" : "")
         .help(help)
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
+    }
+}
+
+/// A standalone `ProgressView` spinner that requires an explicit non-empty
+/// accessibility label at initialization so loading indicators are never
+/// exposed unlabeled to VoiceOver (WCAG 2.2 SC 4.1.2, 4.1.3).
+struct AccessibleSpinner: View {
+    let label: String
+    let controlSize: ControlSize?
+
+    /// Returns the trimmed label when non-empty, or `nil` for blank strings.
+    nonisolated static func validatedLabel(_ label: String) -> String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    init(_ label: String, controlSize: ControlSize? = .small) {
+        guard let validated = Self.validatedLabel(label) else {
+            preconditionFailure("AccessibleSpinner requires a non-empty accessibility label")
+        }
+        self.label = validated
+        self.controlSize = controlSize
+    }
+
+    var body: some View {
+        if let controlSize {
+            ProgressView()
+                .controlSize(controlSize)
+                .accessibilityLabel(label)
+        } else {
+            ProgressView()
+                .accessibilityLabel(label)
+        }
+    }
+}
+
+/// Text label used by the string-backed `InlineLoadingStatus` convenience initializer.
+struct InlineLoadingText: View {
+    let message: String
+    let font: Font?
+    let secondary: Bool
+
+    var body: some View {
+        Text(verbatim: message)
+            .font(font)
+            .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+    }
+}
+
+/// Pairs a decorative small `ProgressView` (hidden from VoiceOver via `.accessibilityHidden(true)`)
+/// with visible status text so assistive technologies announce each loading state once
+/// with full context (WCAG 2.2 SC 4.1.2, 4.1.3).
+struct InlineLoadingStatus<Content: View>: View {
+    let alignment: VerticalAlignment
+    let spacing: CGFloat
+    let content: Content
+
+    init(
+        alignment: VerticalAlignment = .center,
+        spacing: CGFloat = 8,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.alignment = alignment
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: alignment, spacing: spacing) {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+            content
+        }
+    }
+}
+
+extension InlineLoadingStatus where Content == InlineLoadingText {
+    init(
+        _ message: String,
+        font: Font? = nil,
+        secondary: Bool = true,
+        alignment: VerticalAlignment = .center,
+        spacing: CGFloat = 8
+    ) {
+        guard let validated = AccessibleSpinner.validatedLabel(message) else {
+            preconditionFailure("InlineLoadingStatus requires a non-empty status message")
+        }
+        self.init(alignment: alignment, spacing: spacing) {
+            InlineLoadingText(message: validated, font: font, secondary: secondary)
+        }
     }
 }
 
@@ -298,17 +525,36 @@ extension View {
 /// A text field paired with a visible label that always attaches `.accessibilityLabel(label)`
 /// so VoiceOver announces the field's purpose instead of an empty string or placeholder text.
 struct AccessibleLabeledField<TrailingLabel: View>: View {
-    enum Axis {
+    enum Axis: Equatable, Sendable {
         case horizontal(labelWidth: CGFloat? = nil)
         case vertical
     }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat
 
     let label: String
     let prompt: String?
     @Binding var text: String
     let axis: Axis
+    let hasLabelWidth: Bool
     let fieldIdentifier: String?
     let trailingLabel: TrailingLabel
+
+    /// Returns true when `AccessibleLabeledField` should render vertically:
+    /// either `.vertical` was requested or `.horizontal` is promoted at
+    /// accessibility text sizes so the label never clips (WCAG 2.2 SC 1.4.4).
+    nonisolated static func usesVerticalFallback(
+        for axis: Axis,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Bool {
+        switch axis {
+        case .vertical:
+            return true
+        case .horizontal:
+            return dynamicTypeSize.isAccessibilitySize
+        }
+    }
 
     init(
         _ label: String,
@@ -323,19 +569,37 @@ struct AccessibleLabeledField<TrailingLabel: View>: View {
         self.prompt = prompt
         self._text = text
         self.axis = axis
+        switch axis {
+        case let .horizontal(labelWidth):
+            self.hasLabelWidth = labelWidth != nil
+            self._scaledLabelWidth = ScaledMetric(wrappedValue: labelWidth ?? 0, relativeTo: .caption)
+        case .vertical:
+            self.hasLabelWidth = false
+            self._scaledLabelWidth = ScaledMetric(wrappedValue: 0, relativeTo: .caption)
+        }
         self.fieldIdentifier = fieldIdentifier
         self.trailingLabel = trailingLabel()
     }
 
     var body: some View {
         switch axis {
-        case let .horizontal(labelWidth):
-            HStack {
-                Text(verbatim: label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
-                field
+        case .horizontal:
+            if Self.usesVerticalFallback(for: axis, dynamicTypeSize: dynamicTypeSize) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    field
+                }
+            } else {
+                HStack {
+                    Text(verbatim: label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: hasLabelWidth ? scaledLabelWidth : nil, alignment: .leading)
+                    field
+                }
             }
         case .vertical:
             VStack(alignment: .leading, spacing: 4) {
@@ -404,13 +668,19 @@ struct AccessibleDisclosureButton: View {
     }
 
     var body: some View {
-        AccessibleIconButton(label, systemImage: systemImage, help: help, action: action)
-            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        AccessibleIconButton(
+            label,
+            systemImage: systemImage,
+            help: help,
+            minHitTarget: AccessibleIconButton.defaultHitTarget,
+            action: action
+        )
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
     }
 }
 
 /// A paired move-up / move-down icon button group that enforces accessible labels,
-/// tooltips, and disabled states at list boundaries.
+/// tooltips, 28x28pt hit targets, spaced grouping, and disabled states at list boundaries.
 struct ReorderControlPair: View {
     let itemName: String
     let canMoveUp: Bool
@@ -442,23 +712,26 @@ struct ReorderControlPair: View {
     }
 
     var body: some View {
-        AccessibleIconButton(
-            "Move \(itemName) up",
-            systemImage: "chevron.up",
-            help: moveUpHelp,
-            action: onMoveUp
-        )
-        .buttonStyle(.borderless)
-        .disabled(!isEnabled || !canMoveUp)
+        HStack(spacing: 4) {
+            AccessibleIconButton(
+                "Move \(itemName) up",
+                systemImage: "chevron.up",
+                help: moveUpHelp,
+                minHitTarget: AccessibleIconButton.defaultHitTarget,
+                action: onMoveUp
+            )
+            .disabled(!isEnabled || !canMoveUp)
 
-        AccessibleIconButton(
-            "Move \(itemName) down",
-            systemImage: "chevron.down",
-            help: moveDownHelp,
-            action: onMoveDown
-        )
-        .buttonStyle(.borderless)
-        .disabled(!isEnabled || !canMoveDown)
+            AccessibleIconButton(
+                "Move \(itemName) down",
+                systemImage: "chevron.down",
+                help: moveDownHelp,
+                minHitTarget: AccessibleIconButton.defaultHitTarget,
+                action: onMoveDown
+            )
+            .disabled(!isEnabled || !canMoveDown)
+        }
+        .fixedSize()
     }
 }
 
@@ -642,5 +915,166 @@ extension AccessibleSectionCard where Trailing == EmptyView {
             trailing: { EmptyView() },
             content: content
         )
+    }
+}
+
+/// Semantic visual tone for `AccessibleStatusBadge` and status borders, pairing a distinct
+/// default SF Symbol with appearance- and contrast-aware colors that maintain at least 3:1
+/// non-text contrast in Light, Dark, and Increased Contrast modes (WCAG 2.2 SC 1.4.1, 1.4.11).
+enum AccessibleStatusTone: Equatable, Sendable {
+    case neutral
+    case info
+    case success
+    case warning
+    case error
+
+    var defaultSymbol: String {
+        switch self {
+        case .neutral: "circle.fill"
+        case .info: "info.circle.fill"
+        case .success: "checkmark.circle.fill"
+        case .warning: "exclamationmark.triangle.fill"
+        case .error: "exclamationmark.circle.fill"
+        }
+    }
+
+    func borderColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        switch (self, colorScheme) {
+        case (.neutral, _):
+            return contrast == .increased ? Color.primary : Color.secondary
+        case (.info, .light):
+            return Color(red: 0.0, green: 0.35, blue: 0.74)
+        case (.info, .dark):
+            return Color(red: 0.42, green: 0.70, blue: 1.0)
+        case (.success, .light):
+            return Color(red: 0.08, green: 0.47, blue: 0.20)
+        case (.success, .dark):
+            return Color(red: 0.30, green: 0.85, blue: 0.48)
+        case (.warning, .light):
+            return Color(red: 0.65, green: 0.32, blue: 0.0)
+        case (.warning, .dark):
+            return Color(red: 1.0, green: 0.70, blue: 0.25)
+        case (.error, .light):
+            return Color(red: 0.75, green: 0.08, blue: 0.10)
+        case (.error, .dark):
+            return Color(red: 1.0, green: 0.41, blue: 0.38)
+        @unknown default:
+            return Color.primary
+        }
+    }
+
+    func symbolColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        borderColor(for: colorScheme, contrast: contrast)
+    }
+
+    func fillColor(for colorScheme: ColorScheme, contrast: ColorSchemeContrast) -> Color {
+        let opacity: Double = contrast == .increased ? 0.22 : 0.14
+        return borderColor(for: colorScheme, contrast: contrast).opacity(opacity)
+    }
+}
+
+/// A selectable capsule filter chip that pairs color with a leading checkmark icon,
+/// semibold label weight, and contrast-aware border when selected (WCAG 2.2 SC 1.4.1, 1.4.11),
+/// while preserving `.isSelected` via `.accessibilitySelectable(_:)` (WCAG 2.2 SC 4.1.2).
+struct AccessibleSelectionChip: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let title: String
+    let isSelected: Bool
+    let tint: Color
+    let action: () -> Void
+
+    init(
+        _ title: String,
+        isSelected: Bool,
+        tint: Color = .accentColor,
+        action: @escaping () -> Void
+    ) {
+        self.title = title
+        self.isSelected = isSelected
+        self.tint = tint
+        self.action = action
+    }
+
+    var body: some View {
+        let increased = colorSchemeContrast == .increased
+        let borderWidth: CGFloat = isSelected ? (increased ? 2.5 : 2) : (increased ? 1.5 : 1)
+        let borderColor: Color = isSelected ? tint : Color.secondary.opacity(increased ? 0.85 : 0.5)
+        let fillColor: Color = isSelected ? tint.opacity(increased ? 0.24 : 0.16) : Color.clear
+
+        Button(action: action) {
+            HStack(spacing: 4) {
+                if isSelected {
+                    Image(systemName: "checkmark")
+                        .font(.caption2.weight(.bold))
+                        .foregroundStyle(tint)
+                        .accessibilityHidden(true)
+                }
+                Text(verbatim: title)
+                    .font(.caption.weight(isSelected ? .semibold : .medium))
+                    .foregroundStyle(isSelected || increased ? Color.primary : Color.secondary)
+                    .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(fillColor, in: Capsule())
+            .overlay(Capsule().strokeBorder(borderColor, lineWidth: borderWidth))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibleHitTarget(minWidth: 24, minHeight: 24)
+        .accessibilitySelectable(isSelected)
+    }
+}
+
+/// A compact status pill that pairs a semantic SF Symbol with short status text and
+/// a contrast-aware border and fill (WCAG 2.2 SC 1.4.1, 1.4.11).
+struct AccessibleStatusBadge: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
+    let title: String
+    let tone: AccessibleStatusTone
+    let systemImage: String
+
+    init(
+        _ title: String,
+        tone: AccessibleStatusTone,
+        systemImage: String? = nil
+    ) {
+        self.title = title
+        self.tone = tone
+        self.systemImage = systemImage ?? tone.defaultSymbol
+    }
+
+    var body: some View {
+        let borderColor = tone.borderColor(for: colorScheme, contrast: colorSchemeContrast)
+        let symbolColor = tone.symbolColor(for: colorScheme, contrast: colorSchemeContrast)
+        let fillColor = tone.fillColor(for: colorScheme, contrast: colorSchemeContrast)
+
+        HStack(spacing: 4) {
+            Image(systemName: systemImage)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(symbolColor)
+                .accessibilityHidden(true)
+            Text(verbatim: title)
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(Color.primary)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(fillColor, in: Capsule())
+        .overlay(
+            Capsule().strokeBorder(
+                borderColor,
+                lineWidth: colorSchemeContrast == .increased ? 2 : 1.25
+            )
+        )
+        .accessibilityElement(children: .combine)
     }
 }

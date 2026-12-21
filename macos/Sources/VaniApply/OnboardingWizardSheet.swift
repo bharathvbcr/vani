@@ -15,7 +15,9 @@ struct OnboardingWizardSheet: View {
     @Environment(AppModel.self) private var model
     @Environment(JobsModel.self) private var jobs
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(FeedbackCoordinator.self) private var feedback: FeedbackCoordinator?
     @Environment(\.dismiss) private var dismiss
+    @AccessibilityFocusState private var stepHeadingFocused: Bool
 
     enum Step: Int, CaseIterable, Identifiable {
         case watchlist = 0
@@ -30,6 +32,15 @@ struct OnboardingWizardSheet: View {
             case .targetSummary: "2. Target summary"
             case .modelSettings: "3. Model"
             case .verifyFetch: "4. Verify"
+            }
+        }
+
+        var announcementTitle: String {
+            switch self {
+            case .watchlist: "Boards"
+            case .targetSummary: "Target summary"
+            case .modelSettings: "Model"
+            case .verifyFetch: "Verify"
             }
         }
     }
@@ -84,9 +95,14 @@ struct OnboardingWizardSheet: View {
         ) {
             stepBar
         } content: {
-            stepContent
+            VStack(alignment: .leading, spacing: 14) {
+                stepContent
+            }
+            .accessibilityFocused($stepHeadingFocused)
             if let notice {
-                Text(notice).font(.caption).foregroundStyle(.green)
+                Label(notice, systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.green)
             }
         } footerLeading: {
             if currentStep.rawValue > 0 {
@@ -113,9 +129,17 @@ struct OnboardingWizardSheet: View {
     }
 
     private func go(to step: Int) {
+        let clamped = max(0, min(Step.allCases.count - 1, step))
+        let changed = clamped != model.onboardingStep
         problem = nil
         notice = nil
-        model.onboardingStep = max(0, min(Step.allCases.count - 1, step))
+        model.onboardingStep = clamped
+        if changed, let target = Step(rawValue: clamped) {
+            feedback?.announceStatus("Step \(target.rawValue + 1) of \(Step.allCases.count): \(target.announcementTitle)")
+            Task { @MainActor in
+                stepHeadingFocused = true
+            }
+        }
     }
 
     // MARK: - Chrome
@@ -212,7 +236,7 @@ struct OnboardingWizardSheet: View {
                 HStack {
                     Text("Configured boards (\(boards.count))").font(.subheadline.weight(.semibold))
                         .accessibleHeading(.h2)
-                    if boardsLoading { ProgressView().controlSize(.small) }
+                    if boardsLoading { AccessibleSpinner("Loading configured boards") }
                 }
                 if boards.isEmpty {
                     Text("No boards configured yet.").font(.callout).foregroundStyle(.secondary)
@@ -279,15 +303,27 @@ struct OnboardingWizardSheet: View {
                     .font(.body)
                     .frame(minHeight: 84)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                let byteCount = summaryText.utf8.count
+                let overLimit = savedSummary.map { byteCount > $0.maxBytes } ?? false
                 HStack {
                     if let maxBytes = savedSummary?.maxBytes {
-                        Text("\(summaryText.utf8.count) of \(maxBytes) bytes")
+                        if overLimit {
+                            Label(
+                                "\(byteCount) of \(maxBytes) bytes — over limit by \(byteCount - maxBytes) bytes. Shorten to save.",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
                             .font(.caption)
-                            .foregroundStyle(summaryText.utf8.count > maxBytes ? .red : .secondary)
+                            .foregroundStyle(.red)
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("\(byteCount) of \(maxBytes) bytes")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button("Save target summary") { Task { await saveTargetSummary() } }
-                        .disabled(summaryBusy)
+                        .disabled(summaryBusy || overLimit)
                 }
             }
         }
@@ -329,7 +365,7 @@ struct OnboardingWizardSheet: View {
                 .disabled(boards.isEmpty || pipeline.runBlocker != nil)
 
                 if pipeline.runInProgress || pipeline.startingRun {
-                    ProgressView().controlSize(.small)
+                    AccessibleSpinner("Running test fetch")
                 }
             }
 
@@ -340,7 +376,7 @@ struct OnboardingWizardSheet: View {
                 Text(blocker).font(.caption).foregroundStyle(.secondary)
             }
             if let err = pipeline.runError {
-                Text(err).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                InlineErrorBanner(message: err, announce: false)
             }
 
             if let last = pipeline.status?.lastRun, verificationStarted || last.state != .never {
@@ -440,7 +476,9 @@ struct OnboardingWizardSheet: View {
         case let .success(s):
             savedSummary = s
             identifyingWordsDraft = ""
-            notice = "Added to identifying-words.txt."
+            let message = "Added to identifying-words.txt."
+            notice = message
+            feedback?.announceStatus(message)
         case let .failure(err):
             problem = UserFacingErrorMapper.map(err).message
         }
@@ -458,7 +496,9 @@ struct OnboardingWizardSheet: View {
         case let .success(s):
             savedSummary = s
             summaryText = s.text
-            notice = "Saved target_summary."
+            let message = "Saved target_summary."
+            notice = message
+            feedback?.announceStatus(message)
             await pipeline.refresh(interactive: false)
         case let .failure(err):
             problem = UserFacingErrorMapper.map(err).message
