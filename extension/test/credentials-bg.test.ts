@@ -387,4 +387,44 @@ describe("background credential handlers", () => {
     expect(macWire).not.toContain(keychainFixturePass);
     expect(macWire).not.toContain(keychainFixtureUser);
   });
+
+  test("after a restart, one page sign-in does not leave the other saved passwords unscrubbed", async () => {
+    local = {};
+    session = {};
+    nativeReply = undefined;
+    await ask({ type: "resetHome" }, popup);
+    await ask({ type: "credUnlock", passphrase: FAKE_PHRASE }, popup);
+    await ask({ type: "credPut", origin: "https://boards.greenhouse.io", username: "mango_board_user", password: FAKE_PASS }, popup);
+    await ask({ type: "credPut", origin: "https://acme.wd5.myworkdayjobs.com", username: "papaya_work_user", password: "guava-guava-guava" }, popup);
+
+    const runtime = (g.chrome as { runtime: { onMessage: { addListener: (cb: Listener) => void } } }).runtime;
+    const prevAdd = runtime.onMessage.addListener;
+    let restarted: Listener | undefined;
+    runtime.onMessage.addListener = cb => { restarted = cb; };
+    await import("../src/background.ts?credentials-bg-restart-after-get");
+    runtime.onMessage.addListener = prevAdd;
+    const askRestarted = async (msg: unknown, sender: object): Promise<Record<string, unknown>> => {
+      const reply = new Promise<unknown>(resolve => { restarted!(msg, sender, resolve); });
+      return (await Promise.race([reply, new Promise(r => setTimeout(r, 2000))]) ?? {}) as Record<string, unknown>;
+    };
+
+    const outbound: Array<Record<string, unknown>> = [];
+    nativeReply = m => {
+      if (m.op === "ping" || m.op === "get") return undefined;
+      if (m.op === "draft") {
+        outbound.push(m);
+        return { ok: true, draft: "stub", model: "test", evidenceItems: 0 };
+      }
+      if (m.op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
+      return { ok: true };
+    };
+    expect(await askRestarted({ type: "credGet" }, greenhouse)).toMatchObject({ found: true });
+    expect(await askRestarted({
+      type: "draft",
+      question: "Why do you want to work at Acme?",
+      job: { company: "Acme guava-guava-guava", title: "Engineer", description: "We are hiring an engineer to build developer tools." },
+    }, greenhouse)).toMatchObject({ ok: true });
+    expect(outbound.length).toBe(1);
+    expect(JSON.stringify(outbound)).not.toContain("guava-guava-guava");
+  });
 });

@@ -650,3 +650,55 @@ describe("Keychain migration reports a legacy store it could not decrypt", () =>
     expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
   });
 });
+
+/** An unlocked browser store holding two origins, and a way to build what a restarted worker would hold. */
+async function twoSaved() {
+  const local = memLocal();
+  const session = memSession();
+  const worker = () => createCredentialStore({
+    storageMode: async () => "browser",
+    nativeCall: async () => ({ error: "no native" }),
+    local,
+    session,
+    iterations: 1_000,
+  });
+  const first = worker();
+  await first.unlock(PHRASE);
+  await first.put(ORIGIN_A, "mango_user", PASS_A);
+  await first.put(ORIGIN_B, "kiwi_user", PASS_B);
+  return { worker };
+}
+
+const passwords = (records: Array<{ password: string }>) => records.map(r => r.password).sort();
+
+describe("outbound scrubbing after a service-worker restart", () => {
+  test("one saved credential already in memory does not stop the rest from being loaded", async () => {
+    const { worker } = await twoSaved();
+    const got = worker();
+    await got.get(ORIGIN_A);
+    expect(passwords(await got.hydrateActiveSecrets())).toEqual([PASS_A, PASS_B]);
+
+    const saved = worker();
+    await saved.put(ORIGIN_A, "mango_user", PASS_A);
+    expect(passwords(await saved.hydrateActiveSecrets())).toEqual([PASS_A, PASS_B]);
+  });
+
+  test("lock forgets the hydration, so the next unlock is read again", async () => {
+    const { worker } = await twoSaved();
+    const creds = worker();
+    await creds.hydrateActiveSecrets();
+    await creds.lock();
+    expect(await creds.hydrateActiveSecrets()).toEqual([]);
+    await creds.unlock(PHRASE);
+    expect(passwords(await creds.hydrateActiveSecrets())).toEqual([PASS_A, PASS_B]);
+  });
+
+  test("a page check or a popup listing keeps no password in memory, and scrubbing still finds them all", async () => {
+    const { worker } = await twoSaved();
+    const creds = worker();
+    expect(await creds.checkOrigin(ORIGIN_A)).toEqual({ state: "ready", username: "mango_user" });
+    await creds.listSummaries();
+    expect(creds.activeSecrets()).toEqual([]);
+    expect(passwords(await creds.hydrateActiveSecrets())).toEqual([PASS_A, PASS_B]);
+  });
+});

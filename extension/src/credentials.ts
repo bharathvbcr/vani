@@ -221,6 +221,14 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
   let keyMem: ActiveKey | null = null;
   let keyRevoked = false;
   const activeByOrigin = new Map<string, CredentialRecord>();
+  // Whether the whole browser store has been read into activeByOrigin. A non-empty map does not say so:
+  // one put or get leaves it holding one origin of many.
+  let hydrated = false;
+
+  function holdAll(items: CredentialMap): void {
+    for (const rec of Object.values(items)) activeByOrigin.set(rec.origin, rec);
+    hydrated = true;
+  }
 
   async function saveSessionKey(key: CryptoKey, salt: Uint8Array<ArrayBuffer>, iter: number): Promise<void> {
     keyMem = { key, salt, iterations: iter };
@@ -238,6 +246,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
   async function clearSessionKey(): Promise<void> {
     keyMem = null;
     activeByOrigin.clear();
+    hydrated = false;
     if (!session) return;
     try {
       if (session.remove) {
@@ -405,7 +414,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         const map = parseCredentialMap(text);
         await saveSessionKey(key, salt, env.iterations);
         activeByOrigin.clear();
-        for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
+        holdAll(map);
       });
     },
 
@@ -502,7 +511,6 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         const active = await loadSessionKey();
         if (!active) return { state: "locked" };
         const map = await loadLocalMap(active);
-        for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
         const hit = Object.hasOwn(map, origin) ? map[origin] : undefined;
         return hit ? { state: "ready", username: hit.username } : { state: "none" };
       });
@@ -522,9 +530,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         if (!active) {
           throw new VaultLockedError("Browser credential store is locked. Unlock with your passphrase first.");
         }
-        const map = await loadLocalMap(active);
-        for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
-        return summarizeMap(map);
+        return summarizeMap(await loadLocalMap(active));
       });
     },
 
@@ -678,9 +684,7 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         await saveSessionKey(targetActive.key, targetActive.salt, targetActive.iterations);
         // Delete legacy vaniSigninCreds only after vaniCredentials is persisted.
         await clearLegacySignInArtifacts();
-        for (const rec of Object.values(targetMap)) {
-          activeByOrigin.set(rec.origin, rec);
-        }
+        holdAll(targetMap);
         return { migrated: legacyOrigins.length, origins: legacyOrigins };
       });
     },
@@ -700,16 +704,16 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
         mode = "mac-app";
       }
       if (mode === "browser") {
-        if (activeByOrigin.size === 0) {
-          try {
-            const active = await loadSessionKey();
-            if (active) {
-              const map = await loadLocalMap(active);
-              for (const rec of Object.values(map)) activeByOrigin.set(rec.origin, rec);
-            }
-          } catch { /* locked or corrupt: nothing to hydrate */ }
-        }
-        return [...activeByOrigin.values()];
+        // Serialized, so a concurrent lock cannot be followed by this read refilling the map.
+        return serialize(async () => {
+          if (!hydrated) {
+            try {
+              const active = await loadSessionKey();
+              if (active) holdAll(await loadLocalMap(active));
+            } catch { /* locked or corrupt: nothing to hydrate, and the next request tries again */ }
+          }
+          return [...activeByOrigin.values()];
+        });
       }
       const norm = normalizeOrigin(origin);
       if (norm && !activeByOrigin.has(norm)) {
