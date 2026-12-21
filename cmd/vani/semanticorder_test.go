@@ -158,7 +158,7 @@ func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	if w.runReport().SemanticPre != nil {
 		t.Error("a report with semantic matching off")
 	}
-	opt := w.advanceOrder(nil)
+	opt := w.advanceOrderFor(nil)
 	if opt == nil {
 		t.Fatal("expected non-nil order option with semantic matching off")
 	}
@@ -166,7 +166,7 @@ func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	if !set.scoreOrder {
 		t.Error("expected scoreOrder enabled with semantic matching off")
 	}
-	if set.rc == nil || set.rc.Semantic != nil {
+	if set.semantic != nil {
 		t.Error("expected semantic unset with semantic matching off")
 	}
 	if warn.Len() != 0 {
@@ -194,7 +194,7 @@ func TestWarmFailureBeforeAdvanceDoesNotStopAdvance(t *testing.T) {
 	rep, err := advanceAll(context.Background(), recs, nil, 10, 1, nil, func(_ context.Context, k posting.Key) error {
 		advanced = append(advanced, string(k))
 		return nil
-	}, func(string, ...any) {}, w.advanceOrder(recs))
+	}, func(string, ...any) {}, w.advanceOrderFor(recs))
 	if err != nil || rep.Attempted != 2 || !slices.Equal(advanced, []string{"gh:a:1", "gh:a:2"}) {
 		t.Fatalf("advance %+v %v %v", rep, err, advanced)
 	}

@@ -89,8 +89,14 @@ func ExclusionDropClass(r ledger.Record) (string, bool) {
 	if r.Status != posting.Dropped {
 		return "", false
 	}
-	why := strings.TrimSpace(r.Annotations[AnnExcludeMatched])
-	backend := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"backend"])
+	return exclusionClassFromAnnotations(r.Annotations)
+}
+
+// exclusionClassFromAnnotations is ExclusionDropClass whatever the record's
+// status.
+func exclusionClassFromAnnotations(ann map[string]string) (string, bool) {
+	why := strings.TrimSpace(ann[AnnExcludeMatched])
+	backend := strings.TrimSpace(ann[ledger.AnnTriagePrefix+"backend"])
 	if why == "" && backend != ExcludeBackend {
 		return "", false
 	}
@@ -101,14 +107,19 @@ func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
 	if r.Status != posting.Dropped {
 		return ""
 	}
+	return dropClassFromAnnotations(r.Annotations, rules, exclusions)
+}
+
+// dropClassFromAnnotations is dropClass whatever the record's status.
+func dropClassFromAnnotations(ann map[string]string, rules []DropRule, exclusions bool) string {
 	// An exclusion is checked first: ApplyExclusions keeps the readings a
 	// model made before it, and those must not be credited with its drop.
 	if exclusions {
-		if cls, ok := ExclusionDropClass(r); ok {
+		if cls, ok := exclusionClassFromAnnotations(ann); ok {
 			return cls
 		}
 	}
-	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
+	backend := ann[ledger.AnnTriagePrefix+"backend"]
 	for _, rule := range rules {
 		v := strings.TrimSpace(ann[ledger.AnnTriagePrefix+rule.Slot])
 		if v == "" {

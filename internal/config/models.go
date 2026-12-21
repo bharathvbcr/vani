@@ -39,21 +39,6 @@ type LLMProviderChoice struct {
 	Models             []LLMModelChoice `json:"models"`
 }
 
-// llmProviders is the built-in LLM switch table, derived from builtinProviders.
-// Prices are list prices, in nano-USD per token ($1 per million tokens = 1000):
-//   - Claude: Anthropic's model table (claude-api skill, cached 2026-11-03).
-//     Haiku 5.5 is $0.10/$0.50 up to 100K-token prompts and $0.50/$2.50
-//     beyond; the higher rate is used, since over-stating only refuses early.
-//   - Gemini 4 Hydrogen: $1.50/$7.50 paid tier, thinking included
-//     (aistudio.google.com/docs/pricing, read 2026-11-17), which are also the
-//     conservative Gemini defaults (GeminiInputNanoUSD).
-//   - Gemini 3.8 Flash: distinct cheaper triage tier for Google AI Studio so
-//     decide.escalate and drop_candidates LLM shadow do not collide with
-//     llm.model.
-var llmProviders = func() []LLMProviderChoice {
-	return (Config{}).LLMProviders()
-}()
-
 func providerChoiceFromConfig(id string, p ProviderConfig, custom bool) LLMProviderChoice {
 	label := p.Label
 	if label == "" {
@@ -149,7 +134,7 @@ func (p LLMProviderChoice) distinctTriagePreset(model string) string {
 // LLMModelPrices returns the conservative per-token prices (nano-USD) for a
 // known provider/model pair from the switch's table.
 func LLMModelPrices(providerID, modelID string) (inputNanoUSD, outputNanoUSD int64, ok bool) {
-	p, found := lookupLLMProvider(providerID)
+	p, found := (Config{}).LookupLLMProvider(providerID)
 	if !found {
 		return 0, 0, false
 	}
@@ -261,13 +246,13 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 				return fmt.Errorf("config models: triage model %q belongs to the %s provider, not %s", s.TriageModel, owner, p.ID)
 			}
 		}
-	
+
 		triageModel := s.TriageModel
 		needsDistinctTriage := next.Decide.EscalateEnabled() || (next.Decide.Shadow == "llm" && next.Decide.ShadowOnDropCandidates())
 		if triageModel == "" && needsDistinctTriage {
 			triageModel = p.distinctTriagePreset(s.Model)
 		}
-	
+
 		// Resolve conservative per-token pricing: explicit selection prices win;
 		// otherwise preset table (higher of draft & triage tiers); otherwise
 		// provider defaults; otherwise preserve existing positive config prices.
@@ -305,7 +290,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 				outPrice = next.LLM.OutputNanoUSDPerToken
 			}
 		}
-	
+
 		next.LLM.Provider, next.LLM.Model = p.ID, s.Model
 		next.LLM.TriageModel = ""
 		if triageModel != "" && triageModel != s.Model {
@@ -313,7 +298,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		}
 		next.LLM.InputNanoUSDPerToken = inPrice
 		next.LLM.OutputNanoUSDPerToken = outPrice
-	
+
 		if raw, ok := next.LookupProvider(p.ID); ok {
 			if host := ProviderHost(raw); host != "" && !slices.Contains(next.AllowedHosts, host) {
 				next.AllowedHosts = append(next.AllowedHosts, host)
@@ -348,7 +333,7 @@ func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
 	if prov == "" {
 		return fmt.Errorf("config models: workflow %q needs a provider", ws.Workflow)
 	}
-	kind, canon, valid := classifyWorkflowProvider(spec, prov, model)
+	kind, canon, valid := c.classifyWorkflowProvider(spec, prov, model)
 	if !valid {
 		return fmt.Errorf("config models: provider %q is not valid for workflow %s (%s)", prov, ws.Workflow, spec.Class)
 	}
@@ -384,15 +369,15 @@ func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
 		if actual == "" {
 			return fmt.Errorf("config models: workflow %s provider %q needs llm.provider in config", ws.Workflow, prov)
 		}
-		p, ok := lookupLLMProvider(actual)
+		p, ok := c.LookupLLMProvider(actual)
 		if !ok {
-			return fmt.Errorf("config models: workflow %s llm provider %q is not one of %s", ws.Workflow, actual, llmIDs())
+			return fmt.Errorf("config models: workflow %s llm provider %q is not one of %s", ws.Workflow, actual, c.llmIDs())
 		}
 		if model == "" {
 			if len(p.Models) > 0 {
 				model = p.Models[0].ID
 			}
-		} else if _, ok := p.model(model); !ok {
+		} else if _, ok := p.model(model); !ok && len(p.Models) > 0 {
 			return fmt.Errorf("config models: workflow %s model %q is not a %s model this switch offers (%s)", ws.Workflow, model, p.ID, modelIDs(p))
 		}
 	case BackendKindCLI:
@@ -437,6 +422,14 @@ func (c Config) llmIDs() string {
 	var ids []string
 	for _, p := range c.LLMProviders() {
 		ids = append(ids, p.ID)
+	}
+	return fmt.Sprint(ids)
+}
+
+func modelIDs(p LLMProviderChoice) string {
+	var ids []string
+	for _, m := range p.Models {
+		ids = append(ids, m.ID)
 	}
 	return fmt.Sprint(ids)
 }

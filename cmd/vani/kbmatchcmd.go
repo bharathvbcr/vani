@@ -82,12 +82,13 @@ var (
 				Name:         "kbmatch-llm",
 				Tiers:        []decisionTier{tierLLM},
 				ProviderFunc: kbmatchProvider,
-				LLMModel:     w.cfg.KBMatchModel(),
+				LLMModel:     cmp.Or(w.cfg.ResolveLLMWorkflow(config.WorkflowKBMatch).Model, w.cfg.KBMatchModel()),
 				LogErrors:    true,
 			})
 		case config.KBMatchOpenRouter:
 			return w.buildDecisionRouter(ctx, decisionProfile{
 				Name:         "kbmatch-decision",
+				Workflow:     config.WorkflowKBMatch,
 				Tiers:        []decisionTier{tierDecision},
 				Descriptions: kbmatch.Descriptions(),
 				Instructions: kbmatch.Instructions(),

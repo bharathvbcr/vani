@@ -133,18 +133,15 @@ func (f askFunc) Decide(ctx context.Context, q decide.Question) (decide.Answer, 
 	return f(ctx, q)
 }
 
-// escalatorOf is the run's escalator, or nil when decide.escalate is off or its
-// tier could not be built this run.
-func escalatorOf(r *pipeline.Runner) *escalator {
-	if r == nil {
+// runEscalator is the run's Stage 2 escalator, or nil when decide.escalate is
+// off or its tier could not be built this run.
+func (w *wired) runEscalator() *escalator {
+	if w == nil {
 		return nil
 	}
-	t, ok := r.Triager.(*jdtriage.Triager)
-	if !ok || t == nil {
-		return nil
-	}
-	e, _ := t.D.(*escalator)
-	return e
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.escalator
 }
 
 // escalateBackfill is the daily run's Backfill stage: it collects the candidates
@@ -184,8 +181,8 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 	if w.led == nil {
 		return &escalateBackfillReport{Note: "not run: no ledger"}
 	}
-	esc := escalatorOf(runner)
-	if esc == nil {
+	esc := w.runEscalator()
+	if esc == nil || runner == nil {
 		return &escalateBackfillReport{Note: "not run: decide.escalate is on but the llm is disabled this run"}
 	}
 	var note string

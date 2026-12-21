@@ -333,10 +333,12 @@ func twinOf(p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorP
 // employer careers page) claiming p's identity links via the shared
 // resolveExactURLClaimant helper.
 func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posting.Key, bool) {
+	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
 	subject := exactURLCandidate{
 		key:        p.Key,
 		sourceHost: p.SourceHost,
-		reqs:       requisitionIDs(p.Key, p),
+		reqs:       classifyRequisitions(p.Key, p),
+		board:      pBoard,
 		countries:  postingCountries(p),
 	}
 	claimant, found, _ := resolveExactURLClaimant(
@@ -350,6 +352,7 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 					status:     in.status,
 					sourceHost: in.sourceHost,
 					reqs:       in.reqs,
+					board:      in.board,
 					countries:  in.countries,
 				}) {
 					return
@@ -361,10 +364,6 @@ func urlClaim(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (posti
 		nil,
 	)
 	if !found {
-		return "", false
-	}
-	_, pBoard := boardOfPosting(p.Key, p.SourceHost)
-	if conflictingClassifiedRequisitions(classifyRequisitions(p.Key, p), pBoard, idx.info[claimant.key].reqs, idx.info[claimant.key].board) {
 		return "", false
 	}
 	return claimant.key, true

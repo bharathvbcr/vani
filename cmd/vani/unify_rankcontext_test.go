@@ -195,7 +195,7 @@ func TestAdvanceOrderAndWarmOrderForPopulateTargetHitsAndBelowStaff(t *testing.T
 	all := []ledger.Record{otherRec, matchRec}
 
 	w := newWired(cfg, state, io.Discard)
-	advSet := settingsOf([]orderOption{w.advanceOrder(all)})
+	advSet := settingsOf([]orderOption{w.advanceOrderFor(all)})
 	warmSet := settingsOf(warmOrderFor(cfg, state, all, nil, nil))
 
 	for name, set := range map[string]orderSettings{"advanceOrder": advSet, "warmOrderFor": warmSet} {

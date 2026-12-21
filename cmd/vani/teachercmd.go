@@ -102,6 +102,7 @@ var (
 		}
 		return w.buildDecisionRouter(ctx, decisionProfile{
 			Name:      "teacher",
+			Workflow:  cmp.Or(w.workflow, config.WorkflowTeacher),
 			Tiers:     []decisionTier{tierLLM},
 			LLMModel:  model,
 			LogErrors: true,

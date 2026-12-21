@@ -386,7 +386,7 @@ func TestRetriagePolicyDropsTracksEffectiveTriageModel(t *testing.T) {
 	// Changing llm.triage_model must mark the older drop unjudged (not reopened on stored reading).
 	changedTriage := baseCfg
 	changedTriage.LLM.TriageModel = "claude-sonnet-5-5"
-	got, err := pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedTriage), true)
+	got, err := pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedTriage, "", nil), true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +397,7 @@ func TestRetriagePolicyDropsTracksEffectiveTriageModel(t *testing.T) {
 	// Changing llm.model while llm.triage_model stays pinned must keep the drop judged.
 	changedMain := baseCfg
 	changedMain.LLM.Model = "claude-sonnet-5-5"
-	got, err = pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedMain), true)
+	got, err = pipeline.RetriagePolicyDrops(ctx, l, t0.Add(time.Hour), relaxed, reopenScope(changedMain, "", nil), true)
 	if err != nil {
 		t.Fatal(err)
 	}

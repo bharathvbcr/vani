@@ -50,6 +50,16 @@ type ProviderConfig struct {
 }
 
 // builtinProviders returns a fresh map of Vani's built-in provider definitions.
+// Prices are list prices, in nano-USD per token ($1 per million tokens = 1000):
+//   - Claude: Anthropic's model table (claude-api skill, cached 2026-11-03).
+//     Haiku 5.5 is $0.10/$0.50 up to 100K-token prompts and $0.50/$2.50
+//     beyond; the higher rate is used, since over-stating only refuses early.
+//   - Gemini 4 Hydrogen: $1.50/$7.50 paid tier, thinking included
+//     (aistudio.google.com/docs/pricing, read 2026-11-17), which are also the
+//     conservative Gemini defaults (GeminiInputNanoUSD).
+//   - Gemini 3.8 Flash: distinct cheaper triage tier for Google AI Studio so
+//     decide.escalate and drop_candidates LLM shadow do not collide with
+//     llm.model.
 func builtinProviders() map[string]ProviderConfig {
 	return map[string]ProviderConfig{
 		"anthropic": {

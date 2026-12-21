@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/jev"
 )
 
 // maxSuggestInput caps the request read from stdin: 60 labels and a posting.
@@ -166,14 +167,30 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // cloud decision model when configured (falling back to global decide), then
 // the fieldtriage LLM fallback (falling back to llm.triage_model).
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
-	rt, err := w.buildDecisionRouter(context.Background(), decisionProfile{
+	ctx := context.Background()
+	// p is the draft workflow's provider. A fieldtriage entry that names another
+	// provider or key gets its own; without a model the LLM tier is left out.
+	ftLLM, draftLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage), w.cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	if ftLLM.Overridden && (p == nil || ftLLM.Provider != draftLLM.Provider || ftLLM.KeyEnv != draftLLM.KeyEnv || ftLLM.KeychainService != draftLLM.KeychainService) {
+		fp, err := w.providerFor(ctx, config.WorkflowFieldTriage)
+		if err != nil {
+			w.warnf("fieldtriage llm (%s/%s) disabled: %v", ftLLM.Provider, ftLLM.Model, err)
+		} else {
+			p = fp
+		}
+	}
+	tiers := []decisionTier{tierFM, tierDecision}
+	if p != nil && ftLLM.Model != "" {
+		tiers = append(tiers, tierLLM)
+	}
+	rt, err := w.buildDecisionRouter(ctx, decisionProfile{
 		Name:             "suggest",
-		Tiers:            []decisionTier{tierFM, tierDecision, tierLLM},
+		Workflow:         config.WorkflowFieldTriage,
+		Tiers:            tiers,
 		Descriptions:     fieldtriage.Descriptions(),
 		Endpoint:         suggestDecisionEndpoint,
 		DoerFunc:         suggestDecisionDoer,
 		Provider:         p,
-		LLMModel:         w.cfg.LLM.EffectiveTriageModel(),
 		LogErrors:        true,
 		OptionalDecision: true,
 	})
@@ -192,23 +209,19 @@ func (w *wired) fieldDecider(ctx context.Context, d egress.Doer) (*fielddecide.A
 		return fielddecide.New(false, nil, w.stateDir), nil
 	}
 	if rd.Provider == config.WorkflowLappi {
-		if w.cfg.Decide.Lappi == nil {
-			return fielddecide.New(true, nil, w.stateDir), nil
-		}
-		lb, err := lappi.NewBackend(lappi.BackendConfig{
-			App:     "vani",
-			Socket:  w.cfg.Decide.Lappi.Socket,
-			Timeout: time.Duration(w.cfg.Decide.Lappi.TimeoutMS) * time.Millisecond,
-		})
+		lb, err := w.buildLocalLappiBackend(w.fieldDecideProfile())
 		if err != nil {
 			return nil, fmt.Errorf("autofill_decision lappi: %w", err)
+		}
+		if lb == nil { // not a typed nil in the backend interface
+			return fielddecide.New(true, nil, w.stateDir), nil
 		}
 		return fielddecide.New(true, lb, w.stateDir), nil
 	}
 	if !rd.Configured() {
 		return fielddecide.New(false, nil, w.stateDir), nil
 	}
-	spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
+	spend, err := w.sharedDecisionDailyCap()
 	if err != nil {
 		return nil, fmt.Errorf("autofill_decision budget: %w", err)
 	}

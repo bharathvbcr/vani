@@ -513,51 +513,51 @@ func truncateBytes(s string, n int) string {
 }
 
 type dupRec struct {
-	rec         ledger.Record
-	company     string
-	title       textsim.Set
-	cutTitle    textsim.Set // a cut title's words without its open bracket (cutTitleLookup), for employer postings only; nil when the same as title
-	role        string      // roleTitle: equal only for the same role, seniority and bracketed qualifier
-	normRole    string      // normRoleTitle: deterministically normalized role for job-board-to-employer title widening
-	loc         string
-	desc        string // the board's text (srcutil.SourceText), for the optional similarity
-	read        bool   // text() ran: the description was read (and shingled, if long enough)
-	shingle     textsim.Set
-	words       int
-	once        sync.Once
-	cands       []dupMatch
-	capped      bool
-	rels        []dupMatch // relatedMatches, with cands
-	relCapped   bool
-	candsReady  bool
-	full        []uint64 // fullText: the whole text's shingles, sorted
-	fullWords   int      // fullText: the whole text's length in words
-	fullDone    bool
-	body        []uint64 // bodyShingles: non-opening body shingles, sorted
+	rec            ledger.Record
+	company        string
+	title          textsim.Set
+	cutTitle       textsim.Set // a cut title's words without its open bracket (cutTitleLookup), for employer postings only; nil when the same as title
+	role           string      // roleTitle: equal only for the same role, seniority and bracketed qualifier
+	normRole       string      // normRoleTitle: deterministically normalized role for job-board-to-employer title widening
+	loc            string
+	desc           string // the board's text (srcutil.SourceText), for the optional similarity
+	read           bool   // text() ran: the description was read (and shingled, if long enough)
+	shingle        textsim.Set
+	words          int
+	once           sync.Once
+	cands          []dupMatch
+	capped         bool
+	rels           []dupMatch // relatedMatches, with cands
+	relCapped      bool
+	candsReady     bool
+	full           []uint64 // fullText: the whole text's shingles, sorted
+	fullWords      int      // fullText: the whole text's length in words
+	fullDone       bool
+	body           []uint64 // bodyShingles: non-opening body shingles, sorted
 	bodyDone       bool
 	agencyTail     []uint64 // agencyTailShingles: trailing-half shingles for long employer agency guards, sorted
 	agencyTailDone bool
-	relSkipped  bool // relatedMatches: the guard left some of the lookup out
-	relSqWide   bool // relatedScan: a crowded key passed over after a squash hit
-	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
-	plOnce      sync.Once
-	pl          *placeParse // place: the location parsed once, for boardPlaceFit
-	tier        int8        // tierEmployer or tierJobBoard (boardOfPosting)
-	board       string      // canonical job-board name (boardOfPosting); "" for tierEmployer
-	subj        subjKind    // what the stage may do to it (subjectOf)
-	urls        []string    // urlKeys: normalized identity links
-	reqs        []string    // requisitionIDs: folded, sorted union of requisition IDs
-	reqsAuth    []string    // classifyRequisitions.auth: authoritative employer requisition IDs
-	reqsStrong  []string    // classifyRequisitions.strong: key and req_id requisition IDs
-	reqsLink    []string    // classifyRequisitions.link: job numbers on non-aggregator links
-	reqsBoard   []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
-	fallback    posting.Key // FallbackKey(company, title, location); "" on error
-	srcDesc     string      // sourceDesc: SourceText cached without shingling
-	srcDescDone bool
-	modes       uint8 // workModes: the title's explicit work-mode bits
-	modesDone   bool
-	fpOnce      sync.Once
-	fp          []uint64 // bottomKFP: sorted bottom-K 5-word shingle hashes, lazily cached
+	relSkipped     bool // relatedMatches: the guard left some of the lookup out
+	relSqWide      bool // relatedScan: a crowded key passed over after a squash hit
+	cutOK          bool // markCutTitles: a cut title the cut-title rule may read as one
+	plOnce         sync.Once
+	pl             *placeParse // place: the location parsed once, for boardPlaceFit
+	tier           int8        // tierEmployer or tierJobBoard (boardOfPosting)
+	board          string      // canonical job-board name (boardOfPosting); "" for tierEmployer
+	subj           subjKind    // what the stage may do to it (subjectOf)
+	urls           []string    // urlKeys: normalized identity links
+	reqs           []string    // requisitionIDs: folded, sorted union of requisition IDs
+	reqsAuth       []string    // classifyRequisitions.auth: authoritative employer requisition IDs
+	reqsStrong     []string    // classifyRequisitions.strong: key and req_id requisition IDs
+	reqsLink       []string    // classifyRequisitions.link: job numbers on non-aggregator links
+	reqsBoard      []string    // classifyRequisitions.boardLocal: board-local query-parameter listing IDs
+	fallback       posting.Key // FallbackKey(company, title, location); "" on error
+	srcDesc        string      // sourceDesc: SourceText cached without shingling
+	srcDescDone    bool
+	modes          uint8 // workModes: the title's explicit work-mode bits
+	modesDone      bool
+	fpOnce         sync.Once
+	fp             []uint64 // bottomKFP: sorted bottom-K 5-word shingle hashes, lazily cached
 }
 
 // boardName returns the canonical job-board name for d, using the cached field
@@ -2263,7 +2263,8 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 			key:        a.rec.Key,
 			status:     a.rec.Status,
 			sourceHost: a.rec.Posting.SourceHost,
-			reqs:       a.reqs,
+			reqs:       a.classifiedReqs(),
+			board:      a.boardName(),
 			countries:  a.place().side.countries,
 		}
 		claimant, found, ok := resolveExactURLClaimant(
@@ -2276,7 +2277,8 @@ func (d *nearDup) exactIdentityCandidates(i int, stop func() bool) ([]dupMatch, 
 						key:        b.rec.Key,
 						status:     b.rec.Status,
 						sourceHost: b.rec.Posting.SourceHost,
-						reqs:       b.reqs,
+						reqs:       b.classifiedReqs(),
+						board:      b.boardName(),
 						countries:  b.place().side.countries,
 						ref:        j,
 					}) {

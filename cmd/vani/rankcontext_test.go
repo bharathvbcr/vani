@@ -21,6 +21,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -167,7 +168,8 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		digRC.Now, digRC.FirstCrawl, digRC.UndatedBoard, digRC.Company, digRC.Marks = baseRC.Now, baseRC.FirstCrawl, baseRC.UndatedBoard, baseRC.Company, baseRC.Marks
 		for _, r := range recs {
 			wantJobs := in.rc.ScoreOf(r)
-			gotRel, gotOK := relFn(r)
+			gotRel, gotKind := relFn(r)
+			gotOK := gotKind == pipeline.RelevanceKnown
 			if gotRel != wantJobs.Relevance || gotOK != (wantJobs.RelevanceKnown > 0) {
 				t.Errorf("%s: notesRelevance=(%v,%v), jobs ScoreOf=(%v,%v)",
 					r.Key, gotRel, gotOK, wantJobs.Relevance, wantJobs.RelevanceKnown > 0)
@@ -320,7 +322,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return all }, func(string, ...any) {})
 		rLiked, okL := relFn(liked)
 		rUnmarked, okU := relFn(unmarked)
-		if !okL || !okU || !(rLiked > rUnmarked) {
+		if okL != pipeline.RelevanceKnown || okU != pipeline.RelevanceKnown || !(rLiked > rUnmarked) {
 			t.Errorf("marks notesRelevance: liked=(%v,%v) unmarked=(%v,%v)", rLiked, okL, rUnmarked, okU)
 		}
 	})
@@ -431,8 +433,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return recs }, func(format string, args ...any) {
 			relWarn.WriteString(format)
 		})
-		if rel, ok := relFn(r1); !ok || rel <= 0 {
-			t.Errorf("notesRelevance fallback = (%v,%v), want positive known relevance", rel, ok)
+		if rel, kind := relFn(r1); kind != pipeline.RelevanceKnown || rel <= 0 {
+			t.Errorf("notesRelevance fallback = (%v,%v), want positive known relevance", rel, kind)
 		}
 		if relWarn.Len() == 0 {
 			t.Error("expected notesRelevance to warn on corrupt marks")
@@ -474,7 +476,7 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 			t.Errorf("preAdvanceDocs(nil) = %d docs", len(docs))
 		}
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return nil }, func(string, ...any) {})
-		if _, ok := relFn(ledger.Record{}); ok {
+		if _, kind := relFn(ledger.Record{}); kind == pipeline.RelevanceKnown {
 			t.Error("empty record should have unknown relevance")
 		}
 	})
@@ -509,8 +511,8 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 			t.Errorf("orderNotesDrain with evicted body = %v", got)
 		}
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return recs }, func(string, ...any) {})
-		if rel, ok := relFn(evicted); !ok || rel <= 0 {
-			t.Errorf("notesRelevance on evicted record = (%v,%v), want known positive", rel, ok)
+		if rel, kind := relFn(evicted); kind != pipeline.RelevanceKnown || rel <= 0 {
+			t.Errorf("notesRelevance on evicted record = (%v,%v), want known positive", rel, kind)
 		}
 	})
 }
@@ -569,11 +571,11 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		if !set.scoreOrder {
 			t.Error("expected scoreOrder == true with semantic off")
 		}
-		if set.rc == nil || set.rc.Semantic != nil {
+		if set.semantic != nil {
 			t.Error("expected semantic == nil with semantic off")
 		}
-		if !set.rc.AgeNeutral["neutralco"] {
-			t.Errorf("expected ageNeutral to include neutralco, got %v", set.rc.AgeNeutral)
+		if !set.ageNeutral["neutralco"] {
+			t.Errorf("expected ageNeutral to include neutralco, got %v", set.ageNeutral)
 		}
 		if warn.Len() != 0 {
 			t.Errorf("expected no warning with semantic off, got %q", warn.String())
@@ -648,8 +650,8 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		w := newWired(cfg, state, &warn)
 		opt := w.advanceOrder()
 		set := settingsOf([]orderOption{opt})
-		if !set.scoreOrder || set.rc == nil || set.rc.Semantic != nil {
-			t.Fatalf("empty cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set.rc)
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("empty cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set)
 		}
 		warnMsg := warn.String()
 		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "no scores yet") {
@@ -695,8 +697,8 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		w := newWired(cfg, state, &warn)
 		opt := w.advanceOrder()
 		set := settingsOf([]orderOption{opt})
-		if !set.scoreOrder || set.rc == nil || set.rc.Semantic != nil {
-			t.Fatalf("corrupt cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set.rc)
+		if !set.scoreOrder || set.semantic != nil {
+			t.Fatalf("corrupt cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set)
 		}
 		warnMsg := warn.String()
 		if !strings.Contains(warnMsg, "advance order:") || !strings.Contains(warnMsg, "score cache could not be read") {
@@ -720,10 +722,10 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		if !set.scoreOrder {
 			t.Error("expected scoreOrder == true")
 		}
-		if set.rc == nil || set.rc.Semantic == nil {
+		if set.semantic == nil {
 			t.Fatal("withRankContext with nil Semantic cleared explicit withSemantic")
 		}
-		if v, ok := set.rc.Semantic(ledger.Record{}); !ok || v != 0.75 {
+		if v, ok := set.semantic(ledger.Record{}); !ok || v != 0.75 {
 			t.Errorf("explicit semantic returned (%v, %v), want (0.75, true)", v, ok)
 		}
 	})

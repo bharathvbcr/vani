@@ -275,7 +275,7 @@ func TestPrefilterOfReportsDomainFitAndKBMatchFalseDrops(t *testing.T) {
 		}
 	}
 
-	rep := prefilterOf(recs, p, nil, pipeline.ReopenScope{}, kbLookup)
+	rep := prefilterOf(recs, p, nil, pipeline.ReopenScope{}, &jobinsight.RankContext{KBMatch: kbLookup})
 	if rep.Read != 6 {
 		t.Fatalf("Read = %d, want 6", rep.Read)
 	}

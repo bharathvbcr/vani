@@ -236,15 +236,14 @@ func (e *env) cmdPrefilter(args []string) error {
 		fmt.Fprintln(e.stderr, "vani: prefilter: the ledger ends in a torn line; it was left out")
 	}
 	warnf := func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) }
-	protect := protectMarked(e.stateDir, warnf)
 	mk := readMarksForRanking(e.stateDir, warnf)
 	built := newScoringService(cfg, e.stateDir).rankContext(snap.Records, mk, rankContextOpts{IncludeSemantic: false})
 	if warn := built.warningString(); warn != "" {
 		warnf("%s", warn)
 	}
-	sc := reopenScope(cfg)
+	sc := reopenScope(cfg, e.stateDir, warnf)
 	sc.Defer = sc.Watched // as the run's exclusion pass has it (applyExclusions)
-	rep := prefilterOf(snap.Records, p, protect, sc, &built.rc)
+	rep := prefilterOf(snap.Records, p, sc.Protect, sc, &built.rc)
 	jr := rep
 	jr.Fits = nonNil(jr.Fits)
 	if !*list {

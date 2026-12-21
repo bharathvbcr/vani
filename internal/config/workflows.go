@@ -209,7 +209,7 @@ func isDecisionModelName(model string) bool {
 
 // classifyWorkflowProvider determines the BackendKind and canonical provider ID
 // for (class, workflow, provider, model).
-func classifyWorkflowProvider(spec WorkflowSpec, provider, model string) (kind, canonical string, ok bool) {
+func (c Config) classifyWorkflowProvider(spec WorkflowSpec, provider, model string) (kind, canonical string, ok bool) {
 	switch spec.Class {
 	case WorkflowClassDecision:
 		if spec.Name == WorkflowAutofillDecision && provider == WorkflowLappi {
@@ -226,7 +226,7 @@ func classifyWorkflowProvider(spec WorkflowSpec, provider, model string) (kind, 
 		return "", "", false
 
 	case WorkflowClassLLM:
-		if _, found := lookupLLMProvider(provider); found {
+		if _, found := c.LookupLLMProvider(provider); found {
 			return BackendKindLLM, provider, true
 		}
 		return "", "", false
@@ -306,7 +306,7 @@ func (c Config) defaultLLMModel(providerID string, preferTriage bool) string {
 			return c.LLM.Model
 		}
 	}
-	if p, ok := lookupLLMProvider(providerID); ok && len(p.Models) > 0 {
+	if p, ok := c.LookupLLMProvider(providerID); ok && len(p.Models) > 0 {
 		return p.Models[0].ID
 	}
 	return ""
@@ -336,7 +336,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 		if prov == "" {
 			prov = c.Decide.ProviderID()
 		}
-		kind, canon, valid := classifyWorkflowProvider(spec, prov, entry.Model)
+		kind, canon, valid := c.classifyWorkflowProvider(spec, prov, entry.Model)
 		if !valid {
 			return ResolvedDecision{}, false
 		}
@@ -396,7 +396,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 			if prov == "" {
 				prov = c.Decide.ProviderID()
 			}
-			if kind, canon, valid := classifyWorkflowProvider(adSpec, prov, ad.Model); valid && kind == BackendKindDecision {
+			if kind, canon, valid := c.classifyWorkflowProvider(adSpec, prov, ad.Model); valid && kind == BackendKindDecision {
 				model := strings.TrimSpace(ad.Model)
 				if model == "" {
 					model = c.defaultDecisionModel(canon)
@@ -505,7 +505,7 @@ func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
 
 	fillKeychain := func(r *ResolvedLLM) {
 		if r.KeychainService == "" {
-			if p, ok := lookupLLMProvider(r.Provider); ok {
+			if p, ok := c.LookupLLMProvider(r.Provider); ok {
 				r.KeychainService = p.KeychainService
 			}
 		}
@@ -517,7 +517,7 @@ func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
 			prov = c.LLM.Provider
 		}
 		if prov != "" {
-			kind, canon, valid := classifyWorkflowProvider(spec, prov, entry.Model)
+			kind, canon, valid := c.classifyWorkflowProvider(spec, prov, entry.Model)
 			if valid && kind == BackendKindLLM {
 				if canon == AutofillManvi {
 					canon = c.LLM.Provider
@@ -634,7 +634,7 @@ func (c Config) ResolveWorkflow(name string) ResolvedWorkflow {
 					prov = c.Decide.ProviderID()
 				}
 			}
-			if kind, _, valid := classifyWorkflowProvider(spec, prov, entry.Model); valid {
+			if kind, _, valid := c.classifyWorkflowProvider(spec, prov, entry.Model); valid {
 				if kind == BackendKindDecision {
 					rd := c.ResolveDecisionWorkflow(name)
 					return ResolvedWorkflow{
@@ -719,7 +719,7 @@ func (c Config) ResolveWorkflow(name string) ResolvedWorkflow {
 			if prov == "" {
 				prov = c.Autofill.EffectiveProvider()
 			}
-			kind, canon, valid := classifyWorkflowProvider(spec, prov, entry.Model)
+			kind, canon, valid := c.classifyWorkflowProvider(spec, prov, entry.Model)
 			if valid {
 				switch kind {
 				case BackendKindCLI:
@@ -768,7 +768,7 @@ func (c Config) ResolveWorkflow(name string) ResolvedWorkflow {
 		}
 		// Fallback to cfg.Autofill.
 		prov := c.Autofill.EffectiveProvider()
-		kind, canon, _ := classifyWorkflowProvider(spec, prov, "")
+		kind, canon, _ := c.classifyWorkflowProvider(spec, prov, "")
 		switch kind {
 		case BackendKindCLI:
 			model := c.Autofill.AntigravityModel
@@ -835,7 +835,7 @@ func (c Config) anyWorkflowDecision() bool {
 		if prov == "" && spec.Class == WorkflowClassDecision {
 			prov = c.Decide.ProviderID()
 		}
-		if kind, _, valid := classifyWorkflowProvider(spec, prov, entry.Model); valid && kind == BackendKindDecision {
+		if kind, _, valid := c.classifyWorkflowProvider(spec, prov, entry.Model); valid && kind == BackendKindDecision {
 			return true
 		}
 	}
@@ -856,7 +856,7 @@ func (c Config) anyWorkflowLLM() bool {
 		if prov == "" && spec.Class == WorkflowClassLLM {
 			prov = c.LLM.Provider
 		}
-		if kind, _, valid := classifyWorkflowProvider(spec, prov, entry.Model); valid && kind == BackendKindLLM {
+		if kind, _, valid := c.classifyWorkflowProvider(spec, prov, entry.Model); valid && kind == BackendKindLLM {
 			return true
 		}
 	}
@@ -952,7 +952,7 @@ func (c Config) validateWorkflows(add func(string, ...any)) {
 			continue
 		}
 
-		kind, canon, valid := classifyWorkflowProvider(spec, prov, w.Model)
+		kind, canon, valid := c.classifyWorkflowProvider(spec, prov, w.Model)
 		if !valid {
 			add("%s.provider %q is not valid for workflow %s (%s)", prefix, w.Provider, name, spec.Class)
 			continue

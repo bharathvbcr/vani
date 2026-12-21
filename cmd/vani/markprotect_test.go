@@ -281,3 +281,36 @@ func TestPollInboxProtectsMarkedAndUnreadableMarks(t *testing.T) {
 		}
 	})
 }
+
+func TestReopenScopeWiresProtectMarked(t *testing.T) {
+	stateDir := t.TempDir()
+	markedKey := posting.Key("gh:acme:1")
+	unmarkedKey := posting.Key("gh:acme:2")
+	if _, err := marks.SetMark(marks.Dir(stateDir), markedKey, marks.Saved, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sc := reopenScope(config.Default(), stateDir, nil)
+	if sc.Protect == nil {
+		t.Fatal("reopenScope did not wire Protect")
+	}
+	if !sc.Protect(markedKey) {
+		t.Error("marked key must be protected")
+	}
+	if sc.Protect(unmarkedKey) {
+		t.Error("unmarked key must not be protected")
+	}
+
+	// Unreadable marks directory fails open to protect every key and warns.
+	badState := t.TempDir()
+	if err := os.WriteFile(marks.Dir(badState), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warned bool
+	failOpen := reopenScope(config.Default(), badState, func(string, ...any) { warned = true })
+	if !warned {
+		t.Error("expected warning when marks directory is unreadable")
+	}
+	if failOpen.Protect == nil || !failOpen.Protect(unmarkedKey) {
+		t.Error("unreadable marks directory must fail open to protect all keys")
+	}
+}
