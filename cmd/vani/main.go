@@ -77,8 +77,8 @@ commands:
                              run a bounded read-only verification probe against a multi-employer
                              job board adapter and update its readiness state
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
-                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|zr|dc|ad|jz|ic|fd|pg
-                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb)
+                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|sf|hm|ro|zr|dc|ad|jz|ic|fd|pg
+                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb, sf)
                    [--search S]... (wd, oc, az, gg, ap, ef, jb, ib, tt, hm, zr, dc, ad)
                    [--filter name=value]... (az, gg, ap, ef, jb, sr, tt, hm, zr, dc, ad)
                    [--url U] (av, fd, pg) [--link-pattern RE] [--next-pattern RE]

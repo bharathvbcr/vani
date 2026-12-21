@@ -149,6 +149,8 @@ func TestRegistryBoardHostAndSavedSearch(t *testing.T) {
 		{Board{ATS: posting.ICIMS, Token: "bad/token"}, "", false},
 		{Board{ATS: posting.Adzuna, Token: "us"}, "api.adzuna.com", true},
 		{Board{ATS: posting.TalentBrew, Token: "intuit", Host: "Jobs.Intuit.com"}, "jobs.intuit.com", true},
+		{Board{ATS: posting.SuccessFactors, Token: "seagate", Host: "SeagateCareers.com"}, "seagatecareers.com", true},
+		{Board{ATS: posting.SuccessFactors, Token: "AcmeCorp", Host: "Career4.SuccessFactors.com"}, "career4.successfactors.com", true},
 		{Board{ATS: posting.Page, Token: "acme", URL: "https://Careers.Acme.com/jobs"}, "careers.acme.com", true},
 		{Board{ATS: posting.Other, Token: "x"}, "", false},
 	} {
@@ -165,7 +167,7 @@ func TestRegistryBoardHostAndSavedSearch(t *testing.T) {
 		posting.Breezy, posting.Teamtailor, posting.HireHive, posting.HiBob,
 		posting.JazzHR, posting.ICIMS, posting.Jibe,
 		posting.Amazon, posting.Google, posting.Apple, posting.IBM,
-		posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite,
+		posting.DEShaw, posting.Atlassian, posting.Meta, posting.Jobvite, posting.SuccessFactors,
 	} {
 		if !SupportsSavedSearch(a) {
 			t.Errorf("SupportsSavedSearch(%s) = false, want true", a)
@@ -193,5 +195,46 @@ func TestRegistryDiscoverFromURLTalentBrew(t *testing.T) {
 	b, ok := spec.DiscoverFromURL(u)
 	if !ok || b.ATS != posting.TalentBrew || b.Host != "careers.unitedhealthgroup.com" || b.Token != "careers-unitedhealthgroup-com" {
 		t.Fatalf("DiscoverFromURL = %+v, ok=%v", b, ok)
+	}
+}
+
+// TestRegistrySuccessFactors checks hosted RCM URL matching across all four
+// SAP SuccessFactors vendor host families and custom-domain CSB discovery.
+func TestRegistrySuccessFactors(t *testing.T) {
+	for _, raw := range []struct {
+		url      string
+		wantHost string
+		wantTok  string
+	}{
+		{"https://career4.successfactors.com/career?company=AcmeCorp&career_ns=job_listing_summary", "career4.successfactors.com", "AcmeCorp"},
+		{"https://career5.successfactors.eu/career?company=EuroCo", "career5.successfactors.eu", "EuroCo"},
+		{"https://career8.sapsf.com/sfcareer/jobreqcareer?jobId=12345&company=GlobalCo", "career8.sapsf.com", "GlobalCo"},
+		{"https://career2.sapsf.eu/career?company=Nordic_1", "career2.sapsf.eu", "Nordic_1"},
+	} {
+		u, err := url.Parse(raw.url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, known, err := BoardFromURL(u)
+		if err != nil || !known || b.ATS != posting.SuccessFactors || b.Host != raw.wantHost || b.Token != raw.wantTok {
+			t.Errorf("BoardFromURL(%q) = (%+v, %v, %v), want sf/%s on %s", raw.url, b, known, err, raw.wantTok, raw.wantHost)
+		}
+	}
+
+	// Vendor host without ?company= must return known=true with an error.
+	noCompany, _ := url.Parse("https://career4.successfactors.com/career")
+	if _, known, err := BoardFromURL(noCompany); !known || err == nil {
+		t.Errorf("BoardFromURL(no company) = (known=%v, err=%v), want known=true and error", known, err)
+	}
+
+	// Custom-domain CSB discovery via DiscoverFromURL.
+	spec, ok := LookupDiscoverSource("successfactors")
+	if !ok || spec.ATS != posting.SuccessFactors || spec.DiscoverFromURL == nil {
+		t.Fatalf("successfactors spec = %+v, ok=%v", spec, ok)
+	}
+	csbURL, _ := url.Parse("https://seagatecareers.com/job/Fremont-Staff-Firmware-Engineer/123456789/")
+	b, ok := spec.DiscoverFromURL(csbURL)
+	if !ok || b.ATS != posting.SuccessFactors || b.Host != "seagatecareers.com" || b.Token != "seagatecareers-com" {
+		t.Fatalf("DiscoverFromURL(CSB) = %+v, ok=%v", b, ok)
 	}
 }

@@ -536,6 +536,36 @@ func TestDiscoverHomepageCareersAndATSDiscovery(t *testing.T) {
 		}
 	})
 
+	t.Run("successfactors CSB job URLs on domain", func(t *testing.T) {
+		t.Parallel()
+		d := srctest.New(map[string]srctest.Reply{
+			"https://seagatecareers.com/robots.txt": {Status: http.StatusOK, Body: []byte("User-agent: *\nDisallow: /services/\n")},
+			"https://seagatecareers.com/sitemap.xml": xmlReply(`<?xml version="1.0"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://seagatecareers.com/job/Fremont-Staff-Firmware-Engineer/123456789/</loc></url>
+  <url><loc>https://seagatecareers.com/job/Austin-Storage-Architect/250124-en_US/</loc></url>
+</urlset>`),
+			"https://seagatecareers.com/": htmlReply(`<title>Seagate Careers</title>`),
+		})
+		res, err := Discover(context.Background(), d, "seagatecareers.com", Options{})
+		if err != nil {
+			t.Fatalf("Discover failed: %v", err)
+		}
+		if len(res.Candidates) != 1 {
+			t.Fatalf("candidates = %+v, want 1", res.Candidates)
+		}
+		c := res.Candidates[0]
+		if c.Board.ATS != posting.SuccessFactors || c.Board.Host != "seagatecareers.com" || c.Board.Token != "seagatecareers-com" {
+			t.Fatalf("unexpected successfactors candidate: %+v", c.Board)
+		}
+		if c.EvidenceCount != 2 {
+			t.Fatalf("EvidenceCount = %d, want 2", c.EvidenceCount)
+		}
+		if err := config.ValidBoard(c.Board); err != nil {
+			t.Fatalf("ValidBoard failed: %v", err)
+		}
+	})
+
 	t.Run("avature listing URLs on domain", func(t *testing.T) {
 		t.Parallel()
 		d := srctest.New(map[string]srctest.Reply{

@@ -199,6 +199,44 @@ func TestResolveVanityCareersFallsBackToSiteDiscover(t *testing.T) {
 	}
 }
 
+func TestResolveSuccessFactors(t *testing.T) {
+	t.Run("deterministic hosted RCM", func(t *testing.T) {
+		res, err := Resolve(context.Background(), nil, "https://career8.sapsf.com/career?company=AcmeCorp&career_ns=job_listing_summary", Options{})
+		if err != nil {
+			t.Fatalf("Resolve: %v", err)
+		}
+		if res.Method != "deterministic" || len(res.Boards) != 1 {
+			t.Fatalf("res = %+v, want 1 deterministic board", res)
+		}
+		b := res.Boards[0].Board
+		if b.ATS != posting.SuccessFactors || b.Host != "career8.sapsf.com" || b.Token != "AcmeCorp" {
+			t.Fatalf("board = %+v", b)
+		}
+	})
+
+	t.Run("active embedded RCM iframe", func(t *testing.T) {
+		d := srctest.New(map[string]srctest.Reply{
+			"https://careers.acme.example/robots.txt": {Status: 200, Body: []byte("User-agent: *\nAllow: /\n")},
+			"https://careers.acme.example/jobs": {
+				Status: 200,
+				Header: http.Header{"Content-Type": {"text/html"}},
+				Body:   []byte(`<html><head><title>Acme Careers</title></head><body><iframe src="https://career5.successfactors.eu/career?company=AcmeEU"></iframe></body></html>`),
+			},
+		})
+		res, err := Resolve(context.Background(), d, "https://careers.acme.example/jobs", Options{Active: true})
+		if err != nil {
+			t.Fatalf("Resolve iframe: %v", err)
+		}
+		if res.Method != "active" || len(res.Boards) != 1 {
+			t.Fatalf("res = %+v, want 1 active iframe board", res)
+		}
+		b := res.Boards[0].Board
+		if b.ATS != posting.SuccessFactors || b.Host != "career5.successfactors.eu" || b.Token != "AcmeEU" || res.Boards[0].Source != "iframe" {
+			t.Fatalf("candidate = %+v", res.Boards[0])
+		}
+	})
+}
+
 func TestResolveRefusesSecurityAndRobotsViolations(t *testing.T) {
 	t.Run("non-https URL", func(t *testing.T) {
 		d := srctest.New(map[string]srctest.Reply{})
