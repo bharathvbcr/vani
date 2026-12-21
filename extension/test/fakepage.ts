@@ -164,7 +164,7 @@ export function createFakePage(href: string, labels: string[], posting: Record<s
     createTextNode: (s: string) => { const e = fake(page, "#text"); e.textContent = s; return e; },
     querySelector: () => null,
     querySelectorAll(sel: string): unknown[] {
-      if (sel === "*") return inputs;
+      if (sel === "*" || sel.includes("contenteditable")) return inputs;
       if (sel.includes("ld+json")) return page.posting.current ? [{ textContent: JSON.stringify(page.posting.current) }] : [];
       return [];
     },
