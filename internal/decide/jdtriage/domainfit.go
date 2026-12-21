@@ -13,6 +13,10 @@ const (
 	// byte-identical.
 	SlotDomainFit = "domain_fit"
 
+	// FamilyDomainFit is the Lappi single-slot family id for domain_fit in
+	// v2-5slot releases.
+	FamilyDomainFit = "career.jd_domain_fit"
+
 	// DomainFitPrompt is the per-slot question for decision APIs that ask each
 	// slot independently (SubQ, Gemini, local per_slot). It evaluates only work
 	// and domain alignment against TargetSummary and ignores seniority level.

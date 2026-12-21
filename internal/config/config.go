@@ -547,6 +547,15 @@ const (
 	maxPrimarySlotProblems = 5
 )
 
+// Supported Lappi triage slot contracts.
+const (
+	// LappiSlotContractV1 is the default 4-slot triage contract (role_fit,
+	// sponsorship, work_mode, seniority).
+	LappiSlotContractV1 = "v1-4slot"
+	// LappiSlotContractV2 is the opt-in 5-slot triage contract adding domain_fit.
+	LappiSlotContractV2 = "v2-5slot"
+)
+
 // Lappi locates the agent. Socket empty means LAPPI_SOCKET or
 // ~/Library/Caches/qd/qd.sock; TimeoutMS zero means 5 s.
 type Lappi struct {
@@ -559,11 +568,24 @@ type Lappi struct {
 	// other slots keep the arrangement they have (shadow, or the chain alone).
 	// Exclusive with Primary; every name must be a triage slot.
 	PrimarySlots []string `json:"primary_slots,omitempty"`
+	// SlotContract selects the Lappi triage slot contract: LappiSlotContractV1
+	// ("v1-4slot", the default when empty) or LappiSlotContractV2 ("v2-5slot",
+	// opt-in to also route domain_fit when decide.domain_fit is enabled).
+	SlotContract string `json:"slot_contract,omitempty"`
+}
+
+// EffectiveSlotContract returns SlotContract with empty defaulted to
+// LappiSlotContractV1 ("v1-4slot").
+func (l *Lappi) EffectiveSlotContract() string {
+	if l == nil || l.SlotContract == "" {
+		return LappiSlotContractV1
+	}
+	return l.SlotContract
 }
 
 // PromotedSlots returns the slots routed to Lappi first under PrimarySlots, in
-// the triage fixture's order. Primary (all slots) is not reported here: it
-// keeps its own, older arrangement.
+// the triage fixture's order (followed by domain_fit when listed). Primary
+// (all slots) is not reported here: it keeps its own, older arrangement.
 func (l *Lappi) PromotedSlots() []string {
 	if l == nil || len(l.PrimarySlots) == 0 {
 		return nil
@@ -573,6 +595,9 @@ func (l *Lappi) PromotedSlots() []string {
 		if slices.Contains(l.PrimarySlots, f.Slot.Name) {
 			out = append(out, f.Slot.Name)
 		}
+	}
+	if slices.Contains(l.PrimarySlots, jdtriage.SlotDomainFit) {
+		out = append(out, jdtriage.SlotDomainFit)
 	}
 	return out
 }
@@ -610,12 +635,15 @@ const (
 	// Liquid D) over OpenRouter, from the OpenRouter daily cap. It was "jev"
 	// until 2026-10-20, which still loads (legacy.go).
 	KBMatchOpenRouter = "openrouter"
+	// KBMatchLappi asks the local Lappi agent over the Unix socket configured
+	// by decide.lappi.
+	KBMatchLappi = "lappi"
 )
 
 // KBMatch configures `vani kbmatch`. The zero value asks the llm on
 // llm.triage_model, else llm.model.
 type KBMatch struct {
-	// Backend is KBMatchLLM (the default) or KBMatchOpenRouter.
+	// Backend is KBMatchLLM (the default), KBMatchOpenRouter, or KBMatchLappi.
 	Backend string `json:"backend,omitempty"`
 	// Model is the llm model that answers when Backend is KBMatchLLM. Empty means
 	// llm.triage_model, else llm.model. It is separate from llm.triage_model so a
@@ -1752,6 +1780,15 @@ func (c Config) Validate() error {
 		if l.TimeoutMS < 0 || l.TimeoutMS > MaxLappiTimeoutMS {
 			add("decide.lappi.timeout_ms %d must be within 0..%d", l.TimeoutMS, MaxLappiTimeoutMS)
 		}
+		switch l.EffectiveSlotContract() {
+		case LappiSlotContractV1, LappiSlotContractV2:
+		default:
+			add("decide.lappi.slot_contract %q must be %q or %q", l.SlotContract, LappiSlotContractV1, LappiSlotContractV2)
+		}
+		totalLappiSlots := len(jdtriage.Families)
+		if c.Decide.DomainFit && l.EffectiveSlotContract() == LappiSlotContractV2 {
+			totalLappiSlots++
+		}
 		slotsOK := true
 		if len(l.PrimarySlots) > 0 {
 			if l.Primary {
@@ -1759,10 +1796,14 @@ func (c Config) Validate() error {
 				add("decide.lappi.primary (all slots) and decide.lappi.primary_slots are exclusive: set one")
 			}
 			known := map[string]bool{}
-			names := make([]string, 0, len(jdtriage.Families))
+			names := make([]string, 0, totalLappiSlots)
 			for _, f := range jdtriage.Families {
 				known[f.Slot.Name] = true
 				names = append(names, f.Slot.Name)
+			}
+			if c.Decide.DomainFit && l.EffectiveSlotContract() == LappiSlotContractV2 {
+				known[jdtriage.SlotDomainFit] = true
+				names = append(names, jdtriage.SlotDomainFit)
 			}
 			seen := map[string]bool{}
 			problems := 0
@@ -1795,10 +1836,10 @@ func (c Config) Validate() error {
 		switch {
 		case l.Primary && c.Decide.Shadow == "lappi":
 			add("decide.lappi.primary and decide.shadow lappi are exclusive")
-		case slotsOK && len(l.PrimarySlots) >= len(jdtriage.Families) && c.Decide.Shadow == "lappi":
+		case slotsOK && len(l.PrimarySlots) >= totalLappiSlots && c.Decide.Shadow == "lappi":
 			// Every slot promoted leaves the shadow nothing to read.
 			add("decide.lappi.primary_slots names every slot, so decide.shadow lappi has nothing to read: use decide.lappi.primary or drop the shadow")
-		case !l.Primary && len(l.PrimarySlots) == 0 && c.Decide.Shadow != "lappi":
+		case !l.Primary && len(l.PrimarySlots) == 0 && c.Decide.Shadow != "lappi" && c.KBMatch.EffectiveBackend() != KBMatchLappi:
 			add("decide.lappi is configured but unused: set decide.shadow to lappi, or decide.lappi.primary after `vani eval` says promotable")
 		}
 	}
@@ -1857,8 +1898,15 @@ func (c Config) Validate() error {
 		if c.KBMatch.Model != "" {
 			add("kbmatch.model applies to the %q backend only", KBMatchLLM)
 		}
+	case KBMatchLappi:
+		if c.Decide.Lappi == nil {
+			add("kbmatch.backend %q needs decide.lappi", KBMatchLappi)
+		}
+		if c.KBMatch.Model != "" {
+			add("kbmatch.model applies to the %q backend only", KBMatchLLM)
+		}
 	default:
-		add("kbmatch.backend %q must be %q or %q", c.KBMatch.Backend, KBMatchLLM, KBMatchOpenRouter)
+		add("kbmatch.backend %q must be %q, %q or %q", c.KBMatch.Backend, KBMatchLLM, KBMatchOpenRouter, KBMatchLappi)
 	}
 	if e := c.Decide.Escalate; e != nil {
 		if e.BelowP != nil && (math.IsNaN(*e.BelowP) || *e.BelowP <= 0 || *e.BelowP > 1) {

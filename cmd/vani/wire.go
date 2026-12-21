@@ -473,10 +473,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	if l := w.cfg.Decide.Lappi; l != nil {
 		// Lappi trains one slot per family, so each triage slot goes to its
 		// own family with the fixture's exact question.
-		routes := make([]lappi.Route, len(jdtriage.Families))
-		for i, f := range jdtriage.Families {
-			routes[i] = lappi.Route{Task: jdtriage.Task, Slot: f.Slot.Name, Family: f.Task, Question: f.Question}
-		}
+		routes := lappiTriageRoutes(w.cfg.Decide)
 		newLappi := func() (*lappi.Backend, error) {
 			return lappi.NewBackend(lappi.BackendConfig{
 				App:     "vani",
@@ -634,4 +631,29 @@ func (w *wired) scoring(r *pipeline.Runner) error {
 		r.Scorer = w.lazyScorer()
 	}
 	return nil
+}
+
+// lappiTriageRoutes returns the per-slot Lappi route table for career.jd_triage.
+// It always includes the four v1-4slot fixture families, and appends domain_fit
+// (career.jd_domain_fit) only when both decide.domain_fit and decide.lappi.slot_contract
+// "v2-5slot" are opted in.
+func lappiTriageRoutes(d config.Decide) []lappi.Route {
+	routes := make([]lappi.Route, 0, len(jdtriage.Families)+1)
+	for _, f := range jdtriage.Families {
+		routes = append(routes, lappi.Route{
+			Task:     jdtriage.Task,
+			Slot:     f.Slot.Name,
+			Family:   f.Task,
+			Question: f.Question,
+		})
+	}
+	if d.DomainFit && d.Lappi != nil && d.Lappi.EffectiveSlotContract() == config.LappiSlotContractV2 {
+		routes = append(routes, lappi.Route{
+			Task:     jdtriage.Task,
+			Slot:     jdtriage.SlotDomainFit,
+			Family:   jdtriage.FamilyDomainFit,
+			Question: jdtriage.DomainFitPrompt,
+		})
+	}
+	return routes
 }

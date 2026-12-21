@@ -27,6 +27,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
+	"github.com/bharathvbcr/decide/lappi"
 )
 
 // `vani kbmatch` asks a model, for the postings that lead the Jobs list, whether
@@ -72,8 +73,8 @@ var (
 	kbmatchDoer = func(cfg config.Config) (egress.Doer, error) {
 		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
 	}
-	// kbmatchDecider builds the decision chain for backend (config.KBMatchLLM or
-	// config.KBMatchOpenRouter).
+	// kbmatchDecider builds the decision chain for backend (config.KBMatchLLM,
+	// config.KBMatchOpenRouter, or config.KBMatchLappi).
 	kbmatchDecider = func(ctx context.Context, w *wired, backend string) (decide.Decider, error) {
 		switch backend {
 		case config.KBMatchLLM:
@@ -105,6 +106,21 @@ var (
 				return nil, fmt.Errorf("decision model: %w", err)
 			}
 			return decide.NewRouter(logErrors(jb, w.warnf, nil)), nil
+		case config.KBMatchLappi:
+			l := w.cfg.Decide.Lappi
+			if l == nil {
+				return nil, errors.New("kbmatch: decide.lappi is not configured")
+			}
+			lb, err := lappi.NewBackend(lappi.BackendConfig{
+				App:     "vani",
+				Tasks:   []string{kbmatch.Task},
+				Socket:  l.Socket,
+				Timeout: time.Duration(l.TimeoutMS) * time.Millisecond,
+			})
+			if err != nil {
+				return nil, fmt.Errorf("lappi backend: %w", err)
+			}
+			return decide.NewRouter(logErrors(lb, w.warnf, nil)), nil
 		}
 		return nil, fmt.Errorf("kbmatch: unknown backend %q", backend)
 	}
@@ -409,8 +425,8 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	if backendFlag != "" {
 		// EffectiveBackend reads the old name "jev" as openrouter.
 		b := config.KBMatch{Backend: backendFlag}.EffectiveBackend()
-		if b != config.KBMatchLLM && b != config.KBMatchOpenRouter {
-			return usagef("kbmatch run: --backend must be %q or %q", config.KBMatchLLM, config.KBMatchOpenRouter)
+		if b != config.KBMatchLLM && b != config.KBMatchOpenRouter && b != config.KBMatchLappi {
+			return usagef("kbmatch run: --backend must be %q, %q or %q", config.KBMatchLLM, config.KBMatchOpenRouter, config.KBMatchLappi)
 		}
 		cfg.KBMatch.Backend = b
 	}
@@ -429,6 +445,8 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 		model = cfg.KBMatchModel()
 	case config.KBMatchOpenRouter:
 		model = cfg.Decide.DecisionModel()
+	case config.KBMatchLappi:
+		model = "lappi"
 	}
 
 	snap, m, err := e.jobsState()
@@ -499,13 +517,19 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	}
 	jr.Plan = &kbmatchPlanJSON{Candidates: len(cands), Mismatch: mismatch, Thin: thin, Current: current, Backend: backend, Model: model,
 		Retrieve: retrieve, InputTokens: inTok, DailyCapUSD: cfg.Decide.DailyUSD.LLM}
-	if backend == config.KBMatchOpenRouter {
+	switch backend {
+	case config.KBMatchOpenRouter:
 		jr.Plan.DailyCapUSD = cfg.Decide.DailyUSD.OpenRouter
+	case config.KBMatchLappi:
+		jr.Plan.DailyCapUSD = 0
 	}
 	fmt.Fprintf(e.stdout, "kbmatch: %d postings to ask about (left out: %d mismatch readings, %d too thin, %d already answered)\n", len(cands), mismatch, thin, current)
 	where := cfg.LLM.Provider + " model " + model
-	if backend == config.KBMatchOpenRouter {
+	switch backend {
+	case config.KBMatchOpenRouter:
 		where = decisionWhere(cfg.Decide) + " decision model " + model
+	case config.KBMatchLappi:
+		where = "local lappi socket"
 	}
 	view := fmt.Sprintf("a %d-byte digest of your knowledge base", len(digest.Text))
 	if retrieve {
@@ -516,6 +540,8 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	switch backend {
 	case config.KBMatchOpenRouter:
 		fmt.Fprintf(e.stdout, "kbmatch: about %d input tokens at most (focused questions are shorter); charged to the openrouter cap ($%.2f a day)\n", inTok, cfg.Decide.DailyUSD.OpenRouter)
+	case config.KBMatchLappi:
+		fmt.Fprintf(e.stdout, "kbmatch: about %d input tokens at most (focused questions are shorter); local lappi socket (no cloud spend)\n", inTok)
 	default:
 		pin, pout, source, perr := kbmatchPrices(cfg, model)
 		if perr == nil {

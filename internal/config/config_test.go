@@ -165,12 +165,28 @@ func TestValidateRules(t *testing.T) {
 				c.AgeNeutralCompanies[i] = "Company"
 			}
 		}, "age_neutral_companies has 65 entries, max 64"},
-		{"kbmatch unknown backend", func(c *Config) { c.KBMatch.Backend = "gpt" }, `kbmatch.backend "gpt" must be "llm" or "openrouter"`},
+		{"kbmatch unknown backend", func(c *Config) { c.KBMatch.Backend = "gpt" }, `kbmatch.backend "gpt" must be "llm", "openrouter" or "lappi"`},
 		{"kbmatch openrouter without openrouter", func(c *Config) { c.Decide.OpenRouterModel = ""; c.KBMatch.Backend = KBMatchOpenRouter }, "needs decide.openrouter_model"},
 		{"kbmatch model on openrouter", func(c *Config) {
 			c.Decide.OpenRouterModel = "m/x"
 			c.KBMatch = KBMatch{Backend: KBMatchOpenRouter, Model: "claude-haiku-5-5"}
 		}, `applies to the "llm" backend only`},
+		{"kbmatch lappi without decide.lappi", func(c *Config) {
+			c.Decide.Lappi = nil
+			c.KBMatch = KBMatch{Backend: KBMatchLappi}
+		}, `kbmatch.backend "lappi" needs decide.lappi`},
+		{"kbmatch model on lappi", func(c *Config) {
+			c.Decide.Lappi = &Lappi{Socket: "/tmp/qd.sock"}
+			c.KBMatch = KBMatch{Backend: KBMatchLappi, Model: "claude-haiku-5-5"}
+		}, `applies to the "llm" backend only`},
+		{"lappi unknown slot_contract", func(c *Config) {
+			c.Decide.Shadow = "lappi"
+			c.Decide.Lappi = &Lappi{SlotContract: "v9-unknown"}
+		}, `decide.lappi.slot_contract "v9-unknown" must be "v1-4slot" or "v2-5slot"`},
+		{"lappi domain_fit primary_slot rejected on v1-4slot", func(c *Config) {
+			c.Decide.DomainFit = true
+			c.Decide.Lappi = &Lappi{PrimarySlots: []string{"domain_fit"}}
+		}, `decide.lappi.primary_slots: "domain_fit" is not a triage slot`},
 		{"kbmatch model without provider", func(c *Config) { c.LLM = LLM{}; c.KBMatch.Model = "claude-haiku-5-5" }, "kbmatch.model needs llm.provider"},
 		{"kbmatch model with space", func(c *Config) { c.LLM = LLM{Provider: "gemini", Model: "m"}; c.KBMatch.Model = "a b" }, "kbmatch.model"},
 		{"kbmatch model too long", func(c *Config) {
