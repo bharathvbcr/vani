@@ -4,8 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, test } from "node:test";
-import { evaluateChangedPaths, GATE_FILES, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
-import { callerJob } from "./ci-gate-verdict.mjs";
+import { callerJob, evaluateChangedPaths, GATE_FILES, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
 
 describe("ci-gate-paths evaluator", () => {
   test("Linux-only Go change runs fresh_install, go_quality, and extension_ci (internal/**), and skips macos_swift_ci", () => {

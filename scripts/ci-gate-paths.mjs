@@ -132,6 +132,38 @@ function main() {
   process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }
 
+/** The caller job id in ci-gate.yml for a target's reusable workflow. */
+export const callerJob = target => `call-${target.workflow.split("/").pop().replace(/\.yml$/, "")}`;
+
+const WANTED_RESULT = new Map([["true", "success"], ["false", "skipped"]]);
+
+export function verdict(needs) {
+  const failures = [];
+  const rows = [];
+  const changes = needs?.changes;
+  rows.push(["changes", "", changes?.result]);
+  if (changes?.result !== "success") {
+    failures.push(`changes job result is '${changes?.result ?? "missing"}'`);
+  }
+  for (const target of WORKFLOW_TARGETS) {
+    const job = callerJob(target);
+    const required = changes?.outputs?.[target.key];
+    const result = needs?.[job]?.result;
+    rows.push([job, required, result]);
+    const wanted = WANTED_RESULT.get(required);
+    if (wanted === undefined) {
+      failures.push(`${job}: path filter output ${target.key} is '${required ?? "missing"}', not true or false`);
+    } else if (result !== wanted) {
+      failures.push(`${job}: must be '${wanted}' (filter output ${required}), result is '${result ?? "missing"}'`);
+    }
+  }
+  const known = new Set(["changes", ...WORKFLOW_TARGETS.map(callerJob)]);
+  for (const job of Object.keys(needs ?? {})) {
+    if (!known.has(job)) failures.push(`${job}: needed by ci-gate but has no rule here`);
+  }
+  return { rows, failures };
+}
+
 /** True when `url` is the script node was started with, however it was reached (symlinked checkouts included). */
 export const isEntryPoint = url => Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(url);
 
