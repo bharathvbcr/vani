@@ -3355,7 +3355,8 @@ function setSignInError(msg: string | FriendlyError | null, target?: HTMLInputEl
 
 interface UnifiedSignInView {
   status: CredentialStoreStatus;
-  items: CredentialSummary[];
+  /** null: the saved list could not be read, which is not the same as nothing saved. */
+  items: CredentialSummary[] | null;
 }
 
 function renderSignInStore(view: UnifiedSignInView): void {
@@ -3363,7 +3364,7 @@ function renderSignInStore(view: UnifiedSignInView): void {
   if (!card) return;
   const { status, items } = view;
   const isMacApp = status.mode === "mac-app";
-  const canManage = isMacApp || (status.initialized && !status.locked);
+  const canManage = items !== null && (isMacApp || (status.initialized && !status.locked));
   const needsMigration = status.migrationPending || status.legacyMigrationPending === true;
 
   const descEl = $("#signin-desc") as HTMLElement | null;
@@ -3375,7 +3376,9 @@ function renderSignInStore(view: UnifiedSignInView): void {
 
   const badgeEl = $("#signin-status-badge") as HTMLElement | null;
   if (badgeEl) {
-    badgeEl.textContent = isMacApp
+    badgeEl.textContent = items === null
+      ? (isMacApp ? "Keychain unavailable" : "Unavailable")
+      : isMacApp
       ? `Keychain (${items.length})`
       : !status.initialized
         ? "Off"
@@ -3398,13 +3401,14 @@ function renderSignInStore(view: UnifiedSignInView): void {
     migrateBtn.hidden = !needsMigration;
     migrateBtn.textContent = isMacApp ? "Migrate browser credentials to Keychain" : "Migrate legacy sign-in credentials";
   }
-  if (resetBtn) resetBtn.hidden = isMacApp || !status.initialized;
+  // With the Mac app, `initialized` and a legacy store are browser leftovers that Reset discards too.
+  if (resetBtn) resetBtn.hidden = !(status.initialized || status.legacyMigrationPending === true);
   if (manager) manager.hidden = !canManage;
 
   const list = $("#signin-list") as HTMLElement | null;
   if (!list) return;
   list.replaceChildren();
-  if (!canManage) return;
+  if (items === null || !canManage) return;
   if (items.length === 0) {
     const empty = document.createElement("li");
     empty.className = "muted";
@@ -3555,27 +3559,32 @@ async function refreshCustomOrigins(): Promise<void> {
   }
 }
 
+async function listSignIns(): Promise<CredentialSummary[]> {
+  const listed = await bg<{ items?: CredentialSummary[]; origins?: string[]; error?: string }>({ type: "credListOrigins" });
+  if (listed?.error) throw new Error(listed.error);
+  if (Array.isArray(listed?.items)) return listed.items;
+  if (Array.isArray(listed?.origins)) return listed.origins.map(origin => ({ origin, username: "", updatedAt: "" }));
+  throw new Error("the list of saved sign-ins was not returned");
+}
+
 async function refreshSignInStore(): Promise<void> {
   try {
     const r = await bg<{ credentials?: CredentialStoreStatus; error?: string }>({ type: "credStatus" });
-    if (!r?.credentials) {
-      if (r?.error) setSignInError(r.error);
-      return;
-    }
+    if (!r?.credentials) throw new Error(r?.error ?? "no status was returned");
     const status = r.credentials;
-    let items: CredentialSummary[] = [];
+    let items: CredentialSummary[] | null = [];
     if (status.mode === "mac-app" || (status.initialized && !status.locked)) {
-      const listed = await bg<{ items?: CredentialSummary[]; origins?: string[]; error?: string }>({ type: "credListOrigins" });
-      if (listed?.error) {
-        setSignInError(listed.error);
-      } else if (Array.isArray(listed?.items)) {
-        items = listed.items;
-      } else if (Array.isArray(listed?.origins)) {
-        items = listed.origins.map(origin => ({ origin, username: "", updatedAt: "" }));
+      try {
+        items = await listSignIns();
+      } catch (e) {
+        items = null;
+        setSignInError(`Could not list saved sign-ins: ${e instanceof Error ? e.message : String(e)}`);
       }
     }
     renderSignInStore({ status, items });
   } catch (e) {
+    const badgeEl = $("#signin-status-badge") as HTMLElement | null;
+    if (badgeEl) badgeEl.textContent = "Unavailable";
     setSignInError(`Could not read sign-in store state: ${e instanceof Error ? e.message : String(e)}`);
   }
 }
@@ -3600,13 +3609,14 @@ function wireSignInControls(): void {
   };
 
   let seq = 0;
-  const run = async (msg: ExtensionToBackground, fallback: string, done: string, target?: HTMLInputElement | null): Promise<boolean> => {
+  // sayWhy: show the store's own words on failure (a migration can half succeed, and they say which half).
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string, target?: HTMLInputElement | null, sayWhy = false): Promise<boolean> => {
     const mine = ++seq;
     setSignInError(null, target);
     const res = await bgMutate<{ ok?: boolean; credentials?: CredentialStoreStatus }>(msg, fallback);
     if (!res.ok) {
       await refreshSignInStore();
-      if (mine === seq) setSignInError(res.error, target);
+      if (mine === seq) setSignInError(sayWhy && res.error.detail ? res.error.detail : res.error, target);
       return false;
     }
     await refreshSignInStore();
@@ -3648,7 +3658,7 @@ function wireSignInControls(): void {
         setSignInError("Enter your saved passphrase to migrate credentials.", pass);
         return;
       }
-      void run({ type: "credMigrate", passphrase: takePass() }, "Could not migrate credentials.", "Credentials migrated.", pass);
+      void run({ type: "credMigrate", passphrase: takePass() }, "Could not migrate credentials.", "Credentials migrated.", pass, true);
     };
   }
   const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
@@ -3656,7 +3666,7 @@ function wireSignInControls(): void {
     resetBtn.onclick = async () => {
       const ok = await openConfirmModal({
         title: "Reset sign-in credential store?",
-        message: "There is no way to recover a forgotten passphrase. Reset deletes all encrypted sign-in credentials saved in this browser.",
+        message: "There is no way to recover a forgotten passphrase. Reset deletes every sign-in store saved in this browser: the current one and any older sign-in store not yet migrated. macOS Keychain entries are not touched.",
         confirmLabel: "Delete sign-in credentials",
         destructive: true,
         trigger: resetBtn,
