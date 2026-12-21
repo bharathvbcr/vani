@@ -3,6 +3,7 @@ package vault
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
@@ -40,12 +41,40 @@ func TestDeleteTimesOutOnUnansweredPrompt(t *testing.T) {
 }
 
 func TestDeleteModelKeyRefusals(t *testing.T) {
-	v := NewWithRunner(&keyRunner{})
-	if err := v.DeleteModelKey(context.Background(), "someone-elses-service", "owner"); err == nil {
-		t.Error("a service off the model-key table was deleted")
+	f := &keyRunner{}
+	v := NewWithRunner(f)
+	oversized := strings.Repeat("a", MaxModelServiceBytes-len(modelServiceSuffix)+1) + modelServiceSuffix
+	for _, bad := range []string{
+		"",
+		"someone-elses-service",
+		"-api-key",
+		"-leading-api-key",
+		"trailing--api-key",
+		"empty--segment-api-key",
+		"Gemini-api-key",
+		"foo/bar-api-key",
+		"café-api-key",
+		"subq-api-key ",
+		oversized,
+	} {
+		if err := v.DeleteModelKey(context.Background(), bad, "owner"); err == nil {
+			t.Errorf("invalid service %q was deleted", bad)
+		}
 	}
 	if err := v.DeleteModelKey(context.Background(), OpenRouterService, ""); err == nil {
 		t.Error("a delete without an account was attempted")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("security ran for refused deletes: %+v", f.calls)
+	}
+	for _, good := range []string{AnthropicService, "custom-provider-api-key", "my-provider-2-api-key"} {
+		okRunner := &keyRunner{}
+		if err := NewWithRunner(okRunner).DeleteModelKey(context.Background(), good, "owner"); err != nil {
+			t.Errorf("DeleteModelKey(%q): %v", good, err)
+		}
+		if len(okRunner.calls) != 1 || okRunner.calls[0].args[2] != good {
+			t.Errorf("DeleteModelKey(%q): calls = %+v", good, okRunner.calls)
+		}
 	}
 	if err := NewWithRunner(&keyRunner{err: exitErr{44}}).DeleteModelKey(context.Background(), OpenRouterService, "owner"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("missing model key: %v, want ErrNotFound", err)

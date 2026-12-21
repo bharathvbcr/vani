@@ -332,12 +332,14 @@ func AuditCell(c AuditCandidate) string {
 	return CellKept
 }
 
-// AuditPick is a drawn posting, the stratum it stands for, and its inclusion
-// probability in this draw (see AuditSample).
+// AuditPick is a drawn posting, the stratum it stands for, its inclusion
+// probability in this draw (see AuditSample), and the stratum's unlabelled
+// pool size at draw time (matching AuditStratum.Pool).
 type AuditPick struct {
-	Key     posting.Key
-	Source  string
-	PSelect float64
+	Key      posting.Key
+	Source   string
+	PSelect  float64
+	DrawPool int `json:"draw_pool,omitempty"`
 }
 
 // AuditStratum is one non-empty stratum of the draw: how many unlabelled
@@ -707,7 +709,7 @@ func drawGroup(plan *AuditPlan, strata map[string][]posting.Key, total int, seed
 		plan.Strata = append(plan.Strata, AuditStratum{Source: n, Pool: len(ks), Taken: taken[n]})
 		p := min(expected[n]/float64(len(ks)), 1)
 		for _, k := range ks[:taken[n]] {
-			plan.Picks = append(plan.Picks, AuditPick{Key: k, Source: n, PSelect: p})
+			plan.Picks = append(plan.Picks, AuditPick{Key: k, Source: n, PSelect: p, DrawPool: len(ks)})
 		}
 	}
 }

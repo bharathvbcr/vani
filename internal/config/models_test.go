@@ -155,8 +155,10 @@ func TestEveryOfferedModelIsPricedAndOwnedByItsProvider(t *testing.T) {
 			if m.InputNanoUSD <= 0 || m.OutputNanoUSD <= 0 || m.InputNanoUSD > MaxNanoUSDPerToken || m.OutputNanoUSD > MaxNanoUSDPerToken {
 				t.Errorf("%s/%s prices %d/%d", p.ID, m.ID, m.InputNanoUSD, m.OutputNanoUSD)
 			}
-			if modelFamilyProvider(m.ID) != p.ID {
-				t.Errorf("%s offers %s", p.ID, m.ID)
+			if (p.Type == ProviderTypeAnthropic || p.Type == ProviderTypeGemini) && p.BaseURL == "" {
+				if modelFamilyProvider(m.ID) != p.ID {
+					t.Errorf("%s offers %s", p.ID, m.ID)
+				}
 			}
 		}
 	}

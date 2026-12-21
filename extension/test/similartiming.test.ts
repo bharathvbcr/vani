@@ -1,7 +1,7 @@
 // The meaning check's native timing (simcache.ts): what the background reads off a similar reply, how it keeps the calls
 // of each frame, and how they join the fill report (ms.similar) without the page naming them.
 import { describe, expect, test } from "bun:test";
-import { MAX_REPORT_BYTES, MAX_SIMILAR_CALLS, type FillReport, validateFillReport } from "../src/fillreportwire";
+import { MAX_REPORT_BYTES, MAX_REPORT_BYTES_V1, MAX_SIMILAR_CALLS, type FillReport, validateFillReport } from "../src/fillreportwire";
 import { SIMILAR_TIMING_SLACK_MS, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "../src/simcache";
 
 const base: FillReport = {
@@ -141,15 +141,16 @@ describe("withSimilarCalls", () => {
     const row = (i: number, id: number) => ({ ...base.rows[0]!, label: `Question ${i} `.padEnd(150, "w"), name: `q${i}`.padEnd(80, "n"), automationId: "a".repeat(id) });
     let id = 80;
     let big: FillReport = { ...base, rows: Array.from({ length: 80 }, (_, i) => row(i, id)) };
-    while (bytes(big) > MAX_REPORT_BYTES - 40 && id > 0) { id--; big = { ...big, rows: Array.from({ length: 80 }, (_, i) => row(i, id)) }; }
-    for (let last = id; bytes(big) < MAX_REPORT_BYTES - 40 && last < 80; last++) big = { ...big, rows: [...big.rows.slice(0, -1), row(79, last + 1)] };
-    expect(bytes(big)).toBeGreaterThan(MAX_REPORT_BYTES - 200);
+    while (bytes(big) > MAX_REPORT_BYTES_V1 - 40 && id > 0) { id--; big = { ...big, rows: Array.from({ length: 80 }, (_, i) => row(i, id)) }; }
+    for (let last = id; bytes(big) < MAX_REPORT_BYTES_V1 - 40 && last < 80; last++) big = { ...big, rows: [...big.rows.slice(0, -1), row(79, last + 1)] };
+    expect(bytes(big)).toBeGreaterThan(MAX_REPORT_BYTES_V1 - 200);
     expect(validateFillReport(big)).toEqual(big);
     const many = Array.from({ length: MAX_SIMILAR_CALLS }, (_, i) => ({ via: "oneshot" as const, wall: 1000 + i, native: 900 + i }));
     const r = withSimilarCalls(big, many);
     expect(r.rows).toEqual(big.rows);
-    expect(new TextEncoder().encode(JSON.stringify(r)).length).toBeLessThanOrEqual(MAX_REPORT_BYTES);
+    expect(new TextEncoder().encode(JSON.stringify(r)).length).toBeLessThanOrEqual(MAX_REPORT_BYTES_V1);
     expect(validateFillReport(r)).toEqual(r);
     expect((r.ms?.similar ?? []).length).toBeLessThan(MAX_SIMILAR_CALLS);
+    expect(MAX_REPORT_BYTES).toBe(64 * 1024);
   });
 });

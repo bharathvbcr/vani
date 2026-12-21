@@ -1,15 +1,19 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
+import { chunkDiagnosticPayload } from "./diagcapture";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  BankUnreachableError,
+  VaultDecryptionError,
   VaultLockedError,
   acknowledgeOsDiskProtection,
   disableVault,
   enableVault,
   lockVault,
   clearLocal,
+  exportFillReportsJsonl,
   logActivity,
   logFillReport,
   loadBank,
@@ -25,9 +29,10 @@ import {
   updateBank,
   vaultStatus,
 } from "./store";
+import { CredentialOriginError, createCredentialStore, normalizeOrigin } from "./credentials";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
+import { bankIdentifyingWords, credentialSecrets, scrub } from "./privacy";
 import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
@@ -93,15 +98,34 @@ function bgReport(
   host: string,
   topHost: string,
   submit?: SubmitReport,
+  attemptId?: string,
 ): FillReport | null {
   const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal,
+    v: 2, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
   if (submit) raw.submit = submit;
+  if (attemptId) raw.attemptId = attemptId;
   return validateFillReport(raw);
+}
+
+/** Opaque correlation id per tab issued on fillRun; cleared on tab close or cross-origin navigation. */
+const tabAttemptIds = new Map<number, { id: string; origin?: string }>();
+const MAX_TAB_ATTEMPTS = 128;
+
+function setTabAttemptId(tabId: number, id: string, origin?: string): void {
+  tabAttemptIds.delete(tabId);
+  tabAttemptIds.set(tabId, { id, origin });
+  if (tabAttemptIds.size > MAX_TAB_ATTEMPTS) {
+    const oldest = tabAttemptIds.keys().next().value;
+    if (oldest !== undefined) tabAttemptIds.delete(oldest);
+  }
+}
+
+function getTabAttemptId(tabId: number | undefined): string | undefined {
+  return tabId === undefined ? undefined : tabAttemptIds.get(tabId)?.id;
 }
 
 /**
@@ -141,7 +165,7 @@ async function emitBackgroundSubmitReport(
     if (!h) return;
     const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    const report = bgReport("submit", exit, rows, h, topHost, submit, getTabAttemptId(tabId));
     if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
@@ -164,9 +188,11 @@ export type NativeOpBudgetKey =
   | "jobStart"
   | "jobResult"
   | "jobsIngest"
+  | "diagnosticBundle"
   | "similar"
   | "contactsShort"
-  | "contactsChoose";
+  | "contactsChoose"
+  | "credentials";
 
 /**
  * Extension-side native-call deadline budgets (ms). Each budget leaves headroom above the
@@ -178,20 +204,58 @@ export type NativeOpBudgetKey =
  *  - similar:                                      10_000 ms (SimilarOp.xpcCallSeconds = 9 s; SimilarOp.processSeconds = 7 s)
  *  - contactsShort (get, put, list, import):       15_000 ms (ContactsOp.shortXPCSeconds = 13 s; ContactsOp.shortTimeout = 8 s)
  *  - contactsChoose (choose):                      55_000 ms (ContactsOp.chooseXPCSeconds = 50 s; ContactsOp.chooseTimeout = 45 s)
+ *  - credentials (Keychain credPut/Get/List/Del):  10_000 ms
  */
 export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = {
   default: 10_000,
   jobStart: 15_000,
   jobResult: 15_000,
   jobsIngest: 40_000,
+  diagnosticBundle: 40_000,
   similar: 10_000,
   contactsShort: 15_000,
   contactsChoose: 55_000,
+  credentials: 10_000,
 };
 
 export const SIMILAR_MS = NATIVE_OP_BUDGET_MS.similar;
 export const CONTACTS_SHORT_MS = NATIVE_OP_BUDGET_MS.contactsShort;
 export const CONTACTS_CHOOSE_MS = NATIVE_OP_BUDGET_MS.contactsChoose;
+export const CREDENTIALS_MS = NATIVE_OP_BUDGET_MS.credentials;
+
+const credentials = createCredentialStore({
+  storageMode,
+  nativeCall: msg => native(msg, CREDENTIALS_MS),
+  local: {
+    get: k => chrome.storage.local.get(k),
+    set: i => chrome.storage.local.set(i),
+    remove: k => chrome.storage.local.remove(k),
+  },
+  get session() {
+    const s = chrome.storage?.session;
+    return s
+      ? {
+          get: (k: string | string[]) => s.get(k),
+          set: (i: Record<string, unknown>) => s.set(i),
+          ...(typeof s.remove === "function" ? { remove: (k: string | string[]) => s.remove(k) } : {}),
+        }
+      : undefined;
+  },
+});
+
+function credErrorReply(e: unknown): { error: string; code: string } {
+  if (e instanceof VaultLockedError) return { error: e.message, code: "vault_locked" };
+  if (e instanceof VaultDecryptionError) return { error: e.message, code: "vault_decrypt_failed" };
+  if (e instanceof BankUnreachableError) return { error: e.message, code: "unreachable" };
+  if (e instanceof CredentialOriginError) return { error: e.message, code: "bad_request" };
+  return { error: e instanceof Error ? e.message : String(e), code: "error" };
+}
+
+/** Target origin for credential operations: pages derive it exclusively from SenderContext; popup supplies an explicit origin. */
+function credentialOrigin(ctx: SenderContext, msg: { origin?: string }): string | null {
+  if (isPageKind(ctx.kind)) return normalizeOrigin(ctx.origin);
+  return normalizeOrigin(msg.origin);
+}
 
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
@@ -567,6 +631,68 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
+
+// Single-use, short-lived grants armed by the toolbar popup when starting `crawlToVani` with
+// `saveSearch: true`. Persisted in chrome.storage.session so a multi-page crawl survives the
+// popup closing or an MV3 worker restart, and consumed atomically on batch 0 for the exact
+// `(tabId, pageOrigin)`.
+const SAVE_SEARCH_GRANTS_KEY = "vani.saveSearchGrants";
+const SAVE_SEARCH_GRANT_TTL_MS = 15 * 60 * 1000;
+const MAX_SAVE_SEARCH_GRANTS = 32;
+
+interface SaveSearchGrant {
+  origin: string;
+  expires: number;
+}
+
+const saveSearchGrantStore = createSessionMapStore<SaveSearchGrant>({
+  store: chromeSessionBacking<SaveSearchGrant>(SAVE_SEARCH_GRANTS_KEY),
+  maxEntries: MAX_SAVE_SEARCH_GRANTS,
+  sanitize: raw => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.origin !== "string" || !r.origin.startsWith("https://")) return null;
+    if (typeof r.expires !== "number" || !Number.isFinite(r.expires) || r.expires <= Date.now()) return null;
+    return { origin: r.origin, expires: r.expires };
+  },
+  sortKey: e => e.expires,
+});
+
+async function armSaveSearchGrant(tabId: number, origin: string): Promise<void> {
+  const key = String(tabId);
+  const expires = Date.now() + SAVE_SEARCH_GRANT_TTL_MS;
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    live[key] = { origin, expires };
+    await io.write(live);
+  });
+}
+
+async function consumeSaveSearchGrant(tabId: number, origin: string): Promise<boolean> {
+  const key = String(tabId);
+  return saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    const entry = live[key];
+    if (!entry || entry.origin !== origin || entry.expires <= Date.now()) return false;
+    delete live[key];
+    await io.write(live);
+    return true;
+  });
+}
+
+async function clearSaveSearchGrant(tabId?: number): Promise<void> {
+  if (tabId === undefined) {
+    await saveSearchGrantStore.clear();
+    return;
+  }
+  const key = String(tabId);
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    if (!(key in live)) return;
+    delete live[key];
+    await io.write(live);
+  });
+}
 
 interface SubmitWaiter {
   onLoading(): void;
@@ -1073,7 +1199,7 @@ async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<vo
  * not known, only the frame. The frame's host is the browser-reported URL the frame registry kept for it (matched to
  * the frame by position, and only when the registry holds a URL for every listed frame), else the tab's own URL.
  */
-async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = []): Promise<void> {
+async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = [], attemptId?: string): Promise<void> {
   try {
     if (failed.length === 0) return;
     const timedOutSet = new Set(timedOut);
@@ -1098,7 +1224,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
       const topHost = tabHost || host;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost, undefined, attemptId);
       if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
@@ -1193,7 +1319,7 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
     // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
     await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
     await recordFillFormFrames(tabId, r, gens);
-    void reportSilentFrames(tabId, r.failed, r.timedOut);
+    void reportSilentFrames(tabId, r.failed, r.timedOut, fillId);
     await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
@@ -1215,6 +1341,8 @@ async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, r
     if (!claimed.ok) return { error: FILL_BUSY };
   }
   const { fillId } = claimed;
+  const tabOrigin = await namedTab(tabId).then(t => originOfURL(t?.url), () => undefined);
+  setTabAttemptId(tabId, fillId, tabOrigin ?? undefined);
   try {
     return await dispatchFill(tabId, fillId, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1275,6 +1403,9 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
+    const prevAttempt = tabAttemptIds.get(tabId);
+    const nextOrigin = originOfURL(info.url);
+    if (prevAttempt?.origin && nextOrigin && prevAttempt.origin !== nextOrigin) tabAttemptIds.delete(tabId);
     const nextKey = postingKey(info.url);
     void submitTracker.get(tabId).then(rec => {
       const recKey = rec?.appKey ?? (rec ? postingKey(rec.tabURL ?? rec.url) : null);
@@ -1315,11 +1446,13 @@ chrome.tabs.onRemoved.addListener(tabId => {
   const waiter = pendingSubmitWaiters.get(tabId);
   if (waiter) { pendingSubmitWaiters.delete(tabId); waiter.onRemoved(); }
   noFieldsTabs.delete(tabId);
+  tabAttemptIds.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
   void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
+  void clearSaveSearchGrant(tabId);
 });
 
 /**
@@ -1571,8 +1704,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
+      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
-      const r = await draft(safe.question, safe.job,
+      const scrubbedDraft = hasSecrets ? scrub(safe, [], activeSecrets) : safe;
+      const r = await draft(scrubbedDraft.question, scrubbedDraft.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0,
         held,
@@ -1584,6 +1720,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
         try {
@@ -1596,11 +1734,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents, hasSecrets ? activeSecrets : undefined);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request }, NATIVE_OP_BUDGET_MS.jobStart);
       }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) }, NATIVE_OP_BUDGET_MS.jobStart);
+      const sanitized = sanitizeJobStartPayload(msg.kind, msg.request);
+      return native({ op: "jobStart", kind: msg.kind, request: hasSecrets && msg.kind !== "resumeJob" ? scrub(sanitized, [], activeSecrets) : sanitized }, NATIVE_OP_BUDGET_MS.jobStart);
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
@@ -1692,6 +1831,106 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credStatus":
+      return { ok: true, credentials: await credentials.status() };
+    case "credListOrigins":
+      try {
+        return { ok: true, origins: await credentials.listOrigins() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credUnlock":
+      try {
+        await credentials.unlock(msg.passphrase);
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credLock":
+      try {
+        await credentials.lock();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credMigrate":
+      try {
+        const result = await credentials.migrateToKeychain(msg.passphrase);
+        return { ok: true, ...result, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credGet": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const cred = await credentials.get(origin);
+        return cred ? { found: true, ...cred } : { found: false };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credPut": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const saved = await credentials.put(origin, msg.username, msg.password);
+        return { ok: true, ...saved };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credDelete": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const deleted = await credentials.delete(origin);
+        return { ok: true, ...deleted };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "exportDiagnosticBundle": {
+      const tab = ctx.tabId !== undefined
+        ? await namedTab(ctx.tabId)
+        : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      let host = "";
+      try {
+        const u = new URL(tab?.url ?? "");
+        if (u.protocol === "http:" || u.protocol === "https:") host = u.hostname.toLowerCase();
+      } catch { /* refused below */ }
+      if (!tab?.id || !host) return { error: "No active web tab to capture.", code: "bad_request" };
+      // Fresh read from the Mac app BEFORE touching any frame DOM.
+      const snap = await loadSnapshot({ fresh: true });
+      if (!snap.native) return { error: "Connect Vani Apply (Mac app) to export a diagnostic bundle.", code: "offline" };
+      const pages = await frameRegistry.pages(tab.id).catch(() => [] as string[]);
+      const hosts = new Set([host]);
+      for (const p of pages) { try { const h = new URL(p).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ } }
+      for (const h of hosts) if (hostDisabled(snap.bank, h)) return { error: `Diagnostic capture is disabled for ${h}.`, code: "disabled" };
+
+      const cap = await toFrames<Record<string, unknown>>(
+        { type: "captureDiagnostic" },
+        { registered: id => frameRegistry.list(id), tabId: tab.id, frameId: 0, timeoutMs: 10_000 },
+      );
+      const ans = cap.answered[0]?.reply;
+      if (!ans || typeof ans.html !== "string" || !Array.isArray(ans.inventory)) {
+        return { error: (typeof ans?.error === "string" && ans.error) || cap.failed[0]?.error || "Could not capture page.", code: "capture" };
+      }
+      let chunks: string[];
+      try { chunks = chunkDiagnosticPayload(JSON.stringify(ans)); } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e), code: "too_large" };
+      }
+      const uploadId = `diag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      for (let i = 0; i < chunks.length; i++) {
+        const ack = await native({ op: "diagnosticBundleChunk", uploadId, chunkIndex: i, chunkCount: chunks.length, chunk: chunks[i] }, NATIVE_OP_BUDGET_MS.default);
+        if (!ack || typeof ack !== "object" || ("error" in ack && ack.error)) {
+          const rec = ack as { error?: unknown; code?: unknown } | null;
+          return { error: typeof rec?.error === "string" ? rec.error : "Chunk upload failed.", code: typeof rec?.code === "string" ? rec.code : "native" };
+        }
+      }
+      return native({ op: "diagnosticBundleFinish", uploadId, chunkCount: chunks.length }, NATIVE_OP_BUDGET_MS.diagnosticBundle);
+
+    }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {
@@ -1737,7 +1976,37 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const tabId = ctx.tabId;
       return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
-    case "ingestJobs":
+    case "armSaveSearch": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      let tabId = ctx.tabId;
+      let tabUrl: string | undefined;
+      if (tabId === undefined) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+        tabUrl = tab?.url;
+      } else {
+        try { tabUrl = (await chrome.tabs.get(tabId)).url; } catch { /* tab may not exist */ }
+      }
+      if (tabId === undefined || !Number.isSafeInteger(tabId) || tabId < 0) return { error: "no active tab", code: "bad_request" };
+      let origin = msg.origin;
+      if (origin === undefined && typeof tabUrl === "string") {
+        try {
+          const u = new URL(tabUrl);
+          if (u.protocol === "https:") origin = u.origin;
+        } catch { /* refused below */ }
+      }
+      if (origin === undefined || !origin.startsWith("https://")) {
+        return { error: "saveSearch requires an https page origin", code: "bad_request" };
+      }
+      await armSaveSearchGrant(tabId, origin);
+      return { ok: true };
+    }
+    case "ingestJobs": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      if (ctx.kind === "topFrame" && msg.saveSearch) {
+        const granted = ctx.tabId !== undefined && ctx.origin !== null && await consumeSaveSearchGrant(ctx.tabId, ctx.origin);
+        if (!granted) return { error: "saveSearch from a page requires popup authorization", code: "bad_request" };
+      }
       // Only the contract's fields go to the host, whatever else the message carried.
       return ingested(await native({
         op: "jobsIngest",
@@ -1748,6 +2017,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, NATIVE_OP_BUDGET_MS.jobsIngest));
+    }
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {
@@ -1838,13 +2108,35 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The meaning check's calls are this background's to report: a page-supplied ms.similar is dropped, and a fill
       // report with timing takes the calls its frame made during it (simcache.ts withSimilarCalls).
       const key = frameKey(ctx);
-      const report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
+      let report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
       const hosts = ctx.hosts;
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;
       if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      if (report.v === 2) {
+        const { attemptId: _pageAttempt, ...restReport } = report;
+        const attemptId = getTabAttemptId(ctx.tabId);
+        let frameTopology = report.frameTopology;
+        if (report.trigger === "fill" && ctx.tabId !== undefined) {
+          try {
+            const [ids, pages] = await Promise.all([frameRegistry.list(ctx.tabId), frameRegistry.pages(ctx.tabId)]);
+            const frames = Math.max(1, ids.length);
+            const topOrigin = originOfURL(ctx.tabURL) ?? ctx.origin;
+            let crossOrigin = 0;
+            if (topOrigin && ids.length === pages.length) {
+              for (const p of pages) { const o = originOfURL(p); if (o && o !== topOrigin) crossOrigin++; }
+            }
+            frameTopology = { frames, crossOrigin, shadowRoots: frameTopology?.shadowRoots ?? 0 };
+          } catch { /* keep page shadowRoots */ }
+        }
+        const enriched = validateFillReport({ ...restReport, ...(attemptId ? { attemptId } : {}), ...(frameTopology ? { frameTopology } : {}) });
+        if (enriched !== null) report = enriched;
+      }
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
+    }
+    case "exportFillReports": {
+      return exportFillReportsJsonl();
     }
     case "fillHeartbeat": {
       const tabId = ctx.tabId;

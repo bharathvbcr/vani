@@ -443,11 +443,12 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 	if err != nil {
 		return err
 	}
+	tLLM := cfg.ResolveLLMWorkflow(config.WorkflowTeacher)
 	model := o.model
 	if model == "" {
-		model = cfg.LLM.EffectiveTriageModel()
+		model = tLLM.Model
 	}
-	if cfg.LLM.Provider == "" || model == "" {
+	if tLLM.Provider == "" || model == "" {
 		return errors.New("teacher: no llm provider and model are configured")
 	}
 	first := o.of

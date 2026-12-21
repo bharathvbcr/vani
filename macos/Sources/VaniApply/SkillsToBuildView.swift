@@ -121,7 +121,7 @@ private struct GapRow: View {
                         }
                         Text(verbatim: gap.basisLabel)
                             .font(.caption2)
-                            .foregroundStyle(gap.missing > 0 ? Color.orange : Color.secondary)
+                            .foregroundStyle(gap.missing > 0 ? Color.warning : Color.secondary)
                             .lineLimit(1)
                     }
                 }

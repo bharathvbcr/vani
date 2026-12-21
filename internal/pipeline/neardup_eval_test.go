@@ -325,6 +325,19 @@ func TestNearDupLedgerReplayEval(t *testing.T) {
 			t.Fatalf("write summary %s: %v", summaryPath, err)
 		}
 	}
+	if jsonPath := os.Getenv("VANI_DEDUP_EVAL_JSON"); jsonPath != "" {
+		outJSON, mErr := json.MarshalIndent(diff, "", "  ")
+		if mErr != nil {
+			t.Fatalf("marshal dedup diff json: %v", mErr)
+		}
+		outJSON = append(outJSON, '\n')
+		if err := os.MkdirAll(filepath.Dir(jsonPath), 0o755); err != nil {
+			t.Fatalf("mkdir dedup scorecard dir: %v", err)
+		}
+		if err := os.WriteFile(jsonPath, outJSON, 0o644); err != nil {
+			t.Fatalf("write dedup scorecard %s: %v", jsonPath, err)
+		}
+	}
 
 	if !diff.Passed {
 		for _, mm := range res.IngestMismatches {

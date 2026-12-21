@@ -228,6 +228,7 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     && typeof (r as { stepSignature?: unknown }).stepSignature === "string",
   flowAdvance: r => typeof r === "object" && r !== null && typeof (r as { clicked?: unknown }).clicked === "boolean",
   flowSync: r => typeof r === "object" && r !== null && "ok" in r,
+  captureDiagnostic: r => typeof r === "object" && r !== null && ("html" in r || "error" in r),
 };
 
 export interface ToFramesOptions {
@@ -731,6 +732,8 @@ export interface ContentHandlers {
   flowAdvance?(msg: Extract<ToContent, { type: "flowAdvance" }>): Promise<unknown> | unknown;
   /** Sync multi-step flow status/halt notice to this frame's dock. */
   flowSync?(msg: Extract<ToContent, { type: "flowSync" }>): void;
+  /** Opt-in diagnostic capture of pre-stripped DOM, field inventory, and last attempt trace. */
+  captureDiagnostic?(): unknown | Promise<unknown>;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -839,6 +842,11 @@ export function contentListener(h: ContentHandlers): Listener {
       try { h.flowSync?.(msg); } catch { /* sync error never fails delivery */ }
       sendResponse({ ok: true });
       return false;
+    }
+    if (msg.type === "captureDiagnostic") {
+      if (!h.captureDiagnostic) { sendResponse({ error: "This frame cannot capture diagnostics." }); return false; }
+      void Promise.resolve().then(() => h.captureDiagnostic?.()).then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      return true;
     }
     if (msg.type === "submitPage") {
       void Promise.resolve().then(() => h.submitPage?.() ?? { error: "This frame cannot submit.", code: "off" })

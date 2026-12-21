@@ -2425,8 +2425,12 @@
           <svg class="ico ico-sm" aria-hidden="true"><use href="#i-copy"/></svg>
           <span>Copy diagnostics</span>
         </button>
+        <button type="button" id="support-export-bundle">
+          <span>Export diagnostic bundle</span>
+        </button>
       </div>
-      <p class="support-note">Copies extension version, browser, and active host only.</p>
+      <p class="support-note">Copies extension version, browser, and active host only. Export diagnostic bundle writes a locally redacted page snapshot via Vani Apply (never uploads).</p>
+      <p id="support-export-status" class="support-note" role="status" hidden></p>
       <div class="support-links">
         <a id="support-guide-link" class="support-link" href="https://github.com/bharathvbcr/vani/blob/main/SUPPORT.md" target="_blank" rel="noopener noreferrer">
           <span>Support Guide</span>

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -23,25 +24,30 @@ var (
 )
 
 type onboardReply struct {
-	Config               string `json:"config"`
-	StateDir             string `json:"state_dir"`
-	ConfigCreated        bool   `json:"config_created"`
-	Timezone             string `json:"timezone"`
-	BoardAdded           string `json:"board_added,omitempty"`
-	Boards               int    `json:"boards"`
-	TargetSummarySet     bool   `json:"target_summary_set"`
-	IdentifyingWordsPath string `json:"identifying_words_path,omitempty"`
-	IdentifyingWordsOK   bool   `json:"identifying_words_ok"`
-	ConfigCheckOK        bool   `json:"config_check_ok"`
-	ListOnlyRan          bool   `json:"list_only_ran"`
-	ListOnlyError        string `json:"list_only_error,omitempty"`
+	Config               string       `json:"config"`
+	StateDir             string       `json:"state_dir"`
+	ConfigCreated        bool         `json:"config_created"`
+	Timezone             string       `json:"timezone"`
+	BoardAdded           string       `json:"board_added,omitempty"`
+	Boards               int          `json:"boards"`
+	TargetSummarySet     bool         `json:"target_summary_set"`
+	IdentifyingWordsPath string       `json:"identifying_words_path,omitempty"`
+	IdentifyingWordsOK   bool         `json:"identifying_words_ok"`
+	DecisionProvider     string       `json:"decision_provider,omitempty"`
+	LLMProvider          string       `json:"llm_provider,omitempty"`
+	AIReadiness          *aiReadiness `json:"ai_readiness,omitempty"`
+	ConfigCheckOK        bool         `json:"config_check_ok"`
+	ListOnlyRan          bool         `json:"list_only_ran"`
+	ListOnlyError        string       `json:"list_only_error,omitempty"`
 	failure
 }
 
 // cmdOnboard walks a new user through initial Vani setup in one command:
 // init, starter board (watchlist add --allow-host), target_summary,
 // identifying-words.txt (asked for on a terminal only: terms are never taken from
-// argv), config check, and a zero-spend run-once --list-only pass.
+// argv), optional AI provider selection (keys are never taken from argv),
+// config check with AI readiness reporting, and a zero-spend run-once
+// --list-only pass.
 // When stdin is not a TTY, flags must supply the values or it exits cleanly
 // with a non-interactive error.
 func (e *env) cmdOnboard(args []string) error {
@@ -51,6 +57,10 @@ func (e *env) cmdOnboard(args []string) error {
 	company := fs.String("company", "", "starter board company display name")
 	skipBoard := fs.Bool("skip-board", false, "skip adding a starter board")
 	targetSummary := fs.String("target-summary", "", "non-identifying target_summary describing desired roles")
+	decision := fs.String("decision", "", "decision model provider: openrouter, subq or gemini")
+	llmProvider := fs.String("llm", "", "language model provider: anthropic or gemini")
+	llmModel := fs.String("llm-model", "", "language model id (defaults to the provider's primary model when --llm is set)")
+	llmTriageModel := fs.String("llm-triage-model", "", "optional language model id for triage (requires --llm)")
 	skipFetch := fs.Bool("skip-fetch", false, "skip the verification run-once --list-only fetch")
 	asJSON := e.jsonFlag(fs, "structured onboarding summary on stdout")
 	if err := parse(fs, args); err != nil {
@@ -61,11 +71,15 @@ func (e *env) cmdOnboard(args []string) error {
 	if hasBoardFlags && (*ats == "" || *token == "" || *company == "") {
 		return usagef("onboard: --ats, --token and --company must all be provided together")
 	}
-	nonInteractiveFlags := hasBoardFlags || *skipBoard || *targetSummary != "" || *skipFetch
+	if *llmProvider == "" && (*llmModel != "" || *llmTriageModel != "") {
+		return usagef("onboard: --llm-model and --llm-triage-model require --llm")
+	}
+	hasModelFlags := *decision != "" || *llmProvider != "" || *llmModel != "" || *llmTriageModel != ""
+	nonInteractiveFlags := hasBoardFlags || hasModelFlags || *skipBoard || *targetSummary != "" || *skipFetch
 
 	tty := onboardIsTTY()
 	if !tty && !nonInteractiveFlags {
-		return fmt.Errorf("onboard: stdin is not a TTY; run in an interactive terminal or pass flags (--ats, --token, --company, --target-summary, --skip-board, --skip-fetch)")
+		return fmt.Errorf("onboard: stdin is not a TTY; run in an interactive terminal or pass flags (--ats, --token, --company, --target-summary, --decision, --llm, --skip-board, --skip-fetch)")
 	}
 
 	var reader *bufio.Reader
@@ -238,7 +252,50 @@ func (e *env) cmdOnboard(args []string) error {
 		fmt.Fprintf(e.stdout, "3/5 target_summary left empty (generic ranking default)\n")
 	}
 
-	// Step 4: config check (including checkPromptSummary).
+	// Step 3c: optional AI provider selection (keys are never taken from argv or here).
+	selDecision := strings.TrimSpace(*decision)
+	selLLM := strings.TrimSpace(*llmProvider)
+	selLLMModel := strings.TrimSpace(*llmModel)
+	selLLMTriage := strings.TrimSpace(*llmTriageModel)
+	if !hasModelFlags && tty {
+		curDec := cfg.Decide.ProviderID()
+		if !*asJSON {
+			fmt.Fprintf(e.stderr, "\nStep 3c/5: AI providers (press Enter to keep defaults; API keys stay in env or login Keychain)\n")
+		}
+		pickedDec, perr := prompt("  Decision provider (openrouter, subq, gemini)", curDec)
+		if perr != nil {
+			return e.reply(*asJSON, &reply, perr, nil)
+		}
+		if pickedDec != "" && pickedDec != curDec {
+			selDecision = pickedDec
+		}
+		curLLM := cfg.LLM.Provider
+		pickedLLM, perr := prompt("  Language provider (anthropic, gemini, or blank to skip)", curLLM)
+		if perr != nil {
+			return e.reply(*asJSON, &reply, perr, nil)
+		}
+		if pickedLLM != "" && pickedLLM != curLLM {
+			selLLM = pickedLLM
+		}
+	}
+	if selLLM != "" && selLLMModel == "" {
+		selLLMModel = defaultLLMModelFor(selLLM)
+	}
+	if selDecision != "" || selLLM != "" {
+		sel := config.ModelSelection{
+			DecisionProvider: selDecision,
+			LLMProvider:      selLLM,
+			Model:            selLLMModel,
+			TriageModel:      selLLMTriage,
+		}
+		if err := e.updateConfig(func(c *config.Config) error {
+			return c.ApplyModelSelection(sel)
+		}); err != nil {
+			return e.reply(*asJSON, &reply, err, nil)
+		}
+	}
+
+	// Step 4: config check (including checkPromptSummary) and AI readiness.
 	cfg, err = e.loadConfig()
 	if err != nil {
 		return e.reply(*asJSON, &reply, err, nil)
@@ -251,9 +308,14 @@ func (e *env) cmdOnboard(args []string) error {
 	if w, werr := track.LoadWords(track.Dir(cfg, e.stateDir)); werr == nil {
 		reply.IdentifyingWordsOK = w.Personal
 	}
+	reply.DecisionProvider = cfg.Decide.ProviderID()
+	reply.LLMProvider = cfg.LLM.Provider
+	ai := checkAIReadiness(context.Background(), cfg, os.Getenv, keychainExists)
+	reply.AIReadiness = &ai
 	reply.ConfigCheckOK = true
 	if !*asJSON {
 		fmt.Fprintf(e.stdout, "4/5 config check passed (%d boards, %d allowed hosts)\n", len(cfg.Watchlist), len(cfg.AllowedHosts))
+		printOnboardAIReadiness(e.stdout, ai)
 	}
 
 	// Step 5: verification run-once --list-only pass (zero model spend).
@@ -295,4 +357,40 @@ func (e *env) cmdOnboard(args []string) error {
 	return e.reply(*asJSON, &reply, nil, func() {
 		fmt.Fprintf(e.stdout, "onboard complete: %s (%d boards)\n", e.configPath, reply.Boards)
 	})
+}
+
+func defaultLLMModelFor(provider string) string {
+	for _, p := range config.LLMProviders() {
+		if p.ID == provider && len(p.Models) > 0 {
+			return p.Models[0].ID
+		}
+	}
+	return ""
+}
+
+func printOnboardAIReadiness(w io.Writer, ai aiReadiness) {
+	printOne := func(label string, c aiComponentReadiness) {
+		name := c.Provider
+		if c.Model != "" {
+			if name != "" {
+				name += " (" + c.Model + ")"
+			} else {
+				name = c.Model
+			}
+		}
+		if name == "" {
+			name = "none"
+		}
+		line := fmt.Sprintf("  AI %-15s %s [%s]", label+":", name, c.Status)
+		if c.Detail != "" {
+			line += " — " + c.Detail
+		}
+		fmt.Fprintln(w, line)
+		if !c.Ready && c.Hint != "" {
+			fmt.Fprintf(w, "    setup: %s\n", c.Hint)
+		}
+	}
+	printOne("decision", ai.Decision)
+	printOne("llm", ai.LLM)
+	printOne("autofill", ai.Autofill)
 }

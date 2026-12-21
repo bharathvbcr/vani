@@ -151,8 +151,9 @@ func (e *env) auditorSetupWords(modelFlag string) (config.Config, string, string
 	if err != nil {
 		return cfg, "", "", kbmatch.Digest{}, auditorIdent{}, eval.TeacherTask{}, err
 	}
-	model := cmp.Or(modelFlag, cfg.LLM.EffectiveTriageModel())
-	if cfg.LLM.Provider == "" || model == "" {
+	aLLM := cfg.ResolveLLMWorkflow(config.WorkflowAuditor)
+	model := cmp.Or(modelFlag, aLLM.Model)
+	if aLLM.Provider == "" || model == "" {
 		return cfg, "", "", kbmatch.Digest{}, auditorIdent{}, eval.TeacherTask{}, errors.New("auditor: no llm provider and model are configured")
 	}
 	w, _, err := kbmatchWords(cfg, e.stateDir, false, false)
@@ -547,7 +548,7 @@ func (e *env) auditorCalibrateBody(jr *auditorCalibrateReply, o auditorCalibrate
 		return nil
 	}
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, workflow: config.WorkflowAuditor, stateDir: e.stateDir, warn: e.stderr}
 	ledgerPath := w.budgetLedgerPath()
 	capFile := filepath.Join(e.stateDir, "budget", auditorBudgetFile)
 	auditorCap, err := decide.NewDailyCap(capFile, auditorDailyCapUSD)

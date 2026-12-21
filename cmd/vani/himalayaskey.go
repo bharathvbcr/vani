@@ -19,11 +19,11 @@ const himalayasAPIKeyEnv = "VANI_HIMALAYAS_API_KEY"
 // configured (VANI_HIMALAYAS_API_KEY, else login Keychain item
 // vault.HimalayasService unless VANI_NO_KEYCHAIN is set). Unlike Adzuna,
 // Himalayas supports keyless reads, so an absent key returns ("", nil).
-func (w *wired) himalayasCredentials(_ context.Context) (string, error) {
+func (w *wired) himalayasCredentials(ctx context.Context) (string, error) {
 	if key := strings.TrimSpace(os.Getenv(himalayasAPIKeyEnv)); key != "" {
 		return key, nil
 	}
-	v, _, _ := w.modelKey("himalayas", []string{himalayasAPIKeyEnv}, vault.HimalayasService)
+	v, _, _ := w.modelKey(ctx, "himalayas", []string{himalayasAPIKeyEnv}, vault.HimalayasService)
 	return strings.TrimSpace(v), nil
 }
 

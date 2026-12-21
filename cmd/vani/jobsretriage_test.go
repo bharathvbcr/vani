@@ -975,3 +975,20 @@ func TestJobsRetriageDomainFit(t *testing.T) {
 	// Invalid --slots value is rejected with exit code 2.
 	mustCode(t, 2, "jobs", "retriage", "--slots", "bogus", "gh:acme:2")
 }
+
+func TestRetriageNoLLMMessageIsProviderNeutral(t *testing.T) {
+	_, state := rtSetup(t, &retriageLLM{}, func(c *config.Config) {
+		c.LLM = config.LLM{}
+	})
+	rtSeed(t, state, rtJob{key: "gh:acme:1", title: "Inference Engineer", fit: "adjacent", p: "0.4", rank: "70"})
+	errRep := rtFail(t, "gh:acme:1")
+	if errRep.Code != rtNoLLM {
+		t.Fatalf("code = %q, want %q (%+v)", errRep.Code, rtNoLLM, errRep)
+	}
+	if !strings.Contains(errRep.Error, "no language model to ask") {
+		t.Fatalf("error = %q, want provider-neutral wording", errRep.Error)
+	}
+	if strings.Contains(strings.ToLower(errRep.Error), "claude") {
+		t.Fatalf("error = %q, must not hardcode Claude", errRep.Error)
+	}
+}

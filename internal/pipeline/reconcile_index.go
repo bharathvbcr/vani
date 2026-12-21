@@ -359,6 +359,9 @@ type Reconciler struct {
 	// reopen, when set, applies pending reopens as full listings show their
 	// postings again.
 	reopen *SightingReopen
+	// dropped, when set, tracks dropped-posting absence across clean full
+	// board listings in a bounded sidecar index without writing ledger events.
+	dropped *DroppedLiveness
 }
 
 // ReopenOnSighting has Reconcile apply the pending reopens in s when a full
@@ -366,6 +369,11 @@ type Reconciler struct {
 // out for PendingReopenExpiry. A partial listing applies and clears nothing.
 // The caller saves s.Pending when s.Changed().
 func (r *Reconciler) ReopenOnSighting(s *SightingReopen) { r.reopen = s }
+
+// TrackDroppedLiveness has Reconcile record dropped-posting absence during
+// clean full board listings and clear re-sighted dropped keys in d. A partial
+// listing updates nothing. The caller saves d when d.Changed().
+func (r *Reconciler) TrackDroppedLiveness(d *DroppedLiveness) { r.dropped = d }
 
 // Protect sets the records Reconcile never demotes to Duplicate once they
 // exist: markWeakTwins, markURLTwins and markCrossTwins skip them, and

@@ -346,6 +346,12 @@ func TestSourceWiringParityThroughReadBoards(t *testing.T) {
 			expectReport:  true,
 			expectNonZero: true,
 		},
+		posting.SuccessFactors: {
+			board:        sources.Board{ATS: posting.SuccessFactors, Token: "AcmeCorp", Company: "Acme", Host: "career4.successfactors.com"},
+			zeroHandler:  htmlOK(`<html><body><div id="career_ns">0 jobs found</div></body></html>`),
+			notFound:     notFound404,
+			expectReport: true,
+		},
 		posting.Himalayas: {
 			board:       sources.Board{ATS: posting.Himalayas, Token: "himalayas", Company: "Himalayas", Search: "golang"},
 			zeroHandler: jsonOK(`{"jobs":[],"totalCount":0}`),

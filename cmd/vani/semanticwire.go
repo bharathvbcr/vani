@@ -1075,6 +1075,7 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 		StaleBoards:         readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
 		WatchedBoards:       pipeline.WatchedPrefixSet(cfg.Watchlist),
 		PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
+		AbsentDropped:       readAbsentDropped(stateDir),
 		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
 		Companies:           samecompany.NewCompanies(cfg.Watchlist),
 	}, built.warningString()

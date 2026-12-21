@@ -158,7 +158,151 @@ func (d Decide) DecisionKeyEnvs() []string {
 func (d Decide) DecisionName() string { return BackendName(d.DecisionModel()) }
 
 // DecisionConfigured reports whether a decision model is set up.
-func (c Config) DecisionConfigured() bool { return c.Decide.DecisionModel() != "" }
+func (c Config) DecisionConfigured() bool { return c.DecisionModel() != "" }
+
+// LookupDecisionProvider resolves id ("" is OpenRouter) against built-in
+// decision providers overlaid with c.Providers, plus any custom providers of
+// type "decisions".
+func (c Config) LookupDecisionProvider(id string) (DecisionProvider, bool) {
+	if id == "" {
+		id = DecisionOpenRouter
+	}
+	if p, ok := LookupDecisionProvider(id); ok {
+		if ov, hasOv := c.Providers[id]; hasOv {
+			if ov.Label != "" {
+				p.Label = ov.Label
+			}
+			if ov.BaseURL != "" {
+				// For openrouter, providers.openrouter.base_url configures the
+				// OpenAI-compatible LLM root unless type is explicitly decisions.
+				if id != DecisionOpenRouter || ov.Type == ProviderTypeDecisions {
+					p.Endpoint = ov.BaseURL
+					if h := ProviderHost(ov); h != "" {
+						p.Host = h
+					}
+				}
+			}
+			if len(ov.KeyEnvs) > 0 {
+				p.KeyEnvs = slices.Clone(ov.KeyEnvs)
+			}
+			if ov.KeychainService != "" {
+				p.KeychainService = ov.KeychainService
+			}
+			if ov.DefaultModel != "" && id != DecisionOpenRouter {
+				p.DefaultModel = ov.DefaultModel
+			}
+			if ov.InputNanoUSDPerToken > 0 {
+				p.InputUSDPerMTok = float64(ov.InputNanoUSDPerToken) / 1000.0
+			}
+		}
+		return p, true
+	}
+	if ov, ok := c.Providers[id]; ok && ov.Type == ProviderTypeDecisions {
+		label := ov.Label
+		if label == "" {
+			label = id
+		}
+		return DecisionProvider{
+			ID:              id,
+			Label:           label,
+			Endpoint:        ov.BaseURL,
+			Host:            ProviderHost(ov),
+			DefaultModel:    ov.DefaultModel,
+			KeyEnvs:         slices.Clone(ov.KeyEnvs),
+			KeychainService: ov.KeychainService,
+			InputUSDPerMTok: float64(ov.InputNanoUSDPerToken) / 1000.0,
+		}, true
+	}
+	return DecisionProvider{}, false
+}
+
+// DecisionProviders returns all built-in decision providers (with c.Providers
+// overrides applied) followed by any custom providers of type "decisions" in
+// sorted ID order.
+func (c Config) DecisionProviders() []DecisionProvider {
+	out := make([]DecisionProvider, 0, len(decisionProviders)+len(c.Providers))
+	for _, bp := range decisionProviders {
+		if p, ok := c.LookupDecisionProvider(bp.ID); ok {
+			out = append(out, p)
+		}
+	}
+	var customIDs []string
+	for id, p := range c.Providers {
+		if p.Type == ProviderTypeDecisions {
+			if _, builtin := LookupDecisionProvider(id); !builtin {
+				customIDs = append(customIDs, id)
+			}
+		}
+	}
+	slices.Sort(customIDs)
+	for _, id := range customIDs {
+		if p, ok := c.LookupDecisionProvider(id); ok {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// DecisionModel resolves the configured decision model using the unified
+// provider registry.
+func (c Config) DecisionModel() string {
+	p, ok := c.LookupDecisionProvider(c.Decide.Provider)
+	if !ok {
+		return ""
+	}
+	switch p.ID {
+	case DecisionOpenRouter:
+		return strings.TrimSpace(c.Decide.OpenRouterModel)
+	case DecisionSubQ:
+		if m := strings.TrimSpace(c.Decide.SubQModel); m != "" {
+			return m
+		}
+		return p.DefaultModel
+	case DecisionGemini:
+		if m := strings.TrimSpace(c.Decide.GeminiModel); m != "" {
+			return m
+		}
+		return p.DefaultModel
+	default:
+		return strings.TrimSpace(p.DefaultModel)
+	}
+}
+
+// DecisionKeyEnvs returns the key environment variables for the configured
+// decision provider.
+func (c Config) DecisionKeyEnvs() []string {
+	p, ok := c.LookupDecisionProvider(c.Decide.Provider)
+	if !ok {
+		return nil
+	}
+	if p.ID == DecisionOpenRouter {
+		if len(p.KeyEnvs) > 0 {
+			return p.KeyEnvs
+		}
+		if c.Decide.OpenRouterKeyEnv == "" {
+			return nil
+		}
+		return []string{c.Decide.OpenRouterKeyEnv}
+	}
+	return p.KeyEnvs
+}
+
+// DecisionName is the backend name for the configured decision model.
+func (c Config) DecisionName() string { return BackendName(c.DecisionModel()) }
+
+// validateDecision checks decide.provider and the provider model settings
+// against the unified provider registry.
+func (c Config) validateDecision(add func(string, ...any)) {
+	if _, ok := c.LookupDecisionProvider(c.Decide.Provider); !ok {
+		add("decide.provider %q is not %s, %s, %s or a configured decisions provider", c.Decide.Provider, DecisionOpenRouter, DecisionSubQ, DecisionGemini)
+		return
+	}
+	for _, f := range []struct{ key, v string }{{"decide.subq_model", c.Decide.SubQModel}, {"decide.gemini_model", c.Decide.GeminiModel}} {
+		if err := checkModelID(f.v); err != nil {
+			add("%s %q: %v", f.key, f.v, err)
+		}
+	}
+}
 
 // validateDecision checks decide.provider and the provider model settings.
 func (d Decide) validateDecision(add func(string, ...any)) {

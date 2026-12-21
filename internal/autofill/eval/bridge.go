@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/autofill"
@@ -64,6 +66,39 @@ type BridgeOptions struct {
 	ReworkTimeout time.Duration
 }
 
+// reworkRecorder captures raw live rework model replies keyed by portal and step.
+type reworkRecorder struct {
+	mu      sync.Mutex
+	replies map[string]map[int]string
+}
+
+func newReworkRecorder() *reworkRecorder {
+	return &reworkRecorder{replies: make(map[string]map[int]string)}
+}
+
+func (r *reworkRecorder) record(portal string, step int, reply string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.replies[portal] == nil {
+		r.replies[portal] = make(map[int]string)
+	}
+	r.replies[portal][step] = reply
+}
+
+func (r *reworkRecorder) snapshot(portal string) (map[int]string, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	steps, ok := r.replies[portal]
+	if !ok || len(steps) == 0 {
+		return nil, false
+	}
+	out := make(map[int]string, len(steps))
+	for k, v := range steps {
+		out[k] = v
+	}
+	return out, true
+}
+
 // EvalBridgeServer serves deterministic /similar and /autofill loopback endpoints for
 // extension/test/live-bg.ts during unpacked-extension CDP evaluation runs.
 type EvalBridgeServer struct {
@@ -71,6 +106,100 @@ type EvalBridgeServer struct {
 	AutofillURL string
 	srv         *http.Server
 	ln          net.Listener
+	recorder    *reworkRecorder
+}
+
+// RecordedReworkAsker returns a PortalAsker that replays the raw live rework replies
+// captured by /autofill during the browser pass, merging multi-step replies by
+// prefixing each step's field IDs with "s<step>_" when step > 0 (reversing
+// stepReplayReply). Replies are returned directly to autofill.Run without running
+// ValidateReworkPromptContract so autofill.Check records the same rejected proposals
+// the browser pass produced.
+func (s *EvalBridgeServer) RecordedReworkAsker() PortalAsker {
+	return func(portal string) (autofill.Asker, error) {
+		if s == nil || s.recorder == nil {
+			return nil, fmt.Errorf("eval bridge: no recorded rework reply for portal %q", portal)
+		}
+		steps, ok := s.recorder.snapshot(portal)
+		if !ok {
+			return nil, fmt.Errorf("eval bridge: no recorded rework reply for portal %q", portal)
+		}
+		reply, err := mergeRecordedReworkReplies(portal, steps)
+		if err != nil {
+			return nil, err
+		}
+		return func(_ context.Context, _, _ string, _ json.RawMessage) (string, error) {
+			return reply, nil
+		}, nil
+	}
+}
+
+// mergeRecordedReworkReplies merges per-step recorded replies for a single portal.
+// Single-step portals (step 0 only) return the raw reply verbatim. Multi-step portals
+// merge step replies in ascending step order and prefix non-empty string field IDs with
+// "s<step>_" for every step > 0, reversing stepReplayReply.
+func mergeRecordedReworkReplies(portal string, steps map[int]string) (string, error) {
+	if len(steps) == 1 {
+		if raw, ok := steps[0]; ok {
+			return raw, nil
+		}
+	}
+	stepNums := make([]int, 0, len(steps))
+	for step := range steps {
+		stepNums = append(stepNums, step)
+	}
+	slices.Sort(stepNums)
+
+	merged := make([]json.RawMessage, 0)
+	for _, step := range stepNums {
+		raw := steps[step]
+		body := []byte(raw)
+		if obj, ok := autofill.FirstObject(raw); ok {
+			body = obj
+		}
+		var env replayFieldsEnvelope
+		if err := json.Unmarshal(body, &env); err != nil {
+			return "", fmt.Errorf("eval bridge: parse recorded reply for portal %q step %d: %w", portal, step, err)
+		}
+		prefix := ""
+		if step > 0 {
+			prefix = fmt.Sprintf("s%d_", step)
+		}
+		for _, item := range env.Fields {
+			if prefix == "" {
+				merged = append(merged, item)
+				continue
+			}
+			var obj map[string]json.RawMessage
+			if err := json.Unmarshal(item, &obj); err != nil {
+				// Preserve malformed entries verbatim so autofill.Check rejects them identically.
+				merged = append(merged, item)
+				continue
+			}
+			if rawID, hasID := obj["id"]; hasID {
+				var id string
+				if err := json.Unmarshal(rawID, &id); err == nil && id != "" {
+					encID, err := json.Marshal(prefix + id)
+					if err != nil {
+						return "", fmt.Errorf("eval bridge: marshal recorded field id: %w", err)
+					}
+					obj["id"] = encID
+					enc, err := json.Marshal(obj)
+					if err != nil {
+						return "", fmt.Errorf("eval bridge: marshal recorded field: %w", err)
+					}
+					merged = append(merged, enc)
+					continue
+				}
+			}
+			merged = append(merged, item)
+		}
+	}
+	out, err := json.Marshal(replayFieldsEnvelope{Fields: merged})
+	if err != nil {
+		return "", fmt.Errorf("eval bridge: marshal merged recorded reply for portal %q: %w", portal, err)
+	}
+	return string(out), nil
 }
 
 // Close shuts down the loopback bridge server.
@@ -230,7 +359,8 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		liveReworkAsker = opts.ReworkAsker
 	}
 
-	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkAsker)
+	recorder := newReworkRecorder()
+	handler := newBridgeHandler(similarLookup, reworkReplay, opts.LiveSimilarURL, proxy, liveReworkAsker, recorder)
 
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -254,6 +384,7 @@ func StartEvalBridgeServer(ctx context.Context, opts BridgeOptions) (*EvalBridge
 		AutofillURL: base + "/autofill",
 		srv:         srv,
 		ln:          ln,
+		recorder:    recorder,
 	}, nil
 }
 
@@ -315,7 +446,7 @@ func readBounded(body io.Reader, limit int64) ([]byte, bool, error) {
 	return raw, false, nil
 }
 
-func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveReworkAsker PortalAsker) http.Handler {
+func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay ReplayReworkFile, liveSimilarURL string, proxy *egress.Loopback, liveReworkAsker PortalAsker, recorder *reworkRecorder) http.Handler {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("/similar", func(w http.ResponseWriter, r *http.Request) {
@@ -413,12 +544,25 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 			writeBridgeError(w, http.StatusBadRequest, "bad_request", "invalid autofill request json")
 			return
 		}
-		var ask autofill.Asker
+		var (
+			ask           autofill.Asker
+			recordedReply string
+			hasLiveReply  bool
+		)
 		if liveReworkAsker != nil {
-			ask, err = liveReworkAsker(portal)
+			rawAsk, err := liveReworkAsker(portal)
 			if err != nil {
 				writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
 				return
+			}
+			ask = func(ctx context.Context, system, user string, schema json.RawMessage) (string, error) {
+				reply, err := rawAsk(ctx, system, user, schema)
+				if err != nil {
+					return "", err
+				}
+				recordedReply = reply
+				hasLiveReply = true
+				return reply, nil
 			}
 		} else {
 			reply, err := stepReplayReply(rawReplay, step)
@@ -438,6 +582,9 @@ func newBridgeHandler(similarLookup map[string]SimilarReplayEntry, reworkReplay 
 		if err != nil {
 			writeBridgeError(w, http.StatusBadRequest, "bad_request", err.Error())
 			return
+		}
+		if hasLiveReply && recorder != nil {
+			recorder.record(portal, step, recordedReply)
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(res)

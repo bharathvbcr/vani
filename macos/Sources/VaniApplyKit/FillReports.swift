@@ -8,9 +8,11 @@ import Foundation
 // set or bounds); one bad row refuses the whole report, never a silent skip.
 
 public enum FillReports {
-    static let maxRows = 80
-    /// The TypeScript side bounds the report at 32 KiB; the host allows this much slack.
-    static let maxReportBytes = 40 * 1024
+    static let maxRowsV1 = 80
+    static let maxRows = 250
+    /// The TypeScript side bounds v1 at 32 KiB and v2 at 64 KiB; the host allows this much slack.
+    static let maxReportBytesV1 = 40 * 1024
+    static let maxReportBytes = 80 * 1024
     static let maxRawChars = 8000
     static let maxLabel = 200
     static let maxIdent = 80
@@ -27,12 +29,14 @@ public enum FillReports {
 
     static let triggers: Set<String> = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"]
     static let exits: Set<String> = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"]
-    static let rowReasons: Set<String> = [
+    static let rowReasonsV1: Set<String> = [
         "no_match", "no_option", "untouchable", "manual", "detached", "not_run", "no_resume", "resume_unavailable", "refused",
         "no_cover", "cover_unavailable", "too_long", "check",
-        "empty_required", "invalid", "unattached_file", "manual_action",
+        "empty_required", "invalid", "unattached_file", "manual_action", "challenge_gate",
         "rejected_value", "review_flag", "review_unused", "apply_failed", "corrected", "undone", "learned", "frame_no_answer",
     ]
+    static let rowReasons: Set<String> = rowReasonsV1.union(["filled", "has_value"])
+    static let roundStops: Set<String> = ["max_rounds", "budget", "quiet", "nothing_new"]
     static let details: Set<String> = [
         "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
         "no_option_matched", "only_categories", "prompt_slow", "prompt_stuck", "prompt_gone",
@@ -44,7 +48,7 @@ public enum FillReports {
     static let meaningStates: Set<String> = ["none", "ran", "down", "timeout"]
     static let vias: Set<String> = ["signature", "autocomplete", "label", "intent", "fuzzy"]
     static let submitOutcomes: Set<String> = ["confirmed", "blocked", "unconfirmed", "aborted", "error"]
-    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending"]
+    static let submitGates: Set<String> = ["off", "audit", "controls", "readback", "cover", "unconfirmed", "pending", "challenge"]
     static let confirmVias: Set<String> = ["mutation", "poll", "url", "redirect", "none"]
 
     // MARK: cleaning
@@ -118,6 +122,7 @@ public enum FillReports {
     private static let versionRE = pattern("^[0-9]{1,5}(\\.[0-9]{1,5}){0,3}\\z")
     private static let buildRE = pattern("^[A-Za-z0-9._-]{0,40}\\z")
     private static let similarViaRE = pattern("^[a-z_]{1,24}\\z")
+    private static let attemptIdRE = pattern("^[A-Za-z0-9_-]{1,64}\\z")
 
     private static func record(_ x: Any?) -> [String: Any]? { x as? [String: Any] }
     private static func onlyKeys(_ o: [String: Any], _ allowed: [String]) -> Bool { o.keys.allSatisfy(allowed.contains) }
@@ -139,13 +144,17 @@ public enum FillReports {
         return s
     }
 
-    private static let rowKeys = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"]
-    private static let reportKeys = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"]
+    private static let rowKeysV1 = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"]
+    private static let rowKeysV2 = rowKeysV1 + ["section", "entryIndex", "fieldIndex"]
+    private static let reportKeysV1 = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"]
+    private static let reportKeysV2 = reportKeysV1 + ["attemptId", "roundsDetail", "frameTopology"]
     private static let submitKeys = ["outcome", "gate", "controls", "confirmVia", "confirmMs", "postClickMissed"]
+    private static let roundDetailKeys = ["scanned", "untried", "filled", "mutated", "stop", "fillMs", "settleMs"]
+    private static let frameTopologyKeys = ["frames", "crossOrigin", "shadowRoots"]
 
-    private static func row(_ x: Any) -> [String: Any]? {
-        guard let r = record(x), onlyKeys(r, rowKeys),
-              let reason = oneOf(rowReasons, r["reason"]), let widget = oneOf(widgets, r["widget"]),
+    private static func row(_ x: Any, v: Int) -> [String: Any]? {
+        guard let r = record(x), onlyKeys(r, v == 2 ? rowKeysV2 : rowKeysV1),
+              let reason = oneOf(v == 2 ? rowReasons : rowReasonsV1, r["reason"]), let widget = oneOf(widgets, r["widget"]),
               let cls = oneOf(classes, r["cls"]), let kind = shaped(kindRE, r["kind"]),
               let label = raw(r["label"]), let name = raw(r["name"]), let automationId = raw(r["automationId"]),
               let autocomplete = raw(r["autocomplete"]), BankValidator.isBool(r["required"]),
@@ -158,12 +167,22 @@ public enum FillReports {
         // A withheld row stays withheld: a self-ID or secret field's text and attributes are never kept.
         if cls != "standard" && (out["label"] as? String != "" || out["name"] as? String != ""
             || out["automationId"] as? String != "" || out["autocomplete"] as? String != "") { return nil }
-        if r["via"] != nil { guard let v = oneOf(vias, r["via"]) else { return nil }; out["via"] = v }
-        if r["band"] != nil { guard let v = oneOf(bands, r["band"]) else { return nil }; out["band"] = v }
+        if r["via"] != nil { guard let val = oneOf(vias, r["via"]) else { return nil }; out["via"] = val }
+        if r["band"] != nil { guard let val = oneOf(bands, r["band"]) else { return nil }; out["band"] = val }
         // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
-        if r["detail"] != nil, let v = oneOf(details, r["detail"]) { out["detail"] = v }
-        if r["round"] != nil { guard let v = int(r["round"], maxRounds), v != 0 else { return nil }; out["round"] = v }
-        if r["ms"] != nil { guard let v = int(r["ms"], maxMs) else { return nil }; out["ms"] = v }
+        if r["detail"] != nil, let val = oneOf(details, r["detail"]) { out["detail"] = val }
+        if r["round"] != nil { guard let val = int(r["round"], maxRounds), val != 0 else { return nil }; out["round"] = val }
+        if r["ms"] != nil { guard let val = int(r["ms"], maxMs) else { return nil }; out["ms"] = val }
+        if v == 2 {
+            if r["section"] != nil {
+                guard let sec = raw(r["section"]) else { return nil }
+                let cleaned = clean(sec, max: maxIdent)
+                if cls != "standard" && !cleaned.isEmpty { return nil }
+                out["section"] = cleaned
+            }
+            if r["entryIndex"] != nil { guard let val = int(r["entryIndex"], maxCount) else { return nil }; out["entryIndex"] = val }
+            if r["fieldIndex"] != nil { guard let val = int(r["fieldIndex"], maxCount) else { return nil }; out["fieldIndex"] = val }
+        }
         return out
     }
 
@@ -225,22 +244,50 @@ public enum FillReports {
         return out
     }
 
+    private static func roundDetailBlock(_ x: Any) -> [[String: Any]]? {
+        guard let list = x as? [Any], list.count <= maxRounds else { return nil }
+        var out: [[String: Any]] = []
+        for item in list {
+            guard let r = record(item), onlyKeys(r, roundDetailKeys),
+                  let scanned = int(r["scanned"], maxCount), let untried = int(r["untried"], maxCount),
+                  let filled = int(r["filled"], maxCount), BankValidator.isBool(r["mutated"]),
+                  let fillMs = int(r["fillMs"], maxMs), let settleMs = int(r["settleMs"], maxMs) else { return nil }
+            var rd: [String: Any] = [
+                "scanned": scanned, "untried": untried, "filled": filled,
+                "mutated": BankValidator.isTrue(r["mutated"]), "fillMs": fillMs, "settleMs": settleMs,
+            ]
+            if r["stop"] != nil { guard let st = oneOf(roundStops, r["stop"]) else { return nil }; rd["stop"] = st }
+            out.append(rd)
+        }
+        return out
+    }
+
+    private static func frameTopologyBlock(_ x: Any) -> [String: Any]? {
+        guard let f = record(x), onlyKeys(f, frameTopologyKeys),
+              let frames = int(f["frames"], maxCount), let crossOrigin = int(f["crossOrigin"], maxCount),
+              let shadowRoots = int(f["shadowRoots"], maxCount) else { return nil }
+        return ["frames": frames, "crossOrigin": crossOrigin, "shadowRoots": shadowRoots]
+    }
+
     /// The report as kept (the JSON object the TypeScript validateFillReport returns), or nil.
     public static func validate(_ rawReport: Any?) -> [String: Any]? {
-        guard let r = record(rawReport), onlyKeys(r, reportKeys), int(r["v"], 1) == 1, !BankValidator.isBool(r["v"]),
+        guard let r = record(rawReport), !BankValidator.isBool(r["v"]),
+              let v = int(r["v"], 2), v == 1 || v == 2,
+              onlyKeys(r, v == 2 ? reportKeysV2 : reportKeysV1),
               JSONSerialization.isValidJSONObject(r),
-              let bytes = try? JSONSerialization.data(withJSONObject: r), bytes.count <= maxReportBytes,
+              let bytes = try? JSONSerialization.data(withJSONObject: r),
+              bytes.count <= (v == 2 ? maxReportBytes : maxReportBytesV1),
               let trigger = oneOf(triggers, r["trigger"]), let exit = oneOf(exits, r["exit"]),
               let portal = shaped(portalRE, r["portal"]),
               let filled = int(r["filled"], maxCount), let rowsDropped = int(r["rowsDropped"], maxCount),
               let s = record(r["scan"]), onlyKeys(s, ["fields", "capped", "nodesCapped", "unread"]),
               let fields = int(s["fields"], maxCount), let unread = int(s["unread"], maxCount),
               BankValidator.isBool(s["capped"]), BankValidator.isBool(s["nodesCapped"]),
-              let rawRows = r["rows"] as? [Any], rawRows.count <= maxRows else { return nil }
+              let rawRows = r["rows"] as? [Any], rawRows.count <= (v == 2 ? maxRows : maxRowsV1) else { return nil }
         var rows: [[String: Any]] = []
-        for x in rawRows { guard let v = row(x) else { return nil }; rows.append(v) }
+        for x in rawRows { guard let checked = row(x, v: v) else { return nil }; rows.append(checked) }
         var out: [String: Any] = [
-            "v": 1, "trigger": trigger, "exit": exit, "portal": portal,
+            "v": v, "trigger": trigger, "exit": exit, "portal": portal,
             "scan": ["fields": fields, "capped": BankValidator.isTrue(s["capped"]),
                      "nodesCapped": BankValidator.isTrue(s["nodesCapped"]), "unread": unread] as [String: Any],
             "filled": filled, "rowsDropped": rowsDropped, "rows": rows,
@@ -250,7 +297,7 @@ public enum FillReports {
                   let state = oneOf(meaningStates, m["state"]), let omitted = int(m["omitted"], maxCount) else { return nil }
             out["meaning"] = ["state": state, "omitted": omitted] as [String: Any]
         }
-        if let ms = r["ms"] { guard let v = msBlock(ms) else { return nil }; out["ms"] = v }
+        if let ms = r["ms"] { guard let checked = msBlock(ms) else { return nil }; out["ms"] = checked }
         if r["calls"] != nil {
             guard let c = record(r["calls"]), onlyKeys(c, ["contacts", "choose", "similar"]),
                   let contacts = int(c["contacts"], maxCount), let choose = int(c["choose"], maxCount),
@@ -264,8 +311,8 @@ public enum FillReports {
                 guard let x = record(item), onlyKeys(x, ["widget", "kind", "ms", "reason"]),
                       let widget = oneOf(widgets, x["widget"]), let ms = int(x["ms"], maxMs), let kind = shaped(kindRE, x["kind"]) else { return nil }
                 let reason: String
-                if let s = x["reason"] as? String, s == "filled" { reason = s }
-                else if let v = oneOf(rowReasons, x["reason"]) { reason = v }
+                if let str = x["reason"] as? String, str == "filled" { reason = str }
+                else if let val = oneOf(v == 2 ? rowReasons : rowReasonsV1, x["reason"]) { reason = val }
                 else { return nil }
                 slow.append(["widget": widget, "kind": kind, "ms": ms, "reason": reason])
             }
@@ -285,6 +332,20 @@ public enum FillReports {
         if let subRaw = r["submit"] {
             guard let s = submitBlock(subRaw) else { return nil }
             out["submit"] = s
+        }
+        if v == 2 {
+            if r["attemptId"] != nil {
+                guard let aid = shaped(attemptIdRE, r["attemptId"]) else { return nil }
+                out["attemptId"] = aid
+            }
+            if let rdRaw = r["roundsDetail"] {
+                guard let rd = roundDetailBlock(rdRaw) else { return nil }
+                out["roundsDetail"] = rd
+            }
+            if let ftRaw = r["frameTopology"] {
+                guard let ft = frameTopologyBlock(ftRaw) else { return nil }
+                out["frameTopology"] = ft
+            }
         }
         return out
     }

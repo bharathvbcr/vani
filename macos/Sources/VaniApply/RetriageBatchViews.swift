@@ -36,12 +36,12 @@ struct SelectionPane: View {
     private func batchCard(_ picked: [Job], _ s: RetriageBatchPresentation.Selection) -> some View {
         let reason = jobs.batch.blockedReason(for: picked)
         return AccessibleSectionCard(
-            "Sonnet re-triage",
+            "Manual re-triage",
             headingLevel: .h2,
             style: .card(spacing: 10),
             caption: "manual: you confirm the cost first"
         ) {
-            Text("Sonnet reads each role with the same four questions triage asks, a few at a time. You see the total cost first; nothing is spent until you confirm, and you can stop at any point and keep what was read.")
+            Text("The triage model reads each role with the same four questions triage asks, a few at a time. You see the total cost first; nothing is spent until you confirm, and you can stop at any point and keep what was read.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             if jobs.batch.isBusy, case .running = jobs.batch.phase {
@@ -54,7 +54,7 @@ struct SelectionPane: View {
                 .controlSize(.large)
                 .keyboardShortcut(RetriageShortcut.keyboardShortcut)
                 .disabled(reason != nil)
-                .help(reason ?? "Ask Sonnet to read the selected roles again (\(RetriageShortcut.label)). The cost is shown first.")
+                .help(reason ?? "Ask the triage model to read the selected roles again (\(RetriageShortcut.label)). The cost is shown first.")
                 .accessibilityIdentifier("batch.start")
                 if let reason {
                     Text(reason).font(.caption).foregroundStyle(.secondary)
@@ -81,13 +81,13 @@ struct SelectionPane: View {
                         Spacer(minLength: 8)
                         if let state = jobs.batch.rows[job.key] {
                             let label = RetriageBatchPresentation.rowLabel(state)
-                            Chip(text: label.text, tint: batchTint(state)).help(label.help)
+                            Chip(text: label.text, tone: batchTone(state)).help(label.help)
                         } else if job.isUntriaged {
-                            Chip(text: "Not triaged yet", tint: .orange)
-                        } else if job.manualTriage?.current == true {
-                            Chip(text: "Sonnet", tint: .purple)
+                            Chip(text: "Not triaged yet", tone: .warning)
+                        } else if let m = job.manualTriage, m.current {
+                            Chip(text: "Manual", tone: .accent).help(RetriagePresentation.header(at: m.at, model: m.model))
                         }
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                     }
                     .contentShape(Rectangle())
                 }
@@ -114,7 +114,7 @@ struct SelectionMenu: View {
                 jobs.batch.start(picked)
             }
             .disabled(reason != nil)
-            .help(reason ?? "Ask Sonnet to read these roles again. The cost is shown first.")
+            .help(reason ?? "Ask the triage model to read these roles again. The cost is shown first.")
             Divider()
         }
         Button("Copy \(picked.count) Titles", systemImage: "character.cursor.ibeam") {
@@ -151,7 +151,7 @@ struct RetriageBatchProgress: View {
                     } else {
                         Button("Stop") { b.cancel() }
                             .accessibilityIdentifier("batch.stop")
-                            .help("Stop asking. Readings Sonnet already made are kept; nothing more is spent.")
+                            .help("Stop asking. Readings already made are kept; nothing more is spent.")
                     }
                 }
                 Text(verbatim: RetriageBatchPresentation.progressLine(done: b.kept, failed: b.failedCount, total: total, usd: b.usd))
@@ -174,7 +174,7 @@ struct RetriageBatchBanner: View {
         case .idle, .confirming:
             EmptyView()
         case let .estimating(count):
-            banner(tint: .secondary) {
+            banner(tone: .neutral) {
                 HStack(spacing: 8) {
                     InlineLoadingStatus(
                         "Asking Vani what reading \(count) \(count == 1 ? "role" : "roles") would cost… Nothing is spent yet.",
@@ -186,16 +186,16 @@ struct RetriageBatchBanner: View {
                 }
             }
         case .running:
-            banner(tint: .purple) {
+            banner(tone: .accent) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Sonnet re-triage", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                    Label("Manual re-triage", systemImage: "sparkles").font(.subheadline.weight(.semibold))
                     RetriageBatchProgress()
                     Text("The list re-sorts when the batch ends, so rows stay put while you look.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
         case let .finished(summary):
-            banner(tint: summary.stopped == nil && summary.failed == 0 ? .green : .orange) {
+            banner(tone: summary.stopped == nil && summary.failed == 0 ? .healthy : .warning) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(RetriageBatchPresentation.summaryLine(summary),
                           systemImage: summary.stopped == nil && summary.failed == 0 ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
@@ -207,7 +207,7 @@ struct RetriageBatchBanner: View {
                     HStack {
                         if !b.changedKeys.isEmpty {
                             Button("Select \(b.changedKeys.count) Changed") { jobs.selectChanged() }
-                                .help("Select the roles whose fit Sonnet changed, to look them over")
+                                .help("Select the roles whose fit changed, to look them over")
                                 .accessibilityIdentifier("batch.selectChanged")
                         }
                         if !b.retryable.isEmpty {
@@ -223,13 +223,13 @@ struct RetriageBatchBanner: View {
             }
         case let .failed(failure):
             let text = RetriagePresentation.errorText(for: failure)
-            banner(tint: .orange) {
+            banner(tone: .warning) {
                 VStack(alignment: .leading, spacing: 6) {
                     Label {
                         Text(verbatim: text?.message ?? failure.message).textSelection(.enabled)
                             .fixedSize(horizontal: false, vertical: true)
                     } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     if let cost = text?.costNote {
                         Text(verbatim: cost).font(.caption)
@@ -248,13 +248,13 @@ struct RetriageBatchBanner: View {
         }
     }
 
-    private func banner(tint: Color, @ViewBuilder _ content: () -> some View) -> some View {
+    private func banner(tone: SemanticTone, @ViewBuilder _ content: () -> some View) -> some View {
         VStack(spacing: 0) {
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(tint.opacity(0.08))
+                .semanticSurface(tone, in: Rectangle())
             Divider()
         }
         .accessibilityElement(children: .contain)
@@ -294,7 +294,7 @@ struct RetriageBatchConfirmSheet: View {
             if let warning = c.capWarning {
                 Label(warning, systemImage: "gauge.with.dots.needle.67percent")
                     .font(.callout)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let read = c.alreadyReadText {
@@ -317,12 +317,12 @@ struct RetriageBatchConfirmSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let blocked = c.blockedReason {
                 Label(blocked, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("batch.blocked")
             }
         } primaryAction: {
-            Button("Ask Sonnet") { batch.confirm() }
+            Button("Ask \(RetriageWords.displayModel(plan.model))") { batch.confirm() }
                 .keyboardShortcut(.defaultAction)
                 .disabled(!c.canConfirm)
                 .accessibilityIdentifier("batch.confirm")

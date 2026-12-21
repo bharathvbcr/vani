@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import {
   PAGE_CSS, PERSON_EVENT, PRIMARY_WEIGHT, CONTROL_WEIGHT, MAX_AVOID_CONTROLS, SCROLL_CHECK_MS, BUTTON_SELECTOR, FIELD_SELECTOR, PRIMARY_SELECTOR, WORDED_SELECTOR,
-  badgeClass, boundControls, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, tooltip, boardCard,
+  badgeClass, boundControls, challengeNoticeCard, clampDockPos, computeTipPosition, createNoticeStack, decideDock, isPrimaryLabel, mountUi, notice, noticeCard, overlapOf, panel, reconcileDraggedPos, scanBars, scanControls, tooltip, boardCard,
   type AvoidControl, type AvoidInput, type Box, type PanelOptions
 } from "../src/pageui";
 import { DARK_TOKENS, LIGHT_TOKENS, TOKEN_END, TOKEN_START, injectHtmlTokens } from "../src/tokens";
@@ -2040,5 +2040,24 @@ describe("badge tone classes", () => {
       expect(PAGE_CSS).toContain(".badge-" + tone + " {");
     }
     expect(badgeClass("bogus" as unknown as "ok")).toBe("badge badge-muted");
+  });
+});
+
+describe("challengeNoticeCard", () => {
+  test("renders handoff message and requires isTrusted === true on Resume button", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const stack = createNoticeStack(() => ui.notices);
+    let resumed = 0;
+    const card = challengeNoticeCard(doc, "CAPTCHA (reCAPTCHA) detected. Automation is paused.", () => { resumed++; });
+    stack.put("challenge", card);
+    expect(stack.has("challenge")).toBe(true);
+    const btn = asNode(card).walk().find(n => n.tagName.toLowerCase() === "button");
+    expect(btn).toBeTruthy();
+    const handlers = [...(btn!.listeners.get("click") ?? [])];
+    for (const fn of handlers) fn({ isTrusted: false });
+    expect(resumed).toBe(0);
+    for (const fn of handlers) fn({ isTrusted: true });
+    expect(resumed).toBe(1);
   });
 });

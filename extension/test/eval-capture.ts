@@ -13,7 +13,10 @@ export type EvalWidgetKind =
   | "radiogroup"
   | "split-date"
   | "repeater"
-  | "dropzone";
+  | "dropzone"
+  | "step-next"
+  | "conditional-reveal"
+  | "rerender-check";
 
 export interface EvalPromptOption {
   label: string;
@@ -53,6 +56,13 @@ export interface EvalWidgetDescriptor {
   sectionName?: string;
   entryPrefix?: string;
   fields?: EvalRepeaterField[];
+  /** Step-next navigation target URL (relative path) or panel IDs for in-page step transitions. */
+  href?: string;
+  targetPanel?: string;
+  hidePanel?: string;
+  /** Conditional-reveal target container ID and matching trigger values. */
+  targetId?: string;
+  whenValues?: string[];
 }
 
 export interface MultiStepCaptureInput {

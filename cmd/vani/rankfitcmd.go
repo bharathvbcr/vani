@@ -664,14 +664,27 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 	for _, r := range snap.Records {
 		byKey[r.Key] = r
 	}
+	pools := rankfitPoolCounts(snap.Records, rules)
 	for _, k := range slices.Sorted(maps.Keys(targets)) {
 		t := targets[k]
 		r, ok := byKey[k]
-		if ok && r.Status == posting.Dropped && rankfit.Sampled(t.Source) {
-			c, _ := closedOrDropped(r, rules)
-			if cell, matched := eval.ResolveAuditCell(t.Source, eval.AuditCell(c), eval.LegacyDropCell(r, rules)); matched {
-				t.Cell = cell
-				renamed++
+		if rankfit.Sampled(t.Source) {
+			if ok {
+				if cell, matched := eval.ResolveAuditCell(t.Source, eval.CanonicalDropCell(r, rules), eval.LegacyDropCell(r, rules)); matched {
+					t.Cell = cell
+					renamed++
+				}
+			}
+			if t.Cell == "" && pools != nil && pools[rankfit.CellOf(t.Source)] == 0 {
+				if ok && jobview.KeptStatus(r.Status) && pools[eval.CellKept] > 0 {
+					t.Cell = eval.CellKept
+					renamed++
+				} else if !ok {
+					if cell, matched := staticLegacyDropCell(t.Source, pools); matched {
+						t.Cell = cell
+						renamed++
+					}
+				}
 			}
 		}
 		if t.Scores != nil {
@@ -729,7 +742,12 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 	fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
 		res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)
 	for _, s := range res.Strata {
-		fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
+		if s.Items > 0 {
+			fmt.Fprintf(w, "  stratum %-12s %6d pairs (%d items): fitted %.4f, hand %.4f, gain 95%% CI [%+.4f, %+.4f]\n",
+				s.Stratum, s.Pairs, s.Items, s.FitAccuracy, s.HandAccuracy, s.GainLo, s.GainHi)
+		} else {
+			fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
+		}
 	}
 	if res.Stratified {
 		if res.ScoredPairs > 0 {
@@ -778,4 +796,33 @@ func rankfitPoolCounts(recs []ledger.Record, rules []eval.DropRule) map[string]i
 		return nil
 	}
 	return counts
+}
+
+// staticLegacyDropCell maps a legacy dropped:* audit source whose posting has
+// left the ledger and whose legacy cell has zero current pool to a canonical
+// exclusion cell present in pools (preferring dropped:exclude:other, else the
+// largest active dropped:exclude:* cell with deterministic lexicographic
+// tie-breaking).
+func staticLegacyDropCell(source string, pools map[string]int) (string, bool) {
+	if !strings.HasPrefix(source, eval.DroppedPrefix) || strings.HasPrefix(source, eval.DroppedPrefix+"exclude:") {
+		return "", false
+	}
+	const fallbackOther = eval.DroppedPrefix + "exclude:other"
+	if pools[fallbackOther] > 0 {
+		return fallbackOther, true
+	}
+	bestCell := ""
+	bestCount := 0
+	for _, cell := range slices.Sorted(maps.Keys(pools)) {
+		if !strings.HasPrefix(cell, eval.DroppedPrefix+"exclude:") {
+			continue
+		}
+		if c := pools[cell]; c > bestCount {
+			bestCell, bestCount = cell, c
+		}
+	}
+	if bestCell != "" {
+		return bestCell, true
+	}
+	return "", false
 }

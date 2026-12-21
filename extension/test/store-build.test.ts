@@ -9,6 +9,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { OPTIONAL_HOST_PATTERNS, STATIC_HOST_PATTERNS } from "../src/hostregistry";
+import { MAX_MANIFEST_DESCRIPTION_LENGTH, MAX_MANIFEST_NAME_LENGTH, validateManifest } from "../build";
 
 const root = join(import.meta.dir, "..");
 const repo = join(root, "..");
@@ -43,12 +44,16 @@ describe("Chrome Web Store autofill-only build", () => {
 
   test("store manifest omits key and unlimitedStorage and adds no extra permissions or hosts", () => {
     const baseManifest = JSON.parse(readFileSync(join(root, "static/manifest.json"), "utf8")) as {
+      name: string;
+      description: string;
       host_permissions: string[];
       optional_host_permissions?: string[];
       content_scripts: Array<{ matches: string[] }>;
     };
     const manifest = JSON.parse(readFileSync(join(storeDir, "manifest.json"), "utf8")) as {
       key?: unknown;
+      name: string;
+      description: string;
       permissions: string[];
       host_permissions: string[];
       optional_host_permissions?: string[];
@@ -68,6 +73,34 @@ describe("Chrome Web Store autofill-only build", () => {
     expect(manifest.background?.service_worker).toBe("background.js");
     expect(existsSync(join(storeDir, "chrome-key.json"))).toBe(false);
     expect(existsSync(join(storeDir, "crawler.js"))).toBe(false);
+
+    expect(typeof manifest.name).toBe("string");
+    expect(manifest.name.trim().length).toBeGreaterThan(0);
+    expect(manifest.name.length).toBeLessThanOrEqual(MAX_MANIFEST_NAME_LENGTH);
+
+    expect(typeof manifest.description).toBe("string");
+    expect(manifest.description.trim().length).toBeGreaterThan(0);
+    expect(manifest.description.length).toBeLessThanOrEqual(MAX_MANIFEST_DESCRIPTION_LENGTH);
+    expect(manifest.description).toBe(baseManifest.description);
+
+    const plist = readFileSync(join(repo, "macos/Support/Extension-Info.plist"), "utf8");
+    const plistMatch = plist.match(/<key>NSHumanReadableDescription<\/key>\s*<string>([^<]*)<\/string>/);
+    expect(plistMatch?.[1]).toBe(manifest.description);
+  });
+
+  test("validateManifest enforces name and description store length limits", () => {
+    const ok = { name: "a".repeat(MAX_MANIFEST_NAME_LENGTH), description: "b".repeat(MAX_MANIFEST_DESCRIPTION_LENGTH), permissions: [] };
+    expect(() => validateManifest(ok)).not.toThrow();
+
+    expect(() => validateManifest({ ...ok, name: "" })).toThrow(/manifest\.name/);
+    expect(() => validateManifest({ ...ok, name: "   " })).toThrow(/manifest\.name/);
+    expect(() => validateManifest({ ...ok, name: "a".repeat(MAX_MANIFEST_NAME_LENGTH + 1) })).toThrow(/manifest\.name/);
+    expect(() => validateManifest({ ...ok, name: "a".repeat(MAX_MANIFEST_NAME_LENGTH) + " " })).toThrow(/manifest\.name/);
+
+    expect(() => validateManifest({ ...ok, description: "" })).toThrow(/manifest\.description/);
+    expect(() => validateManifest({ ...ok, description: "   " })).toThrow(/manifest\.description/);
+    expect(() => validateManifest({ ...ok, description: "b".repeat(MAX_MANIFEST_DESCRIPTION_LENGTH + 1) })).toThrow(/manifest\.description/);
+    expect(() => validateManifest({ ...ok, description: "b".repeat(MAX_MANIFEST_DESCRIPTION_LENGTH) + " " })).toThrow(/manifest\.description/);
   });
 
   test("store bundles contain zero scraping or multi-page crawling references and are ASCII-only", () => {

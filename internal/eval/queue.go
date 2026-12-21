@@ -42,17 +42,30 @@ func LegacyDropClass(r ledger.Record, rules []DropRule) string {
 	return dropClass(r, rules, false)
 }
 
-// LegacyDropCell is the audit cell a dropped record had under LegacyDropClass,
-// or "" when that is the cell it has now (RecallMember.LegacyCell).
+// LegacyDropCell is the audit cell a record had under LegacyDropClass before
+// exclusions had a class of their own, or "" when that is the cell it has now
+// (RecallMember.LegacyCell). It inspects annotations and drop rules regardless
+// of r.Status so historical labels on postings that later closed or reopened
+// still resolve to their canonical exclusion cell.
 func LegacyDropCell(r ledger.Record, rules []DropRule) string {
-	if r.Status != posting.Dropped {
-		return ""
-	}
-	was, now := droppedSource(LegacyDropClass(r, rules)), droppedSource(DropClass(r, rules))
+	was := droppedSource(dropClassFromAnnotations(r.Annotations, rules, false))
+	now := droppedSource(dropClassFromAnnotations(r.Annotations, rules, true))
 	if was == now {
 		return ""
 	}
 	return was
+}
+
+// CanonicalDropCell is the canonical exclusion drop cell a record maps to from
+// its annotations and drop rules regardless of r.Status, or "" when
+// LegacyDropCell(r, rules) is empty (no rename occurred).
+func CanonicalDropCell(r ledger.Record, rules []DropRule) string {
+	was := droppedSource(dropClassFromAnnotations(r.Annotations, rules, false))
+	now := droppedSource(dropClassFromAnnotations(r.Annotations, rules, true))
+	if was == now {
+		return ""
+	}
+	return now
 }
 
 // ResolveAuditCell maps a historical label's audit source to its posting's
@@ -97,13 +110,13 @@ func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
 	}
 	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
 	for _, rule := range rules {
-		v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+rule.Slot])
+		v := strings.TrimSpace(ann[ledger.AnnTriagePrefix+rule.Slot])
 		if v == "" {
 			continue
 		}
 		for _, want := range rule.Values {
 			if v == want {
-				if b := r.Annotations[ledger.AnnTriagePrefix+rule.Slot+ledger.AnnTriageSuffixBackend]; b != "" {
+				if b := ann[ledger.AnnTriagePrefix+rule.Slot+ledger.AnnTriageSuffixBackend]; b != "" {
 					backend = b
 				}
 				return dropWho(backend) + ":" + classToken(rule.Slot)

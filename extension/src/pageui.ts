@@ -1494,6 +1494,13 @@ export function noticeCard(doc: Document, text: string, buttons: readonly Notice
   return card;
 }
 
+/** A human-handoff notice card for an active CAPTCHA or MFA challenge with a trusted Resume button. */
+export function challengeNoticeCard(doc: Document, text: string, onResume: () => void): HTMLElement {
+  return noticeCard(doc, text, [
+    { label: "Resume", primary: true, trusted: true, onClick: onResume },
+  ]);
+}
+
 /** The cards stacked in the notices layer. Each key keeps one card: putting a key again replaces it, and null clears it. */
 export interface NoticeStack {
   put(key: string, card: HTMLElement | null): void;

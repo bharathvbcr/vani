@@ -1,0 +1,74 @@
+<!-- Synthetic declarative open shadow DOM Step-1 fixture (careers.shadow-ui.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>ShadowUI Careers - Principal Frontend Engineer</title>
+</head>
+<body>
+  <main class="shadow-host-page">
+    <h1>Apply for Principal Frontend Engineer</h1>
+    <div id="shadow-form-host">
+      <template shadowrootmode="open">
+        <form id="shadow-step1-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+          <div class="field">
+            <label for="sh-first-name">First Name<span aria-hidden="true">*</span></label>
+            <input id="sh-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+          </div>
+          <div class="field">
+            <label for="sh-last-name">Last Name<span aria-hidden="true">*</span></label>
+            <input id="sh-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+          </div>
+          <div class="field">
+            <label for="sh-email">Email Address<span aria-hidden="true">*</span></label>
+            <input id="sh-email" name="email" type="email" autocomplete="email" required value="">
+          </div>
+          <div class="field">
+            <label for="sh-phone">Phone Number</label>
+            <input id="sh-phone" name="phone" type="tel" autocomplete="tel" value="">
+          </div>
+          <div class="field">
+            <label id="sh-country-label" for="sh-country">Country</label>
+            <div class="select__control">
+              <div class="select__value-container">
+                <div class="select__single-value" id="sh-country-value"></div>
+                <input id="sh-country" name="country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="sh-country-list" aria-labelledby="sh-country-label" value="" data-eval-widget='{"kind":"combobox","options":["United States","Canada","United Kingdom","Germany","India","Australia"],"listboxId":"sh-country-list"}'>
+              </div>
+            </div>
+            <div id="sh-country-list" role="listbox" hidden></div>
+          </div>
+          <div class="field">
+            <label id="sh-skills-label" for="sh-skills">Technical skills</label>
+            <div class="select__control">
+              <div class="select__value-container">
+                <input id="sh-skills" name="technicalSkills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-multiselectable="true" aria-controls="sh-skills-list" aria-labelledby="sh-skills-label" value="" data-eval-widget='{"kind":"combobox","multi":true,"options":["Go","TypeScript","Rust","Python","SQL"],"listboxId":"sh-skills-list"}'>
+              </div>
+            </div>
+            <div id="sh-skills-list" role="listbox" hidden></div>
+          </div>
+          <div class="field">
+            <label for="sh-resume">Resume / CV<span aria-hidden="true">*</span></label>
+            <input id="sh-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+          </div>
+          <div class="field">
+            <label for="sh-sponsorship">Will you now or in the future require visa sponsorship?<span aria-hidden="true">*</span></label>
+            <select id="sh-sponsorship" name="sponsorship" required>
+              <option value="">Select...</option>
+              <option value="Yes">Yes</option>
+              <option value="No">No</option>
+            </select>
+          </div>
+          <div class="field">
+            <div role="radiogroup" aria-labelledby="sh-reloc-label" data-eval-widget='{"kind":"radiogroup"}'>
+              <div id="sh-reloc-label">Are you open to relocation?</div>
+              <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+              <div role="radio" aria-checked="false" tabindex="0">No</div>
+            </div>
+          </div>
+          <button type="button" id="sh-next-btn" data-eval-widget='{"kind":"step-next","href":"/eval/shadow-portal/step/2"}'>Next</button>
+        </form>
+      </template>
+    </div>
+  </main>
+</body>
+</html>

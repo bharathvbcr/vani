@@ -56,6 +56,46 @@ describe("ingestJobs message bounds", () => {
     expect(ingestJobsProblem(msg({ page: { url: "http://careers.acme.com/s", title: "t" } }) as Record<string, unknown>)).toBe("page.url must be https to save a search");
   });
 
+  test("job URLs must be same-site with page.url or on a recognized ATS domain", () => {
+    const allowed: Array<[string, string, string]> = [
+      ["exact host", "https://careers.acme.com/search", "https://careers.acme.com/jobs/1"],
+      ["same registrable domain (root to sub)", "https://acme.com/careers", "https://jobs.acme.com/roles/1"],
+      ["same registrable domain (sibling subs)", "https://careers.acme.com/search", "https://apply.acme.com/jobs/1"],
+      ["same registrable domain (ccTLD 2-part)", "https://careers.acme.co.uk/search", "https://jobs.acme.co.uk/roles/1"],
+      ["Greenhouse ATS", "https://careers.acme.com/search", "https://boards.greenhouse.io/acme/jobs/123"],
+      ["Lever ATS", "https://careers.acme.com/search", "https://jobs.lever.co/acme/abc"],
+      ["Ashby ATS", "https://careers.acme.com/search", "https://jobs.ashbyhq.com/acme/123"],
+      ["Workday ATS", "https://careers.acme.com/search", "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/1"],
+      ["Workday shared host", "https://careers.acme.com/search", "https://wd5.myworkdaysite.com/recruiting/acme/Careers/job/1"],
+      ["SmartRecruiters ATS", "https://careers.acme.com/search", "https://jobs.smartrecruiters.com/Acme/123"],
+      ["Oracle HCM ATS", "https://careers.acme.com/search", "https://acme.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/1"],
+      ["iCIMS ATS", "https://careers.acme.com/search", "https://careers-acme.icims.com/jobs/123/eng/job"],
+      ["BambooHR ATS", "https://careers.acme.com/search", "https://acme.bamboohr.com/careers/123"],
+      ["Rippling ATS", "https://careers.acme.com/search", "https://ats.rippling.com/acme/jobs/123"],
+      ["SuccessFactors ATS", "https://careers.acme.com/search", "https://jobs.sapsf.com/acme/job/123"],
+    ];
+    for (const [name, pageUrl, jobUrl] of allowed) {
+      const m = msg({ page: { url: pageUrl, title: "Jobs" }, jobs: [job({ url: jobUrl })] });
+      expect([name, ingestJobsProblem(m as Record<string, unknown>)]).toEqual([name, null]);
+      expect(checkToBackground(m)).toHaveProperty("msg");
+    }
+
+    const rejected: Array<[string, string, string]> = [
+      ["arbitrary foreign host", "https://careers.acme.com/search", "https://evil.example/jobs/1"],
+      ["different ccTLD registrable domain", "https://careers.acme.co.uk/search", "https://evil.co.uk/jobs/1"],
+      ["ATS lookalike prefix", "https://careers.acme.com/search", "https://notgreenhouse.io/acme/jobs/1"],
+      ["ATS lookalike suffix", "https://careers.acme.com/search", "https://boards.greenhouse.io.evil.example/acme/jobs/1"],
+      ["Workday lookalike", "https://careers.acme.com/search", "https://myworkdayjobs.com.evil.example/job/1"],
+      ["same-site lookalike suffix", "https://careers.acme.com/search", "https://acme.com.evil.example/jobs/1"],
+      ["bare ccTLD public suffix", "https://co.uk/jobs", "https://acme.co.uk/jobs/1"],
+    ];
+    for (const [name, pageUrl, jobUrl] of rejected) {
+      const m = msg({ page: { url: pageUrl, title: "Jobs" }, jobs: [job({ url: jobUrl })] });
+      expect([name, ingestJobsProblem(m as Record<string, unknown>)]).toEqual([name, "job 0: url host is not allowed for page"]);
+      expect([name, checkToBackground(m)]).toEqual([name, refused]);
+    }
+  });
+
   test("the old track message is gone", () => {
     expect(checkToBackground({ type: ["track", "Job"].join(""), job: { title: "x", company: "y", url: "https://a.com" } })).toEqual({ error: "unknown message type" });
   });
@@ -115,8 +155,8 @@ describe("batch and reply", () => {
     const scrape = { pageUrl: "http://a.com/s", pageTitle: "t", jobs: [job()] };
     expect(prepareIngest(scrape, true)).toHaveProperty("error");
     expect(prepareIngest({ ...scrape, pageUrl: "" }, true)).toHaveProperty("error");
-    const ok = prepareIngest({ ...scrape, pageUrl: "https://a.com/s", pageTitle: "a".repeat(400) }, true);
-    expect("req" in ok && ok.req.page).toEqual({ url: "https://a.com/s", title: "" });
+    const ok = prepareIngest({ ...scrape, pageUrl: "https://careers.acme.com/s", pageTitle: "a".repeat(400) }, true);
+    expect("req" in ok && ok.req.page).toEqual({ url: "https://careers.acme.com/s", title: "" });
     expect(prepareIngest({ pageUrl: "", pageTitle: "", jobs: [job({ url: "" })] }, false)).toHaveProperty("error");
     const one = prepareIngest({ pageUrl: "", pageTitle: "", jobs: [job()] }, false);
     expect("req" in one && one.req.page.url).toBe("https://careers.acme.com/jobs/1");

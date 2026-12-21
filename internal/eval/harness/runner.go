@@ -1101,6 +1101,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 		StaleBoards:         opts.StaleBoards,
 		WatchedBoards:       opts.WatchedBoards,
 		PartialFreshnessTTL: opts.PartialFreshnessTTL,
+		AbsentDropped:       opts.AbsentDropped,
 	}
 
 	// Optional sensitivity fault injection: simulate age-decay leaking into
@@ -1334,9 +1335,10 @@ func newRolesBuckets(shown []digest.Shown, renderedKeys []posting.Key) [][]posti
 
 // exploreRowValid reports an Explore row's stratum and whether it is a draw
 // production's explore could make: the source record is unmarked, not in Top
-// open, active for surfacing (pipeline.IsActiveForSurface), within the max age,
-// not excluded (for explore:dropped), and in the stratum its own status names
-// (not only the row's copy of it).
+// open, active for surfacing (pipeline.IsActiveForSurface), within the max age
+// (with undated AgeNeutral employers exempt), not hard-excluded
+// (pipeline.Excluded), and in the stratum its own status names (not only the
+// row's copy of it).
 func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) (string, bool) {
 	valid := ok &&
 		!topOpenSet[s.Key] &&
@@ -1354,6 +1356,11 @@ func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[
 }
 
 func exceedsMaxAge(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
+	if len(ageNeutral) > 0 {
+		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+			return false
+		}
+	}
 	if maxAge < 0 || now.IsZero() {
 		return false
 	}
@@ -1492,7 +1499,7 @@ func topOpenPoolOrder(recs []ledger.Record, m map[posting.Key]marks.Mark, rc job
 	var pool []ledger.Record
 	scores := make(map[posting.Key]jobinsight.Result)
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge, ageNeutral) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, vis.Now, maxAge, rc.AgeNeutral) {
 			pool = append(pool, r)
 			scores[r.Key] = rc.ScoreOf(r)
 		}

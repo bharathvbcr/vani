@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -24,6 +25,8 @@ var ErrBoardNotFound = srcutil.ErrBoardNotFound
 const (
 	usBase = "https://api.lever.co/v0/postings/"
 	euBase = "https://api.eu.lever.co/v0/postings/"
+	// maxLocations bounds the places a posting's location joins.
+	maxLocations = 20
 )
 
 type source struct {
@@ -45,8 +48,9 @@ type lpost struct {
 	WorkplaceType    string `json:"workplaceType"`
 	DescriptionPlain string `json:"descriptionPlain"`
 	Categories       struct {
-		Location string `json:"location"`
-		Team     string `json:"team"`
+		Location     string   `json:"location"`
+		AllLocations []string `json:"allLocations"`
+		Team         string   `json:"team"`
 	} `json:"categories"`
 	Lists []struct {
 		Text    string `json:"text"`
@@ -133,7 +137,7 @@ func (lp lpost) posting(b sources.Board, seen time.Time) (posting.Posting, error
 		ATS:         posting.Lever,
 		Company:     b.Company,
 		Title:       srcutil.Title(lp.Text),
-		Location:    strings.TrimSpace(lp.Categories.Location),
+		Location:    joinLocations(lp.Categories.Location, lp.Categories.AllLocations),
 		Remote:      lp.WorkplaceType == "remote",
 		Department:  strings.TrimSpace(lp.Categories.Team),
 		URL:         lp.HostedURL,
@@ -173,4 +177,20 @@ func (lp lpost) description() string {
 		}
 	}
 	return htmltext.Plain(sb.String(), srcutil.MaxDescription)
+}
+
+// joinLocations is the primary location then the other ones, trimmed, without
+// repeats, joined by "; ", at most maxLocations of them.
+func joinLocations(primary string, more []string) string {
+	var out []string
+	for _, l := range append([]string{primary}, more...) {
+		if len(out) == maxLocations {
+			break
+		}
+		l = strings.Join(strings.Fields(l), " ")
+		if l != "" && !slices.ContainsFunc(out, func(o string) bool { return strings.EqualFold(o, l) }) {
+			out = append(out, l)
+		}
+	}
+	return strings.Join(out, "; ")
 }

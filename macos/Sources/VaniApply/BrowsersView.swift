@@ -11,7 +11,7 @@ struct BrowsersView: View {
             Section("Safari") {
                 LabeledContent("Extension") {
                     switch model.safariEnabled {
-                    case .some(true): Label("On", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    case .some(true): Label("On", systemImage: "checkmark.circle.fill").foregroundStyle(.healthy)
                     case .some(false): Label("Off", systemImage: "circle").foregroundStyle(.secondary)
                     case .none: Text(model.safariStateError ?? "Unknown").foregroundStyle(.secondary)
                     }
@@ -86,10 +86,10 @@ private struct ChromeRow: View {
                     Text("Not connected").foregroundStyle(.secondary)
                     Button("Connect") { model.connect(browser) }
                 case .connected:
-                    Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    Label("Connected", systemImage: "checkmark.circle.fill").foregroundStyle(.healthy)
                     Button("Disconnect") { model.disconnect(browser) }
                 case let .stale(reason):
-                    Label("Needs reconnecting: \(reason)", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    Label("Needs reconnecting: \(reason)", systemImage: "exclamationmark.triangle").foregroundStyle(.warning)
                     Button("Reconnect") { model.connect(browser) }
                     Button("Disconnect") { model.disconnect(browser) }
                 case .unsupportedInSandbox:

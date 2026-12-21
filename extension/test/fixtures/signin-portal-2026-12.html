@@ -1,0 +1,24 @@
+<!-- Synthetic password sign-in Step-1 fixture (apply.northstar-jobs.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northstar Careers - Candidate Sign In</title>
+</head>
+<body>
+  <main class="signin-flow">
+    <h1>Sign in to continue your application</h1>
+    <form id="signin-step1-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+      <div class="field">
+        <label for="si-email">Email Address<span aria-hidden="true">*</span></label>
+        <input id="si-email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="field">
+        <label for="si-password">Password<span aria-hidden="true">*</span></label>
+        <input id="si-password" name="password" type="password" autocomplete="current-password" required value="">
+      </div>
+      <button type="button" id="si-continue-btn" data-eval-widget='{"kind":"step-next","href":"/eval/signin-portal/step/2"}'>Continue</button>
+    </form>
+  </main>
+</body>
+</html>

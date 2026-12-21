@@ -96,10 +96,10 @@ enum JobStageViews {
 
     static func tint(_ s: JobStage) -> Color {
         switch s {
-        case .screening, .interview: .blue
-        case .offer: .green
-        case .rejected: .red
-        case .withdrawn: .gray
+        case .screening, .interview: SemanticTone.info.foreground
+        case .offer: SemanticTone.healthy.foreground
+        case .rejected: SemanticTone.problem.foreground
+        case .withdrawn: SemanticTone.neutral.foreground
         }
     }
 

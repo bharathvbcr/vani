@@ -189,7 +189,8 @@ func (w *wired) tune(opts runOptions) {
 }
 
 type wired struct {
-	cfg config.Config
+	cfg      config.Config
+	workflow string
 	// watched is the config file's whole watchlist (watch); cfg.Watchlist may
 	// be a run's cut of it. Read under mu.
 	watched []sources.Board
@@ -443,7 +444,8 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	// pre-rename name "jev" (jev.Config's default SpendKey), so renaming the
 	// backend did not reset a day's spend.
 	var spend *decide.DailyCap
-	if w.cfg.DecisionConfigured() {
+	triageDec := w.cfg.ResolveDecisionWorkflow(config.WorkflowTriage)
+	if triageDec.Configured() {
 		var err error
 		spend, err = w.sharedDecisionDailyCap()
 		if err != nil {

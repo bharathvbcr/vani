@@ -222,8 +222,8 @@ final class RetriageModelTests: XCTestCase {
         XCTAssertEqual(key, "fx:alpha:1")
         XCTAssertEqual(failure.code, "cancelled")
         let text = try XCTUnwrap(RetriagePresentation.errorText(for: failure))
-        XCTAssertEqual(text.message, "Stopped after Sonnet answered.")
-        XCTAssertEqual(text.costNote, "Sonnet was asked and charged $0.007 before you stopped it.")
+        XCTAssertEqual(text.message, "Stopped after the triage model answered.")
+        XCTAssertEqual(text.costNote, "The triage model was asked and charged $0.007 before you stopped it.")
         try await eventually("the list to be read again") { self.listCalls(jobs) > before }
         XCTAssertFalse(m.retriage.isBusy)
         m.retriage.dismiss()

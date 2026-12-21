@@ -193,7 +193,7 @@ func TestRankfitWritesJSON(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
-	seedEval(t, stateDir, 220)
+	seedEvalPlatt(t, stateDir, 600)
 	o, errOut := mustCode(t, 0, "--json", "rankfit", "--part", "platt")
 	var r rankfitReply
 	decodeOne(t, o, &r)

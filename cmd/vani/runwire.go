@@ -324,6 +324,7 @@ func (w *wired) visibilityOptions(at time.Time) pipeline.VisibilityOptions {
 		StaleBoards:         stale,
 		WatchedBoards:       pipeline.WatchedPrefixSet(watched),
 		PartialFreshnessTTL: ttl,
+		AbsentDropped:       readAbsentDropped(stateDir),
 	}
 }
 

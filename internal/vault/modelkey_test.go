@@ -77,7 +77,8 @@ func TestModelKeyReadsEachProviderService(t *testing.T) {
 	if !reflect.DeepEqual(modelServices, []string{"openrouter-api-key", "subq-api-key", "gemini-api-key", "adzuna-api-key", "himalayas-api-key"}) {
 		t.Fatalf("modelServices = %v", modelServices)
 	}
-	for _, svc := range []string{SubQService, GeminiService, AdzunaService, HimalayasService} {
+	maxValid := strings.Repeat("a", MaxModelServiceBytes-len(modelServiceSuffix)) + modelServiceSuffix
+	for _, svc := range []string{SubQService, GeminiService, AdzunaService, HimalayasService, AnthropicService, "custom-provider-api-key", "my-provider-2-api-key", "a-api-key", maxValid} {
 		f := &keyRunner{out: "k\n"}
 		if got, err := NewWithRunner(f).ModelKey(context.Background(), svc, "owner"); err != nil || got != "k" {
 			t.Errorf("%s: %q %v", svc, got, err)
@@ -91,7 +92,26 @@ func TestModelKeyReadsEachProviderService(t *testing.T) {
 func TestModelKeyRefusals(t *testing.T) {
 	f := &keyRunner{out: "x"}
 	v := NewWithRunner(f)
-	for _, svc := range []string{"anthropic-api-key", "vani", "", "openrouter-api-key-other", "subq-api-key ", "Gemini-api-key"} {
+	oversized := strings.Repeat("a", MaxModelServiceBytes-len(modelServiceSuffix)+1) + modelServiceSuffix
+	for _, svc := range []string{
+		"",
+		"vani",
+		"-api-key",
+		"-leading-api-key",
+		"trailing--api-key",
+		"empty--segment-api-key",
+		"openrouter-api-key-other",
+		"subq-api-key ",
+		" subq-api-key",
+		"sub q-api-key",
+		"Gemini-api-key",
+		"ANTHROPIC-api-key",
+		"foo/bar-api-key",
+		"foo\\bar-api-key",
+		"café-api-key",
+		"under_score-api-key",
+		oversized,
+	} {
 		if _, err := v.ModelKey(context.Background(), svc, "owner"); err == nil {
 			t.Errorf("service %q read", svc)
 		}
@@ -118,5 +138,74 @@ func TestModelKeyOffMacOS(t *testing.T) {
 	}
 	if len(f.calls) != 0 {
 		t.Fatal("security ran off macOS")
+	}
+}
+
+func TestModelKeyExistsMetadataOnly(t *testing.T) {
+	f := &keyRunner{out: "keychain: \"/Users/owner/Library/Keychains/login.keychain-db\"\n"}
+	ok, err := NewWithRunner(f).ModelKeyExists(context.Background(), OpenRouterService, "owner")
+	if err != nil || !ok {
+		t.Fatalf("ModelKeyExists = %v, %v, want true, nil", ok, err)
+	}
+	want := call{"/usr/bin/security", []string{"find-generic-password", "-s", "openrouter-api-key", "-a", "owner"}}
+	if !reflect.DeepEqual(f.calls, []call{want}) {
+		t.Fatalf("calls = %+v, want metadata-only call without -w", f.calls)
+	}
+}
+
+func TestModelKeyExistsStatesAndRefusals(t *testing.T) {
+	// Not found (exit 44) returns (false, nil).
+	ok, err := NewWithRunner(&keyRunner{err: exitErr{44}}).ModelKeyExists(context.Background(), SubQService, "owner")
+	if err != nil || ok {
+		t.Fatalf("not found = %v, %v, want false, nil", ok, err)
+	}
+	// Denied / no interaction allowed returns ErrKeychainDenied.
+	for _, code := range []int{36, 51} {
+		ok, err := NewWithRunner(&keyRunner{err: exitErr{code}}).ModelKeyExists(context.Background(), GeminiService, "owner")
+		if ok || !errors.Is(err, ErrKeychainDenied) {
+			t.Errorf("exit %d: %v, %v, want false, ErrKeychainDenied", code, ok, err)
+		}
+	}
+	// Timeout returns ErrKeychainTimeout.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	ok, err = NewWithRunner(&keyRunner{wait: true}).ModelKeyExists(ctx, OpenRouterService, "owner")
+	if ok || !errors.Is(err, ErrKeychainTimeout) {
+		t.Fatalf("timeout = %v, %v, want false, ErrKeychainTimeout", ok, err)
+	}
+	// Off macOS returns ErrNoKeychain without running security.
+	f := &keyRunner{}
+	v := &Vault{r: f, err: noKeychain("linux")}
+	ok, err = v.ModelKeyExists(context.Background(), OpenRouterService, "owner")
+	if ok || !errors.Is(err, ErrNoKeychain) || len(f.calls) != 0 {
+		t.Fatalf("off macOS = %v, %v, calls=%d", ok, err, len(f.calls))
+	}
+	// Refused service and empty account do not invoke security.
+	f = &keyRunner{}
+	v = NewWithRunner(f)
+	if _, err := v.ModelKeyExists(context.Background(), "anthropic-api-key", "owner"); err == nil {
+		t.Error("anthropic-api-key should be refused")
+	}
+	if _, err := v.ModelKeyExists(context.Background(), OpenRouterService, ""); err == nil {
+		t.Error("empty account should be refused")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("security ran for refused call: %+v", f.calls)
+	}
+}
+
+func TestProviderKeyAllowsValidatedCustomServiceAndRefusesAnthropic(t *testing.T) {
+	f := &keyRunner{out: "  sk-custom  \n"}
+	got, err := NewWithRunner(f).ProviderKey(context.Background(), "my-gateway-api-key", "owner")
+	if err != nil || got != "sk-custom" {
+		t.Fatalf("ProviderKey(my-gateway-api-key) = %q, %v", got, err)
+	}
+	for _, bad := range []string{"anthropic-api-key", "vani", "", "anything-else", "My-Key-api-key", "-bad-api-key"} {
+		if ValidProviderKeychainService(bad) {
+			t.Errorf("ValidProviderKeychainService(%q) = true, want false", bad)
+		}
+		if _, err := NewWithRunner(&keyRunner{out: "x"}).ProviderKey(context.Background(), bad, "owner"); err == nil {
+			t.Errorf("ProviderKey(%q) succeeded, want error", bad)
+		}
 	}
 }

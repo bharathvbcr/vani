@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Vani Apply",
   "version": "0.1.0",
-  "description": "Remembers your job-application answers and fills forms locally. Submits only when you explicitly opt in; optional cloud AI features run only on demand.",
+  "description": "Saves job-application answers to fill forms locally. Submits only on opt-in; optional cloud AI runs on demand.",
   "homepage_url": "https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md",
   "icons": {
     "16": "icons/icon-16.png",

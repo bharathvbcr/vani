@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
 // reopenOnSighting has rec apply the pending reopens `vani retriage` and the
@@ -62,4 +63,50 @@ func (w *wired) reopenOnSighting(rec *pipeline.Reconciler, at time.Time) (finish
 				so.Applied, so.Cleared, so.Expired+pending.Expired, pending.Len(), pending.GoneLen())
 		}
 	}
+}
+
+// trackDroppedLiveness attaches the bounded dropped-liveness sidecar index to
+// rec so clean full board listings record omitted dropped postings without
+// writing ledger events, and returns a finish hook that saves changes once the
+// listing completes. A missing file starts empty; an unreadable file fails safe
+// without overwriting.
+func (w *wired) trackDroppedLiveness(rec *pipeline.Reconciler) (finish func()) {
+	if w.stateDir == "" {
+		return func() {}
+	}
+	path := filepath.Join(w.stateDir, pipeline.DroppedLivenessFile)
+	dl, err := pipeline.LoadDroppedLiveness(path)
+	if err != nil {
+		w.warnf("dropped liveness not tracked this run: %v", err)
+		return func() {}
+	}
+	whole := w.wholeWatchlist()
+	if len(whole) > 0 {
+		dl.ClearUnwatched(pipeline.WatchedBy(whole))
+	}
+	rec.TrackDroppedLiveness(dl)
+	return func() {
+		if err := ledgerBroken(w.led); err != nil {
+			w.warnf("dropped liveness: not saved, the ledger failed during the listing: %v", err)
+			return
+		}
+		if dl.Changed() {
+			if err := dl.Save(path, now()); err != nil {
+				w.warnf("dropped liveness: %v", err)
+			}
+		}
+	}
+}
+
+// readAbsentDropped loads the absent-dropped key set from the dropped-liveness
+// sidecar under stateDir. Missing or unreadable files fail safe and return nil.
+func readAbsentDropped(stateDir string) map[posting.Key]bool {
+	if stateDir == "" {
+		return nil
+	}
+	dl, err := pipeline.LoadDroppedLiveness(filepath.Join(stateDir, pipeline.DroppedLivenessFile))
+	if err != nil {
+		return nil
+	}
+	return dl.AbsentSet()
 }

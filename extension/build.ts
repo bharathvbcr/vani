@@ -132,8 +132,36 @@ async function readJson<T>(rel: string): Promise<T> {
   return (await Bun.file(join(root, rel)).json()) as T;
 }
 
+/** Store metadata limits: Chrome Web Store & Safari (ITMS-90862) cap description at 112 chars and name at 45 chars. */
+export const MAX_MANIFEST_NAME_LENGTH = 45;
+export const MAX_MANIFEST_DESCRIPTION_LENGTH = 112;
+
+/**
+ * Validate manifest `name` and `description` against store length limits before writing manifest.json.
+ * Rejects missing, non-string, empty/whitespace-only, or over-length values (including trailing whitespace).
+ */
+export function validateManifest(manifest: Manifest): void {
+  for (const [field, max] of [
+    ["name", MAX_MANIFEST_NAME_LENGTH],
+    ["description", MAX_MANIFEST_DESCRIPTION_LENGTH],
+  ] as const) {
+    const value = manifest[field];
+    if (typeof value !== "string") {
+      throw new Error(`manifest.${field} must be a non-empty string (max ${max} characters)`);
+    }
+    const trimmed = value.trim();
+    if (trimmed.length === 0) {
+      throw new Error(`manifest.${field} must not be empty`);
+    }
+    if (value.length > max) {
+      throw new Error(`manifest.${field} length ${value.length} exceeds store limit of ${max} characters`);
+    }
+  }
+}
+
 /** Bundle the scripts, copy static/ (minus the key file) and write this target's manifest. */
 async function buildTarget(outdir: string, manifest: Manifest, storeBuild = false): Promise<void> {
+  validateManifest(manifest);
   await rm(outdir, { recursive: true, force: true });
   await mkdir(outdir, { recursive: true });
   await bundle(["src/content.ts", "src/content-boot.ts", "src/shadow-hook.ts", "src/background.ts", "src/popup.ts", "src/picker.ts"], outdir, !unminified, storeBuild);
@@ -172,36 +200,38 @@ async function zipDirectory(sourceDir: string, zipPath: string): Promise<void> {
   if (code !== 0) throw new Error(`zip failed (${code}): ${(await new Response(p.stderr).text()).trim().slice(0, 500)}`);
 }
 
-const base = await readJson<Manifest>("static/manifest.json");
-const permissions = [...base.permissions, "nativeMessaging"];
+if (import.meta.main) {
+  const base = await readJson<Manifest>("static/manifest.json");
+  const permissions = [...base.permissions, "nativeMessaging"];
 
-if (storeOnly) {
-  // No `key`: the store assigns the listing's id. No unlimitedStorage: browser-only banks are capped (store.ts).
-  const { key: _key, ...rest } = base;
-  const storeManifest: Manifest = { ...rest, permissions: permissions.filter(p => p !== "unlimitedStorage"), background: { service_worker: "background.js" } };
-  await buildTarget(distChromeStore, storeManifest, true);
-  await zipDirectory(distChromeStore, distChromeStoreZip);
-  console.log(`built ${distChromeStore} and ${distChromeStoreZip}${unminified ? " (unminified)" : ""}`);
-  process.exit(0);
+  if (storeOnly) {
+    // No `key`: the store assigns the listing's id. No unlimitedStorage: browser-only banks are capped (store.ts).
+    const { key: _key, ...rest } = base;
+    const storeManifest: Manifest = { ...rest, permissions: permissions.filter(p => p !== "unlimitedStorage"), background: { service_worker: "background.js" } };
+    await buildTarget(distChromeStore, storeManifest, true);
+    await zipDirectory(distChromeStore, distChromeStoreZip);
+    console.log(`built ${distChromeStore} and ${distChromeStoreZip}${unminified ? " (unminified)" : ""}`);
+    process.exit(0);
+  }
+
+  const { key } = await readJson<{ key: string; id: string }>("static/chrome-key.json");
+  if (typeof key !== "string" || key.length < 100) throw new Error("static/chrome-key.json has no key");
+
+  await rm(join(root, "dist"), { recursive: true, force: true }); // retired output directory
+  await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } });
+  await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
+
+  await rm(distTest, { recursive: true, force: true });
+  await bundle([
+    "test/dom-runner.ts",
+    "test/workdayprompt-runner.ts",
+    "test/workdayentries-runner.ts",
+    "test/workdayresume-runner.ts",
+    "test/dockavoid-runner.ts",
+    "test/leverform-runner.ts",
+    "test/ashbyform-runner.ts",
+    "test/icimsform-runner.ts",
+    "test/successfactorsform-runner.ts",
+  ], distTest, false);
+  console.log(`built ${distChrome}, ${distSafari} and ${distTest}${unminified ? " (unminified)" : ""}`);
 }
-
-const { key } = await readJson<{ key: string; id: string }>("static/chrome-key.json");
-if (typeof key !== "string" || key.length < 100) throw new Error("static/chrome-key.json has no key");
-
-await rm(join(root, "dist"), { recursive: true, force: true }); // retired output directory
-await buildTarget(distChrome, { ...base, permissions, key, background: { service_worker: "background.js" } });
-await buildTarget(distSafari, { ...base, permissions, background: { scripts: ["background.js"] } });
-
-await rm(distTest, { recursive: true, force: true });
-await bundle([
-  "test/dom-runner.ts",
-  "test/workdayprompt-runner.ts",
-  "test/workdayentries-runner.ts",
-  "test/workdayresume-runner.ts",
-  "test/dockavoid-runner.ts",
-  "test/leverform-runner.ts",
-  "test/ashbyform-runner.ts",
-  "test/icimsform-runner.ts",
-  "test/successfactorsform-runner.ts",
-], distTest, false);
-console.log(`built ${distChrome}, ${distSafari} and ${distTest}${unminified ? " (unminified)" : ""}`);

@@ -195,7 +195,7 @@ describe("rowOf", () => {
 });
 
 describe("rowsFromFill", () => {
-  test("skips filled and has_value, keeps every other reason, adds check rows", () => {
+  test("emits complete v2 inventory including filled, has_value, failures and check rows", () => {
     const f = ref({ label: "A" });
     const rows = rowsFromFill([
       pair(f, { filled: true }),
@@ -205,10 +205,10 @@ describe("rowsFromFill", () => {
       pair(f, { filled: true, check: true, via: "intent", score: 0.75 }),
       pair(f, {}),
     ], []);
-    expect(rows.map(r => r.reason)).toEqual(["no_option", "manual", "check", "no_match"]);
-    expect(rows[0]).toMatchObject({ round: 2, ms: 40 });
-    expect(rows[1]).toMatchObject({ detail: "kept_not", via: "label", band: "high" });
-    expect(rows[2]).toMatchObject({ via: "intent", band: "mid" });
+    expect(rows.map(r => r.reason)).toEqual(["filled", "has_value", "no_option", "manual", "check", "no_match"]);
+    expect(rows[2]).toMatchObject({ round: 2, ms: 40 });
+    expect(rows[3]).toMatchObject({ detail: "kept_not", via: "label", band: "high" });
+    expect(rows[4]).toMatchObject({ via: "intent", band: "mid" });
   });
   test("empty", () => expect(rowsFromFill([], [])).toEqual([]));
   test("a resume box left empty is a row for its reason, with the page-refused detail by code and never the file's name", () => {
@@ -220,7 +220,7 @@ describe("rowsFromFill", () => {
       pair(f, { reason: "refused", detail: "the page did not take Resume_Test.pdf" }),
       pair(f, { reason: "has_value" }),
     ], []);
-    expect(rows.map(r => r.reason)).toEqual(["no_resume", "resume_unavailable", "refused", "refused"]);
+    expect(rows.map(r => r.reason)).toEqual(["no_resume", "resume_unavailable", "refused", "refused", "has_value"]);
     expect(rows[3]!.detail).toBeUndefined(); // free text with a file name is not one of the report's codes, so it is dropped
     expect(rows.every(r => r.kind === "file" && r.label === "Resume/CV" && r.automationId === "file-upload-input-ref")).toBe(true);
     expect(rows[2]).toMatchObject({ detail: "page_refused" });
@@ -407,14 +407,33 @@ describe("buildFillReport", () => {
     const rows = distinct(2);
     const rep = buildFillReport(input(rows, { meaning: { state: "ran", omitted: 1 }, calls: { contacts: 1, choose: 0, similar: 2 } }));
     expect(rep).not.toBeNull();
-    expect(rep).toMatchObject({ v: 1, trigger: "fill", exit: "done", portal: "workday", filled: 3, rowsDropped: 0, meaning: { state: "ran", omitted: 1 } });
+    expect(rep).toMatchObject({ v: 2, trigger: "fill", exit: "done", portal: "workday", filled: 3, rowsDropped: 0, meaning: { state: "ran", omitted: 1 } });
     expect(rep!.rows).toHaveLength(2);
     expect(validateFillReport(JSON.parse(JSON.stringify(rep)))).toEqual(rep);
   });
-  test("200 distinct rows: 80 kept and rowsDropped 120", () => {
-    const rep = buildFillReport(input(distinct(200)))!;
+  test("300 distinct rows: 250 kept and rowsDropped 50", () => {
+    const rep = buildFillReport(input(distinct(300)))!;
     expect(rep.rows).toHaveLength(MAX_ROWS);
-    expect(rep.rowsDropped).toBe(120);
+    expect(rep.rowsDropped).toBe(50);
+  });
+  test("priority truncation keeps failures and check rows before filled and has_value rows", () => {
+    const filled = Array.from({ length: 240 }, (_, i) => rowOf(ref({ label: `Filled ${i}`, name: `f${i}` }), "filled", { round: 1, fieldIndex: i }, []));
+    const hasVal = Array.from({ length: 20 }, (_, i) => rowOf(ref({ label: `HasVal ${i}`, name: `h${i}` }), "has_value", { round: 1, fieldIndex: 240 + i }, []));
+    const fails = Array.from({ length: 15 }, (_, i) => rowOf(ref({ label: `Fail ${i}`, name: `e${i}` }), i % 2 === 0 ? "no_option" : "check", { round: 1, fieldIndex: 260 + i }, []));
+    const rep = buildFillReport(input([...filled, ...hasVal, ...fails]))!;
+    expect(rep.rows).toHaveLength(MAX_ROWS);
+    expect(rep.rowsDropped).toBe(25);
+    const keptFails = rep.rows.filter(r => r.reason === "no_option" || r.reason === "check");
+    expect(keptFails).toHaveLength(15);
+  });
+  test("section-aware and round-aware dedupe preserves repeating sections and multi-round retries", () => {
+    const s1 = rowOf(ref({ label: "Company", name: "company", section: "Work Experience", entryIndex: 1 }), "filled", { round: 1, fieldIndex: 0 }, []);
+    const s2 = rowOf(ref({ label: "Company", name: "company", section: "Work Experience", entryIndex: 2 }), "filled", { round: 1, fieldIndex: 1 }, []);
+    const r2 = rowOf(ref({ label: "Company", name: "company", section: "Work Experience", entryIndex: 1 }), "filled", { round: 2, fieldIndex: 0 }, []);
+    const dup = rowOf(ref({ label: "Company", name: "company", section: "Work Experience", entryIndex: 1 }), "filled", { round: 1, fieldIndex: 0 }, []);
+    const rep = buildFillReport(input([s1, s2, r2, dup]))!;
+    expect(rep.rows).toEqual([s1, s2, r2]);
+    expect(rep.rowsDropped).toBe(0);
   });
   test("exactly MAX_ROWS drops none; empty rows is a valid report", () => {
     expect(buildFillReport(input(distinct(MAX_ROWS)))!.rowsDropped).toBe(0);
@@ -456,11 +475,11 @@ describe("buildFillReport", () => {
     expect(buildFillReport(input([], { slow }))!.slow).toHaveLength(MAX_SLOW);
   });
   test("a report too big for the wire sheds rows into rowsDropped and still validates", () => {
-    const fat = Array.from({ length: 80 }, (_, i) => rowOf(ref({ label: `L${i} ` + "word ".repeat(40), name: `n${i}_` + "a".repeat(70), automationId: "b".repeat(80), autocomplete: "c".repeat(70) }), "manual", { ms: 5, round: 1 }, []));
+    const fat = Array.from({ length: 180 }, (_, i) => rowOf(ref({ label: `L${i} ` + "word ".repeat(40), name: `n${i}_` + "a".repeat(70), automationId: "b".repeat(80), autocomplete: "c".repeat(70) }), "manual", { ms: 5, round: 1, fieldIndex: i }, []));
     const rep = buildFillReport(input(fat))!;
     expect(rep).not.toBeNull();
     expect(new TextEncoder().encode(JSON.stringify(rep)).length).toBeLessThanOrEqual(MAX_REPORT_BYTES);
-    expect(rep.rows.length + rep.rowsDropped).toBe(80);
+    expect(rep.rows.length + rep.rowsDropped).toBe(180);
     expect(rep.rowsDropped).toBeGreaterThan(0);
   });
   test("a self-ID row's withheld label survives the build", () => {

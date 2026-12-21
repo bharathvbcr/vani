@@ -367,8 +367,8 @@ public enum ResumeCoveragePresentation {
     public static func sourceLine(_ source: String) -> String {
         switch source {
         case "posting": return "Judged on the posting's keywords."
-        case "jd_keywords": return "Judged on the keywords Opus took from the posting (the posting's own could not be read)."
-        case "posting+jd_keywords": return "Judged on the posting's keywords and the ones Opus took from it."
+        case "jd_keywords": return "Judged on the keywords the tailoring model took from the posting (the posting's own could not be read)."
+        case "posting+jd_keywords": return "Judged on the posting's keywords and the ones the tailoring model took from it."
         case "none": return "No keywords were available to judge."
         default: return "Judged on keywords this app does not recognise (\(ResumeWords.clipped(source, 40)))."
         }

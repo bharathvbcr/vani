@@ -113,10 +113,10 @@ struct ApplyKitView: View {
         Group {
             switch step.state {
             case .done:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.healthy)
                     .accessibilityLabel("Step \(step.number), done")
             case .unavailable:
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     .accessibilityLabel("Step \(step.number), could not be checked")
             case .todo, .manual:
                 Image(systemName: "\(step.number).circle").foregroundStyle(.secondary)
@@ -131,15 +131,15 @@ struct ApplyKitView: View {
         switch step.number {
         case 1:
             if case let .unavailable(why) = step.state {
-                Text("The saved answers could not be read: \(why)").font(.caption).foregroundStyle(.orange)
+                Text("The saved answers could not be read: \(why)").font(.caption).foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             } else if case let .ready(c) = answers {
                 Text(c.line).font(.caption).foregroundStyle(.secondary)
             }
-            Button("Draft an answer with Claude…") { drafting = true }
+            Button("Draft an answer…") { drafting = true }
                 .controlSize(.small)
                 .disabled(model == nil || model?.storeError != nil)
-                .help("Draft a long free-text answer with Claude from this posting, then save it as a review-flagged answer")
+                .help("Draft a long free-text answer from this posting, then save it as a review-flagged answer")
         case 2:
             Text(ApplyKit.resumeNote).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -196,7 +196,7 @@ struct ApplyKitView: View {
             // in use is offered, and a used version the browsers have no copy of is said, not shown as attached.
             if let line = ResumeCardPresentation.applyKitLine(for: tailoredSummary, browserCopy: matched != nil) {
                 Text(verbatim: line).font(.caption)
-                    .foregroundStyle(matched == nil && (tailoredSummary?.used ?? 0) > 0 ? Color.orange : Color.primary)
+                    .foregroundStyle(matched == nil && (tailoredSummary?.used ?? 0) > 0 ? Color.warning : Color.primary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("applykit.tailored")
             }

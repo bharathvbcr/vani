@@ -282,7 +282,7 @@ struct AccessibleCopyButton: View {
             }
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                .foregroundStyle(copied ? .green : .secondary)
+                .foregroundStyle(copied ? SemanticTone.healthy.foreground : Color.secondary)
                 .accessibleHitTarget(minWidth: 28, minHeight: 28)
         }
         .buttonStyle(AccessibleIconButtonStyle(minWidth: 28, minHeight: 28))
@@ -460,6 +460,40 @@ private struct AccessibleFocusRingModifier: ViewModifier {
     }
 }
 
+private struct SemanticForegroundModifier: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    let tone: SemanticTone
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(tone.foreground(for: colorSchemeContrast))
+    }
+}
+
+private struct SemanticSurfaceModifier<S: InsettableShape>: ViewModifier {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.backgroundProminence) private var backgroundProminence
+    let tone: SemanticTone
+    let shape: S
+    let alwaysBordered: Bool
+    let adaptsToSelection: Bool
+
+    func body(content: Content) -> some View {
+        let selected = adaptsToSelection && backgroundProminence == .increased
+        let increased = colorSchemeContrast == .increased
+        let fill: Color = selected ? Color.white.opacity(0.22) : tone.surfaceFill(for: colorSchemeContrast)
+        let stroke: Color = selected ? Color.white.opacity(0.65) : tone.border(for: colorSchemeContrast)
+        let showBorder = selected ? increased : (alwaysBordered || increased)
+
+        content
+            .background(fill, in: shape)
+            .overlay {
+                if showBorder {
+                    shape.strokeBorder(stroke, lineWidth: 1)
+                }
+            }
+    }
+}
+
 /// Runs `body` with `animation` unless Reduce Motion is enabled, in which case
 /// `body` executes immediately without animation.
 @MainActor
@@ -519,6 +553,30 @@ extension View {
     /// child control independently instead of collapsing them via `.combine`.
     func accessibleInteractiveBanner() -> some View {
         accessibilityElement(children: .contain)
+    }
+
+    /// Applies a WCAG-verified `SemanticTone` foreground that automatically deepens to
+    /// >= 7.0:1 when macOS Increase Contrast (`colorSchemeContrast == .increased`) is active.
+    func semanticForeground(_ tone: SemanticTone) -> some View {
+        modifier(SemanticForegroundModifier(tone: tone))
+    }
+
+    /// Paints a contrast-verified tinted surface for `tone` and adds an explicit 1pt border
+    /// whenever `alwaysBordered` is true or macOS Increase Contrast is active. When
+    /// `adaptsToSelection` is true, selected list rows (`backgroundProminence == .increased`)
+    /// preserve their high-contrast white-on-accent treatment.
+    func semanticSurface<S: InsettableShape>(
+        _ tone: SemanticTone,
+        in shape: S,
+        alwaysBordered: Bool = false,
+        adaptsToSelection: Bool = false
+    ) -> some View {
+        modifier(SemanticSurfaceModifier(
+            tone: tone,
+            shape: shape,
+            alwaysBordered: alwaysBordered,
+            adaptsToSelection: adaptsToSelection
+        ))
     }
 }
 

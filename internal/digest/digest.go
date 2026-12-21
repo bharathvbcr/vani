@@ -201,6 +201,9 @@ type Options struct {
 	// without a new sighting. Zero uses pipeline.DefaultPartialFreshnessTTL;
 	// negative disables.
 	PartialFreshnessTTL time.Duration
+	// AbsentDropped is the set of dropped posting keys whose board's clean full
+	// listings have omitted them across their hold window (pipeline.DroppedLiveness).
+	AbsentDropped map[posting.Key]bool
 	// TopOpenMaxAge caps how old (from PostedAt or FirstSeen) a role in
 	// "Top open", or in either "Explore" pool, may be. Zero uses
 	// DefaultTopOpenMaxAge (30 days); negative disables. Undated postings from
@@ -232,6 +235,7 @@ func (o Options) visibility(now time.Time) pipeline.VisibilityOptions {
 		StaleBoards:         o.StaleBoards,
 		WatchedBoards:       o.WatchedBoards,
 		PartialFreshnessTTL: o.PartialFreshnessTTL,
+		AbsentDropped:       o.AbsentDropped,
 	}
 }
 
@@ -371,16 +375,17 @@ func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
 }
 
 // topOpen is up to n roles already digested, still listed, verified active,
-// within maxAge, and not marked (saved roles have their own section; hidden
-// and applied ones are done), by Relevance, then Score, then key
-// (jobinsight.CompareRelevance), with canonical company capping (diverse).
+// within maxAge (with undated postings from AgeNeutral employers exempt), and
+// not marked (saved roles have their own section; hidden and applied ones are
+// done), by Relevance, then Score, then key (jobinsight.CompareRelevance),
+// with canonical company capping (diverse).
 func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []ledger.Record {
 	if n <= 0 {
 		return nil
 	}
 	var out []ledger.Record
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral) {
 			out = append(out, r)
 		}
 	}
@@ -408,19 +413,18 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 
 // explore picks up to belowFold digested roles and up to dropped dropped roles,
 // all unmarked (a marked role is already judged, and a saved one is listed
-// under Saved), verified active, within maxAge (Top open's cap, read the same
-// way: a role older than that is likely filled, and its p_select counts only
-// the roles inside it), and none in skip, each pool ordered by a hash of the
-// date and the key: random to the ranking, the same for a given day. Roles
-// dropped by deterministic user exclusion rules are never sampled into
-// explore:dropped so recall auditing focuses on title and model drops.
+// under Saved), verified active, within maxAge (Top open's cap, with undated
+// postings from AgeNeutral employers exempt: a role older than that is likely
+// filled, and its p_select counts only the roles inside it), not hard-excluded
+// (pipeline.Excluded), and none in skip, each pool ordered by a hash of the
+// date and the key: random to the ranking, the same for a given day.
 func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
-		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral):
+		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None && !pipeline.Excluded(r) && strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+"backend"]) != pipeline.ExcludeBackend && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge, ageNeutral):
+		case r.Status == posting.Dropped && !pipeline.Excluded(r) && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			drop = append(drop, r)
 		}
 	}
@@ -455,52 +459,22 @@ type explored struct {
 	p      float64
 }
 
-// DropClass names why a dropped record was dropped, from its triage
-// annotations (the folded record keeps no event reason): an exclusion drop
-// (at triage or by ApplyExclusions) is "exclude:<field>" via
-// eval.ExclusionDropClass, checked first so earlier model readings are not
-// blamed; otherwise the backend that read it ("title" for a title reading) and
-// the slot of the first drop rule its readings match, as "title:role_fit". It
-// never names the rule's value: rule values can reveal the owner's work
-// authorization (rankconfig.go), and the class reaches the digest and the
-// feedback log. "" for a record that is not dropped.
+// DropClass names why a dropped record was dropped, matching eval.DropClass:
+// "exclude:<field>" for exclusion drops (both ApplyExclusions and
+// EvaluatePostingProtected), "title:<slot>" or "model:<slot>" for rule drops,
+// and "<who>:other" when no rule explains it. It never names a rule's value:
+// rule values can reveal the owner's work authorization (rankconfig.go), and
+// the class reaches the digest and the feedback log. "" for a record that is
+// not dropped.
 func DropClass(r ledger.Record, rules []jobinsight.DropRule) string {
 	if r.Status != posting.Dropped {
 		return ""
 	}
-	if cls, ok := eval.ExclusionDropClass(r); ok {
-		return cls
+	evalRules := make([]eval.DropRule, len(rules))
+	for i, rule := range rules {
+		evalRules[i] = eval.DropRule{Slot: rule.Slot, Values: rule.Values}
 	}
-	backend := token(r.Annotations[ledger.AnnTriagePrefix+"backend"])
-	if backend == "" {
-		backend = "unknown"
-	}
-	for _, rule := range rules {
-		v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+rule.Slot])
-		for _, want := range rule.Values {
-			if v != "" && v == want {
-				if b := token(r.Annotations[ledger.AnnTriagePrefix+rule.Slot+".backend"]); b != "" {
-					backend = b
-				}
-				return backend + ":" + token(rule.Slot)
-			}
-		}
-	}
-	return backend + ":other"
-}
-
-// token keeps the characters of s that are safe in a class name, at most 40.
-func token(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if b.Len() >= 40 {
-			break
-		}
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' || r == '/' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return eval.DropClass(r, evalRules)
 }
 
 // savedWith returns the roles the user saved in Jobs whose posting is still

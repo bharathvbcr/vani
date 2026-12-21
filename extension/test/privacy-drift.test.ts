@@ -165,7 +165,7 @@ describe("privacy manifest and disclosure drift checks", () => {
     expect(manifest.extensionOptionalHostPermissions).toEqual([...OPTIONAL_HOST_PATTERNS]);
   });
 
-  test("all 38 built-in ATS and job-board platforms in internal/posting/posting.go appear in docs/privacy-data-flows.json", () => {
+  test("all 39 built-in ATS and job-board platforms in internal/posting/posting.go appear in docs/privacy-data-flows.json", () => {
     const postingGo = readRepoFile("internal/posting/posting.go");
     const genericCodes = new Set(["fd", "pg", "x"]);
     const codePlatforms = new Set<string>();
@@ -181,8 +181,8 @@ describe("privacy manifest and disclosure drift checks", () => {
       manifest.atsAndJobBoardPlatforms.map((p: { code: string }) => p.code),
     );
 
-    expect(codePlatforms.size).toBe(38);
-    expect(declaredCodes.size).toBe(38);
+    expect(codePlatforms.size).toBe(39);
+    expect(declaredCodes.size).toBe(39);
     for (const code of codePlatforms) {
       expect(declaredCodes.has(code), `ATS/job-board code "${code}" missing from docs/privacy-data-flows.json`).toBe(true);
     }

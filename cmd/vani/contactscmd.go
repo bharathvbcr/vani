@@ -223,7 +223,7 @@ func (e *env) chooseContact(ctx context.Context, f contacts.Field) contacts.Resu
 			return nil, modelErr
 		}
 		if claudeAsk == nil {
-			return nil, errors.New("claude is not available")
+			return nil, errors.New("llm provider is not available")
 		}
 		return claudeAsk, nil
 	}}

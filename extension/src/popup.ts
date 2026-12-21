@@ -27,7 +27,7 @@ import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
 import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
 import type { PortalInfo } from "./portal";
-import type { FormAuditReport } from "./formaudit";
+import { aggregateFormAudits, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { draftStartError, type JobInfo } from "./draft";
 import { UNDRAFTED_NOTE, draftButton, draftEnabled, isDraftOffer } from "./suggest";
@@ -1657,6 +1657,26 @@ function syncCrawlButtons(active: boolean): void {
   }
 }
 
+/** Arm a one-shot saveSearch grant in the background for the active tab before starting `crawlToVani`. */
+async function armPopupSaveSearch(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (tab?.id === undefined) return { ok: false, error: "No active tab to save a search for." };
+  let origin: string | undefined;
+  if (typeof tab.url === "string") {
+    try {
+      const u = new URL(tab.url);
+      if (u.protocol === "https:") origin = u.origin;
+    } catch { /* handled by background */ }
+  }
+  const reply = await bg<{ ok?: boolean; error?: string }>({
+    type: "armSaveSearch",
+    tabId: tab.id,
+    ...(origin === undefined ? {} : { origin }),
+  });
+  if (reply?.ok === true) return { ok: true };
+  return { ok: false, error: reply?.error ?? "Could not authorize saving this search." };
+}
+
 /**
  * Send jobs to Vani, every one, in bounded batches (crawler.ts sendScrape), and say what Vani answered, or
  * why nothing was sent; a failure is shown, never swallowed. `onBatch` names the jobs in flight.
@@ -2002,6 +2022,12 @@ function renderMissedChecklist(audit?: FormAuditReport): void {
     desc.title = m.description;
 
     descWrap.append(icon, desc);
+
+    if (m.reason === "challenge_gate" || m.refIndex < 0) {
+      li.append(descWrap);
+      list.append(li);
+      continue;
+    }
 
     const jump = document.createElement("button");
     jump.className = "sm";
@@ -2353,6 +2379,14 @@ function initScraper(): void {
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
         if (isLinkedInHost(scrapedHost || host) && jobs.some(j => !j.description)) {
+          if (again) {
+            const armed = await armPopupSaveSearch();
+            if (!armed.ok) {
+              if (out) out.textContent = armed.error;
+              status(armed.error, "error");
+              return;
+            }
+          }
           // TO_CONTENT.crawlToVani caps each message at 200 URLs (messages.ts), so saves above 200 jobs
           // run in sequential 200-URL chunks driven by the popup. UX tradeoff: closing the popup during a
           // multi-chunk save stops remaining chunks after the active 200-URL batch completes.
@@ -2407,6 +2441,16 @@ function initScraper(): void {
       const done = busy(crawlBtn, "Starting…");
       try {
         const again = ($("#scraper-save-search") as HTMLInputElement | null)?.checked ?? false;
+        if (again) {
+          const armed = await armPopupSaveSearch();
+          if (!armed.ok) {
+            if (out) out.textContent = armed.error;
+            status(armed.error, "error");
+            toast(armed.error);
+            done();
+            return;
+          }
+        }
         const reply = await sendToTopFrame<{ ok?: boolean; started?: boolean; text?: string; error?: string }>({
           type: "crawlToVani",
           saveSearch: again,
@@ -2880,7 +2924,7 @@ if (providerSelect) {
     const p = parseProvider(providerSelect.value);
     try {
       await chrome.storage.local.set({ [PROVIDER_KEY]: p });
-      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's default"}`);
+      toast(`AI review provider: ${providerSelect.selectedOptions[0]?.text ?? "Vani's configured autofill route"}`);
     } catch (e) {
       toast(`Could not save the AI review provider: ${e instanceof Error ? e.message : String(e)}`);
     }
@@ -3078,6 +3122,31 @@ if (supportCopyDiagBtn) {
       toast("Diagnostics copied.");
     } catch {
       toast("Could not copy diagnostics.");
+    }
+  };
+}
+
+const supportExportBundleBtn = $("#support-export-bundle") as HTMLButtonElement | null;
+const supportExportStatus = $("#support-export-status") as HTMLElement | null;
+if (supportExportBundleBtn) {
+  supportExportBundleBtn.onclick = async () => {
+    const label = supportExportBundleBtn.querySelector("span");
+    const orig = label?.textContent ?? "Export diagnostic bundle";
+    supportExportBundleBtn.disabled = true;
+    if (label) label.textContent = "Exporting...";
+    const show = (msg: string) => {
+      if (supportExportStatus) { supportExportStatus.textContent = msg; supportExportStatus.hidden = false; }
+      toast(msg);
+    };
+    try {
+      const r = await bg<{ dir?: string; path?: string; error?: string }>({ type: "exportDiagnosticBundle" });
+      const dest = !r?.error ? (r?.dir || r?.path) : undefined;
+      show(dest ? `Saved locally: ${dest}` : (r?.error || "Could not export diagnostic bundle."));
+    } catch (e) {
+      show(e instanceof Error ? e.message : String(e));
+    } finally {
+      supportExportBundleBtn.disabled = false;
+      if (label) label.textContent = orig;
     }
   };
 }

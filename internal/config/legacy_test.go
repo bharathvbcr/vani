@@ -210,6 +210,77 @@ func TestShadowOpenRouterNeedsModel(t *testing.T) {
 	}
 }
 
+func TestVendorNeutralDecisionAliases(t *testing.T) {
+	neutralConfig := `{
+  "version": 1,
+  "watchlist": [{"ats": "gh", "token": "acme", "company": "Acme"}],
+  "allowed_hosts": ["boards-api.greenhouse.io", "openrouter.ai"],
+  "schedule": {"daily_at": "08:30", "timezone": "America/Los_Angeles"},
+  "decide": {
+    "openrouter_model": "liquid/d1-ultra",
+    "openrouter_key_env": "OPENROUTER_API_KEY",
+    "daily_usd": {"decision": 0.5, "llm": 10},
+    "shadow": "decision"
+  },
+  "llm": {"provider": "gemini", "model": "m"},
+  "kbmatch": {"backend": "decision"},
+  "devprism": {"binary": "", "tools_hash": ""},
+  "drop_rules": [
+    {"slot": "role_fit", "values": ["mismatch_domain"], "min_decision_prob": 0.9, "min_lappi_score": 0},
+    {"slot": "seniority", "values": ["staff_plus"], "min_decision_prob": 0.9, "min_lappi_score": 0.8}
+  ]
+}`
+	got, err := Parse([]byte(neutralConfig))
+	if err != nil {
+		t.Fatalf("vendor-neutral config refused: %v", err)
+	}
+	want, err := Parse([]byte(strings.Replace(renamedConfig, `"llm": {"provider": "gemini", "model": "m"},`, `"llm": {"provider": "gemini", "model": "m"}, "kbmatch": {"backend": "openrouter"},`, 1)))
+	if err != nil {
+		t.Fatalf("renamed config refused: %v", err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("vendor-neutral and openrouter configs differ:\ngot  %+v\nwant %+v", got, want)
+	}
+	if got.KBMatch.EffectiveBackend() != KBMatchOpenRouter {
+		t.Fatalf("kbmatch effective backend = %q, want %q", got.KBMatch.EffectiveBackend(), KBMatchOpenRouter)
+	}
+
+	// Agreeing aliases load cleanly.
+	agreeDaily := strings.Replace(neutralConfig, `{"decision": 0.5, "llm": 10}`, `{"decision": 0.5, "openrouter": 0.5, "llm": 10}`, 1)
+	if _, err := Parse([]byte(agreeDaily)); err != nil {
+		t.Fatalf("agreeing decision and openrouter daily_usd refused: %v", err)
+	}
+	agreeProb := strings.Replace(neutralConfig, `"min_decision_prob": 0.9,`, `"min_decision_prob": 0.9, "min_openrouter_prob": 0.9,`, 1)
+	if _, err := Parse([]byte(agreeProb)); err != nil {
+		t.Fatalf("agreeing min_decision_prob and min_openrouter_prob refused: %v", err)
+	}
+
+	// Conflicting aliases are rejected.
+	conflicts := []struct{ name, from, to, want string }{
+		{"daily decision vs openrouter", `{"decision": 0.5, "llm": 10}`, `{"decision": 0.5, "openrouter": 0.4, "llm": 10}`, "decide.daily_usd.decision"},
+		{"daily decision vs jev", `{"decision": 0.5, "llm": 10}`, `{"decision": 0.5, "jev": 0.4, "llm": 10}`, "decide.daily_usd.decision"},
+		{"min_decision_prob vs min_openrouter_prob", `"min_decision_prob": 0.9,`, `"min_decision_prob": 0.9, "min_openrouter_prob": 0.95,`, "min_decision_prob"},
+		{"min_decision_prob vs min_jev_prob", `"min_decision_prob": 0.9,`, `"min_decision_prob": 0.9, "min_jev_prob": 0.95,`, "min_decision_prob"},
+	}
+	for _, tc := range conflicts {
+		_, err := Parse([]byte(strings.Replace(neutralConfig, tc.from, tc.to, 1)))
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "differ") {
+			t.Errorf("%s: err = %v, want %q disagreement", tc.name, err, tc.want)
+		}
+	}
+
+	// Unknown fields remain rejected under strict decoding.
+	if _, err := Parse([]byte(strings.Replace(neutralConfig, `{"decision": 0.5, "llm": 10}`, `{"decision": 0.5, "llm": 10, "extra": 1}`, 1))); err == nil || !strings.Contains(err.Error(), "unknown field") {
+		t.Errorf("unknown field in daily_usd: err = %v, want unknown field", err)
+	}
+
+	// Struct-level EffectiveBackend normalizes KBMatchDecision directly too.
+	kb := KBMatch{Backend: KBMatchDecision}
+	if kb.EffectiveBackend() != KBMatchOpenRouter {
+		t.Errorf("KBMatch{Backend: decision}.EffectiveBackend() = %q, want %q", kb.EffectiveBackend(), KBMatchOpenRouter)
+	}
+}
+
 func writeFile(t *testing.T, path, data string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {

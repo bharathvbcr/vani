@@ -313,6 +313,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			continue
 		}
 		seen[p.Key] = true
+		if full {
+			rc.dropped.Sighted(p.Key)
+		}
 		wasGone := full && rc.reopen.sighted(p.Key)
 		hash := p.DescriptionHash()
 		rec, known := l.Get(p.Key)
@@ -585,8 +588,22 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// never ages them, so the two never touch the same record. Both use the
 	// pre-listing clock and open snapshots captured before the listed loop.
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
+	// The absence pass (liveness.go). open is the board's open keys as the
+	// index held them when the board started, before this listing.
+	var open, dropped []posting.Key
+	for _, k := range idx.board(prefix) { // in key order
+		st := idx.info[k].status
+		if !closed(st) {
+			open = append(open, k)
+		} else if st == posting.Dropped {
+			dropped = append(dropped, k)
+		}
+	}
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
+	if err == nil {
+		rc.dropped.update(l, prefix, dropped, seen, now, clock.behind, short != shortNone || a.mass)
+	}
 	return s, reanchors, err
 }
 

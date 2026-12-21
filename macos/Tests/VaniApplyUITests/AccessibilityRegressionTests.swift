@@ -177,7 +177,7 @@ final class AccessibilityRegressionTests: XCTestCase {
             $0.label.hasPrefix("Step 1:")
         }
         let draftButton = step1.first(limit: 50) {
-            $0.role == kAXButtonRole && $0.accessibleName == "Draft an answer with Claude…"
+            $0.role == kAXButtonRole && $0.accessibleName == "Draft an answer…"
         }
         XCTAssertNotNil(draftButton, "Step 1 must expose its button as a separate child, not collapsed via .combine:\n\(applyKit.dump(limit: 80))")
 

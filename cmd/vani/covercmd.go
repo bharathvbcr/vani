@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/cover"
 	"github.com/bharathvbcr/Vani/internal/draft"
 )
@@ -47,15 +48,19 @@ func (e *env) coverConfig(ctx context.Context) (coverWiring, string, error) {
 	if err != nil {
 		return coverWiring{}, codeConfig, err
 	}
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+	if !cfg.ResolveLLMWorkflow(config.WorkflowCover).Configured() {
 		return coverWiring{}, codeConfig, errors.New("cover: no llm provider is configured")
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, workflow: config.WorkflowCover, stateDir: e.stateDir, warn: e.stderr}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return coverWiring{}, codeConfig, err
 	}
-	d, code, err := e.drafterWith(ctx, cfg, p, coverModelTimeout)
+	hasIdentifying, code, err := e.loadIdentifyingMatcher(ctx, cfg, "draft")
+	if err != nil {
+		return coverWiring{}, code, err
+	}
+	d, code, err := e.drafterWithWorkflow(ctx, cfg, config.WorkflowCover, p, coverModelTimeout, hasIdentifying)
 	if err != nil {
 		return coverWiring{}, code, err
 	}

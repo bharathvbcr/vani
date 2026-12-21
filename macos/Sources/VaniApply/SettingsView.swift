@@ -77,7 +77,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Vani (Jobs and Claude drafting)") {
+            Section("Vani (Jobs and drafting)") {
                 PathRow(label: "Vani config", path: $draftConfig, bookmark: $draftConfigBookmark, directory: false)
                 PathRow(label: "Vani state folder", path: $draftState, bookmark: $draftStateBookmark, directory: true)
                 Picker("Anthropic account", selection: $draftAccount) {
@@ -204,7 +204,7 @@ struct SettingsView: View {
                     if exclusions.busy {
                         InlineLoadingStatus("Saving…", font: .caption)
                     } else if exclusions.unsaved {
-                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.problem)
                     } else if exclusions.saved != nil {
                         Label("Saved", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                     }
@@ -230,7 +230,7 @@ struct SettingsView: View {
                     Button("Register again") { model.registerAgent(repair: true) }
                     Button("Open Login Items") { model.openLoginItems() }
                 }
-                Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has Claude draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
+                Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has the configured language model draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -290,7 +290,7 @@ struct SettingsView: View {
                     Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
                 }
                 LabeledContent("Disclosure version", value: "2026-12-14.1")
-                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, OpenRouter decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
+                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

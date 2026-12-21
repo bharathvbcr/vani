@@ -45,6 +45,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/rippling"
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+	"github.com/bharathvbcr/Vani/internal/sources/successfactors"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
 	"github.com/bharathvbcr/Vani/internal/sources/teamtailor"
 	"github.com/bharathvbcr/Vani/internal/sources/tiktok"
@@ -330,6 +331,21 @@ var SourceRegistry = []sourceRegistration{
 				Report: func(b sources.Board, st talentbrew.Stats) {
 					env.w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
 					env.w.noteBoardFetch(b, talentBrewFetch(st))
+				},
+			})
+		},
+	},
+	{
+		ATS:    posting.SuccessFactors,
+		Simple: successfactors.New,
+		Build: func(env sourceBuildEnv) (sources.Source, error) {
+			return successfactors.NewWith(env.deps.Doer, successfactors.Options{
+				Stored:     env.stored,
+				Unusable:   env.unusable,
+				DropListed: env.w.listedDropsFor(env.policy, pipeline.ListedLocationCaps{MissingCountry: true, MayHaveExtraLocations: true, MayBeRemote: true}),
+				Report: func(b sources.Board, st successfactors.Stats) {
+					env.w.warnf("board %s/%s: details %+v", b.ATS, b.Token, st)
+					env.w.noteBoardFetch(b, successFactorsFetch(st))
 				},
 			})
 		},

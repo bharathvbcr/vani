@@ -184,25 +184,25 @@ struct ResumeStudioTopBar: View {
 
     private var chips: some View {
         WrapLayout(spacing: 6) {
-            if editor.isDirty { Chip(text: "Unsaved edits", tint: .orange).help("Fit saves your edits as a new version.") }
-            if let s = editor.sourceWord { Chip(text: s, tint: .secondary) }
-            if let pages = editor.pagesWord { Chip(text: pages, tint: .secondary) }
-            if let fit = editor.fitWord { Chip(text: fit.short, tint: levelColor(fit.level)).help(fit.long) }
+            if editor.isDirty { Chip(text: "Unsaved edits", tone: .warning).help("Fit saves your edits as a new version.") }
+            if let s = editor.sourceWord { Chip(text: s, tone: .neutral) }
+            if let pages = editor.pagesWord { Chip(text: pages, tone: .neutral) }
+            if let fit = editor.fitWord { Chip(text: fit.short, tone: levelTone(fit.level)).help(fit.long) }
             if let el = editor.eligibilityWord {
-                Chip(text: el.short, tint: levelColor(el.level)).help([el.long, editor.eligibilityDetail].compactMap { $0 }.joined(separator: " "))
+                Chip(text: el.short, tone: levelTone(el.level)).help([el.long, editor.eligibilityDetail].compactMap { $0 }.joined(separator: " "))
             }
-            if let cost = editor.costWord { Chip(text: cost, tint: .secondary).help("What the model turns that made this version charged. Unknown is never shown as $0.") }
+            if let cost = editor.costWord { Chip(text: cost, tone: .neutral).help("What the model turns that made this version charged. Unknown is never shown as $0.") }
             if let note = editor.noteLine { Text(verbatim: note).font(.caption).foregroundStyle(.secondary).help(editor.version?.notes.joined(separator: "\n") ?? "") }
         }
     }
 }
 
-private func levelColor(_ level: ResumeCheckLevel) -> Color {
+private func levelTone(_ level: ResumeCheckLevel) -> SemanticTone {
     switch level {
-    case .ok: .green
-    case .caution: .orange
-    case .bad: .red
-    case .notRun: .gray
+    case .ok: .healthy
+    case .caution: .warning
+    case .bad: .problem
+    case .notRun: .neutral
     }
 }
 
@@ -247,11 +247,11 @@ struct ResumeStudioStatus: View {
                 .accessibilityIdentifier("studio.notice")
             }
             ForEach(editor.warnings, id: \.self) { w in
-                Label(w, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+                Label(w, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let note = editor.editNote {
-                Text(verbatim: note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: note).font(.caption).foregroundStyle(.warning).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("studio.editNote")
             }
         }
@@ -287,7 +287,7 @@ struct ResumeStudioStatus: View {
         if let text = ResumeWords.failure(f) {
             VStack(alignment: .leading, spacing: 4) {
                 Label { Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 if let cost = text.costNote { Text(verbatim: cost).font(.caption).fixedSize(horizontal: false, vertical: true) }
                 HStack {
@@ -547,7 +547,7 @@ private struct IssueText: View {
             Image(systemName: issue.blocking ? "exclamationmark.circle.fill" : "info.circle")
         }
         .font(.caption)
-        .foregroundStyle(issue.blocking ? Color.red : Color.orange)
+        .foregroundStyle(issue.blocking ? Color.problem : Color.warning)
         .accessibilityIdentifier("studio.issue")
     }
 }
@@ -671,7 +671,7 @@ private struct BulletRowView: View {
             }
             if row.included, editor.orphanBullets.contains(row.id) {
                 Label(ResumeOrphans.words, systemImage: "text.alignleft")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.warning)
                     .help("rkb's fit report names this bullet: its last line is a single word. The wording is reviewed text, so it cannot be reworded here; swap it, or move it, to change the break.")
                     .accessibilityIdentifier("studio.orphan.\(row.id)")
             }
@@ -724,7 +724,7 @@ private struct SwapPopover: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HighlightedText(text: c.bullet.text, terms: editor.keywordTerms).font(.callout).fixedSize(horizontal: false, vertical: true)
                                 HStack {
-                                    if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                                    if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.warning) }
                                     Spacer()
                                     if c.bullet.follows != nil { Text("continues another bullet").font(.caption2).foregroundStyle(.secondary) }
                                     Button("Add") { editor.addBullet(c.bullet.id, to: place); close() }
@@ -755,12 +755,14 @@ private struct SwapPopover: View {
 
 /// A bullet's text with the posting's keywords it contains set apart.
 struct HighlightedText: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let text: String
     let terms: [String]
 
     var body: some View {
+        let highlightColor = SemanticTone.warning.foreground(for: colorSchemeContrast)
         ResumeKeywordHits.segments(in: text, terms: terms).reduce(Text("")) { acc, run in
-            acc + (run.hit ? Text(verbatim: run.text).bold().foregroundColor(.orange) : Text(verbatim: run.text))
+            acc + (run.hit ? Text(verbatim: run.text).bold().foregroundColor(highlightColor) : Text(verbatim: run.text))
         }
     }
 }
@@ -768,6 +770,7 @@ struct HighlightedText: View {
 // MARK: - Preview
 
 struct ResumePreviewPane: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let editor: ResumeStudioEditor
     /// No PDFKit or WebKit view (the view smoke test: `ImageRenderer` draws only a placeholder for them).
     var flat = false
@@ -819,14 +822,14 @@ struct ResumePreviewPane: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Label("Layout not fitted — Fit to check pages", systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                        .font(.callout.weight(.semibold)).foregroundStyle(SemanticTone.warning.foreground(for: colorSchemeContrast))
                     Spacer()
                     if editor.pdf != nil { Button("Show v\(editor.shownVersion ?? 0) as saved") { editor.showSaved() } }
                 }
                 WrapLayout(spacing: 6) {
                     let lint = ResumeWords.lint(html.checks.lint), figures = ResumeWords.figures(html.checks.figures)
-                    Chip(text: lint.short, tint: levelColor(lint.level)).help(lint.long)
-                    Chip(text: figures.short, tint: levelColor(figures.level)).help(figures.long)
+                    Chip(text: lint.short, tone: levelTone(lint.level)).help(lint.long)
+                    Chip(text: figures.short, tone: levelTone(figures.level)).help(figures.long)
                     ForEach(html.notes, id: \.self) { Text(verbatim: $0).font(.caption).foregroundStyle(.secondary) }
                 }
                 Text("This is how rkb draws the page on screen. The page count and the line breaks are not measured until you Fit.")
@@ -834,13 +837,13 @@ struct ResumePreviewPane: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.12))
+            .semanticSurface(.warning, in: Rectangle())
             .accessibilityIdentifier("studio.unfitted")
         } else if let pdf = editor.pdf {
             HStack {
                 Text("v\(pdf.version) as fitted").font(.caption).foregroundStyle(.secondary)
                 if editor.isDirty {
-                    Text("Your edits are not drawn here. Preview shows them; Fit saves them.").font(.caption).foregroundStyle(.orange)
+                    Text("Your edits are not drawn here. Preview shows them; Fit saves them.").font(.caption).foregroundStyle(.warning)
                 }
                 Spacer()
             }
@@ -870,7 +873,7 @@ struct ResumeStudioFileBar: View {
                 .disabled(!editor.hasPDF || working)
                 .help(editor.hasPDF ? "Open a copy of this version's PDF in Preview." : "This version has no PDF: Fit it first.")
                 .accessibilityIdentifier("studio.openPreview")
-            if let message { Text(verbatim: message).font(.caption).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+            if let message { Text(verbatim: message).font(.caption).foregroundStyle(.warning).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)

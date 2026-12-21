@@ -767,6 +767,24 @@ describe("form audit: aria-pressed toggle buttons", () => {
     expect(after.missedCount).toBe(0);
     expect(after.isReadyToSubmit).toBe(true);
   });
+
+  test("auditForm includes challenge_gate entry and marks isReadyToSubmit false when a gate is active", () => {
+    const filled = document.createElement("input");
+    filled.value = "Jane Doe";
+    const ref = mockRef({ label: "Full Name", required: true }, filled);
+
+    const report = auditForm([ref], {
+      kind: "mfa",
+      provider: "otp",
+      label: "MFA verification",
+      description: "Complete the multi-factor verification prompt on this page before continuing.",
+    });
+    expect(report.isReadyToSubmit).toBe(false);
+    expect(report.missedCount).toBe(1);
+    expect(report.challengeGate?.kind).toBe("mfa");
+    expect(report.missed[0]?.reason).toBe("challenge_gate");
+    expect(report.missed[0]?.refIndex).toBe(-1);
+  });
 });
 
 describe("multi-element isInvalid and portal validation banner audit", () => {

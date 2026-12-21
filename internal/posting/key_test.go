@@ -80,6 +80,8 @@ func TestSearchSiteKeys(t *testing.T) {
 		{ManatalKey, "Performacentric", "RY787VY6", "mn:performacentric:ry787vy6", Manatal},
 		{TikTokKey, "TikTok", "7680987768009754885", "tt:tiktok:7680987768009754885", TikTok},
 		{TalentBrewKey, "Intuit", "102521439872", "tb:intuit:102521439872", TalentBrew},
+		{SuccessFactorsKey, "Seagate", "123456789", "sf:seagate:123456789", SuccessFactors},
+		{SuccessFactorsKey, "AcmeCorp", "98765", "sf:acmecorp:98765", SuccessFactors},
 		{MetaKey, "Meta", "2486789151677735", "mt:meta:2486789151677735", Meta},
 		{JobviteKey, "nutanix", "ohorAfwq", "jv:nutanix:ohor_afwq", Jobvite},
 		{JobviteKey, "nutanix", "ohorafwq", "jv:nutanix:ohorafwq", Jobvite},

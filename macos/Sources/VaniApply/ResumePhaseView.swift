@@ -73,7 +73,7 @@ struct ResumePhaseView: View {
                 Text(verbatim: cost).font(.caption).foregroundStyle(.secondary)
             }
             ForEach(v.notes, id: \.self) { note in
-                Text(verbatim: note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: note).font(.caption).foregroundStyle(.warning).fixedSize(horizontal: false, vertical: true)
             }
             if !v.unverifiedDropped.isEmpty {
                 Text("Left off: a figure the validator does not back (\(v.unverifiedDropped.joined(separator: ", "))).")
@@ -98,7 +98,7 @@ struct ResumePhaseView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Label("v\(version) is in use for this job.", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
+                    .foregroundStyle(.healthy)
                 Spacer()
                 Button("Done") { resume.dismiss() }.accessibilityIdentifier("resume.done")
             }
@@ -117,7 +117,7 @@ struct ResumePhaseView: View {
                 Label {
                     Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 if let cost = text.costNote {
                     Text(verbatim: cost).font(.callout).fixedSize(horizontal: false, vertical: true)

@@ -227,8 +227,9 @@ func TestAutofillProbe(t *testing.T) {
 	var out struct {
 		Providers []autofillProbeRow `json:"providers"`
 	}
-	if err := json.Unmarshal([]byte(stdout), &out); err != nil || len(out.Providers) != 3 {
-		t.Fatalf("%s: %v", stdout, err)
+	wantProviders := config.AutofillProviders()
+	if err := json.Unmarshal([]byte(stdout), &out); err != nil || len(out.Providers) != len(wantProviders) {
+		t.Fatalf("%s: %v (got %d, want %d)", stdout, err, len(out.Providers), len(wantProviders))
 	}
 	cc := out.Providers[0]
 	if cc.Name != "claude-code" || !cc.Default || cc.Available || !strings.Contains(cc.Detail, strconv.Quote(claude)) {
@@ -236,6 +237,13 @@ func TestAutofillProbe(t *testing.T) {
 	}
 	if out.Providers[2].Name != "manvi" {
 		t.Errorf("rows = %+v", out.Providers)
+	}
+	gotNames := make([]string, len(out.Providers))
+	for i, r := range out.Providers {
+		gotNames[i] = r.Name
+	}
+	if strings.Join(gotNames, ",") != strings.Join(wantProviders, ",") {
+		t.Errorf("providers = %v, want %v", gotNames, wantProviders)
 	}
 }
 

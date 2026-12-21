@@ -77,8 +77,8 @@ commands:
                              run a bounded read-only verification probe against a multi-employer
                              job board adapter and update its readiness state
   watchlist add [--json] --ats CODE --token T --company C [--allow-host]
-                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|hm|ro|zr|dc|ad|jz|ic|fd|pg
-                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb)
+                   CODE: gh|lv|ab|wd|az|gg|ap|ef|jb|gm|sr|ib|av|ds|at|mt|jv|oc|rp|wk|rc|pp|bh|ps|bz|tm|hv|hb|mn|tt|tb|sf|hm|ro|zr|dc|ad|jz|ic|fd|pg
+                   [--region eu] (lv) [--board-name N] (ab) [--host H] (wd, oc, ef, jb, av, tb, sf)
                    [--search S]... (wd, oc, az, gg, ap, ef, jb, ib, tt, hm, zr, dc, ad)
                    [--filter name=value]... (az, gg, ap, ef, jb, sr, tt, hm, zr, dc, ad)
                    [--url U] (av, fd, pg) [--link-pattern RE] [--next-pattern RE]
@@ -984,11 +984,17 @@ func (e *env) cmdConfig(args []string) error {
 		err = checkPromptSummary(cfg, e.stateDir, false)
 	}
 	var readiness []sources.BoardReadiness
+	var ai *aiReadiness
 	if err == nil {
 		if note := adzunaKeyNote(cfg.Watchlist, os.Getenv); note != "" {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
 		if note := himalayasKeyNote(cfg.Watchlist, os.Getenv); note != "" {
+			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
+		}
+		r := checkAIReadiness(context.Background(), cfg, os.Getenv, keychainExists)
+		ai = &r
+		for _, note := range aiReadinessNotes(r) {
 			fmt.Fprintf(e.stderr, "vani: note: %s\n", note)
 		}
 		for _, warn := range configCheckReadinessWarnings(cfg.Watchlist, e.stateDir) {
@@ -1001,6 +1007,7 @@ func (e *env) cmdConfig(args []string) error {
 		Boards:       len(cfg.Watchlist),
 		AllowedHosts: len(cfg.AllowedHosts),
 		JobBoards:    readiness,
+		AIReadiness:  ai,
 	}, err, func() {
 		fmt.Fprintf(e.stdout, "ok: %s (%d boards, %d allowed hosts)\n", e.configPath, len(cfg.Watchlist), len(cfg.AllowedHosts))
 	})
@@ -1012,6 +1019,7 @@ type configCheckReply struct {
 	Boards       int                      `json:"boards"`
 	AllowedHosts int                      `json:"allowed_hosts"`
 	JobBoards    []sources.BoardReadiness `json:"job_boards,omitempty"`
+	AIReadiness  *aiReadiness             `json:"ai_readiness,omitempty"`
 }
 
 // daemonClock drives `vani daemon`'s schedule. Tests replace it.

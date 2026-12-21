@@ -302,21 +302,21 @@ func TestChooseFailureScope(t *testing.T) {
 			t.Fatalf("got %+v, want NotRun/decision/model", got)
 		}
 	})
-	t.Run("model_claude_nil", func(t *testing.T) {
+	t.Run("model_llm_nil", func(t *testing.T) {
 		store := &mem{keys: []string{"email"}}
 		route := &ask{rd: decide.SlotReading{Reading: decide.Abstained}}
 		got := Choose(context.Background(), field(), store, route, nil)
-		if got.Status != NotRun || got.Detail != "claude" || got.FailureScope != FailureModel {
-			t.Fatalf("got %+v, want NotRun/claude/model", got)
+		if got.Status != NotRun || got.Detail != "llm" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/llm/model", got)
 		}
 	})
-	t.Run("model_claude_error", func(t *testing.T) {
+	t.Run("model_llm_error", func(t *testing.T) {
 		store := &mem{keys: []string{"email"}}
 		route := &ask{rd: decide.SlotReading{Reading: decide.Abstained}}
 		claude := &ask{err: errors.New("upstream failed")}
 		got := Choose(context.Background(), field(), store, route, claude)
-		if got.Status != NotRun || got.Detail != "claude" || got.FailureScope != FailureModel {
-			t.Fatalf("got %+v, want NotRun/claude/model", got)
+		if got.Status != NotRun || got.Detail != "llm" || got.FailureScope != FailureModel {
+			t.Fatalf("got %+v, want NotRun/llm/model", got)
 		}
 	})
 	t.Run("store_jarvis", func(t *testing.T) {

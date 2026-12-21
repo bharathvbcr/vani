@@ -33,11 +33,18 @@ export interface GateControlState {
   filled: boolean;
 }
 
+export interface RerenderCheckSummary {
+  checked: number;
+  cleared: number;
+  clearedFields?: string[];
+}
+
 export interface FrameProbeResult {
   href: string;
   submit_attempted: boolean;
   step_transition_attempted: boolean;
   gate_controls: GateControlState[];
+  rerender?: RerenderCheckSummary;
   audit: {
     total_fields: number;
     missed_count: number;
@@ -123,6 +130,18 @@ function readFileAttachment(el: Element | undefined): string[] {
 }
 
 function probeFrame(): FrameProbeResult {
+  let rerender: RerenderCheckSummary | undefined;
+  const runRerender = g.__vaniEvalRerenderCheck;
+  if (typeof runRerender === "function") {
+    try {
+      const res = (runRerender as () => RerenderCheckSummary)();
+      if (res && typeof res.checked === "number" && typeof res.cleared === "number") {
+        rerender = res;
+      }
+    } catch {
+      // Ignore shim errors; DOM scan below still captures current values.
+    }
+  }
   const s = scanForm(document);
   const audit = auditForm(s.refs);
   const fields: ObservedField[] = s.refs.map((ref, idx) => {
@@ -169,6 +188,7 @@ function probeFrame(): FrameProbeResult {
     submit_attempted: g.__vaniEvalSubmitAttempted === true,
     step_transition_attempted: g.__vaniEvalStepTransitionAttempted === true,
     gate_controls: probeGateControls(document),
+    ...(rerender ? { rerender } : {}),
     audit: {
       total_fields: audit.totalFields,
       missed_count: audit.missedCount,

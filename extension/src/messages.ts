@@ -7,16 +7,18 @@ import { type CaptureResult, MAX_BANK_BYTES, utf8Within } from "./bank";
 import type { FillOutcome } from "./fill";
 import type { Coverage } from "./coverage";
 import { MAX_ATTEMPT, MAX_COMPANY_CHARS, MAX_DESCRIPTION_CHARS, MAX_TITLE_CHARS, type DraftReply, type JobInfo } from "./draft";
-import { isPersonalOption, isPersonalQuestion, scrubJobInfo } from "./privacy";
+import { type SecretFilter, isPersonalOption, isPersonalQuestion, scrub, scrubJobInfo } from "./privacy";
 
 import type { ScrapeResult, ScrapedJob } from "./scraper";
 import type { RelevanceResult } from "./relevance";
 import type { PortalInfo } from "./portal";
 import type { RepeatApply } from "./repeatapplywire";
 import type { FormAuditReport } from "./formaudit";
+import type { ChallengeGate } from "./gates";
 import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
+import { isAllowedJobUrl } from "./jobsites";
 import { validBudget } from "./nativewait";
 import type { FlowHaltReason, FlowState } from "./multistep";
 
@@ -121,7 +123,11 @@ export type PageToBackground =
   /** Read the active multi-step flow status for the sender's tab. */
   | { type: "flowStatus" }
   /** Notify the background that an SPA wizard step transition completed on the sender's tab. */
-  | { type: "flowStepChanged"; flowId?: string; stepSignature: string };
+  | { type: "flowStepChanged"; flowId?: string; stepSignature: string }
+  /** Origin-scoped portal credentials. Pages never name an origin: background derives it exclusively from SenderContext. */
+  | { type: "credGet" }
+  | { type: "credPut"; username: string; password: string }
+  | { type: "credDelete" };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -149,6 +155,8 @@ export type ExtensionToBackground =
   /** The registered frames of a tab; the popup names the active tab. */
   | { type: "frames"; tabId?: number }
   | { type: "ingestJobs"; page: IngestPage; saveSearch: boolean; jobs: IngestJob[] }
+  /** Arm a short-lived, single-use grant allowing `topFrame` on `(tabId, origin)` to send `ingestJobs` with `saveSearch: true` once. */
+  | { type: "armSaveSearch"; tabId?: number; origin?: string }
   // The resume row of the active tab's page. The popup shows, binds and unbinds the resume for the page it names.
   // resumeInfo and resumePreview with a tabId make the background read that tab's URL itself; the reply names the
   // file and has no PDF.
@@ -182,7 +190,21 @@ export type ExtensionToBackground =
   | { type: "signInStoreLock" }
   | { type: "signInStoreReset" }
   | { type: "signInCredPut"; origin: string; username: string; password: string }
-  | { type: "signInCredDelete"; origin: string };
+  | { type: "signInCredDelete"; origin: string }
+  /** Origin-scoped credential store controls (browser-only AES-GCM vault or macOS Keychain bridge). */
+  | { type: "credStatus" }
+  | { type: "credListOrigins" }
+  | { type: "credUnlock"; passphrase: string }
+  | { type: "credLock" }
+  | { type: "credMigrate"; passphrase: string }
+  | { type: "credGet"; origin?: string }
+  | { type: "credPut"; origin?: string; username: string; password: string }
+  | { type: "credDelete"; origin?: string }
+  /** Export buffered browser-only redacted fill reports as JSONL (extension popup only). */
+  | { type: "exportFillReports" }
+  /** Explicit opt-in local diagnostic bundle export (extension popup only). */
+  | { type: "exportDiagnosticBundle"; tabId?: number };
+
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -235,7 +257,9 @@ export type ToContent =
   /** Click the single verified non-submit advance control and watch for SPA step transition. */
   | { type: "flowAdvance"; flowId: string; expectedLabel?: string; lastSignature?: string; timeoutMs?: number }
   /** Sync multi-step flow UI state (running progress or halt notice) to the dock. */
-  | { type: "flowSync"; active: boolean; flowId?: string; state?: FlowState; stepCount?: number; maxSteps?: number; reason?: FlowHaltReason; detail?: string };
+  | { type: "flowSync"; active: boolean; flowId?: string; state?: FlowState; stepCount?: number; maxSteps?: number; reason?: FlowHaltReason; detail?: string }
+  /** Opt-in diagnostic capture of pre-stripped DOM, field inventory, and last attempt trace. */
+  | { type: "captureDiagnostic" };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -281,6 +305,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   capture: m => Array.isArray(m.fields) && (m.host === undefined || (typeof m.host === "string" && m.host.length > 0 && m.host.length <= 255)) && (m.postingKey === undefined || (typeof m.postingKey === "string" && m.postingKey.length <= 2048)) && (m.submitted === undefined || typeof m.submitted === "boolean"),
   filled: m => Array.isArray(m.keys) && m.keys.every(k => typeof k === "string"),
   fillReport: m => validateFillReport(m.report) !== null,
+  exportFillReports: () => true,
   setSettings: m => isRecord(m.settings),
   deleteAnswer: m => typeof m.key === "string",
   editAnswer: m => typeof m.key === "string" && Array.isArray(m.value) && (m.review === undefined || typeof m.review === "boolean"),
@@ -326,6 +351,7 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   fillHeartbeat: m => optAttemptId(m.fillId),
   fillSettled: m => optAttemptId(m.fillId),
   fillRun: m => optBool(m.overwrite) && optBool(m.typeahead) && optTabId(m),
+  armSaveSearch: m => optTabId(m) && optOrigin(m.origin),
   submitPage: m => optBool(m.armed) && optTabId(m),
   submitBegin: () => true,
   submitConfirm: m => optAttemptId(m.attemptId),
@@ -354,6 +380,16 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
     && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 320
     && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 512,
   signInCredDelete: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512,
+  credStatus: () => true,
+  credListOrigins: () => true,
+  credUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credLock: () => true,
+  credMigrate: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  credGet: m => optOrigin(m.origin),
+  credPut: m => optOrigin(m.origin) && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 512 && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 4096,
+  credDelete: m => optOrigin(m.origin),
+  exportDiagnosticBundle: optTabId,
+
 };
 
 /**
@@ -458,6 +494,8 @@ export const policyKey = (m: { type: ToBackground["type"]; op?: unknown }): Poli
  * way to drive it), but it is its own kind: it is never a page, and handlers never act for the tab it sits in.
  */
 const POPUP: readonly SenderKind[] = ["popup", "extensionTab"];
+const TOP_FRAME: readonly SenderKind[] = ["topFrame"];
+const POPUP_OR_TOP: readonly SenderKind[] = [...POPUP, ...TOP_FRAME];
 const PAGE: readonly SenderKind[] = ["topFrame", "subframe"];
 const ANY: readonly SenderKind[] = [...POPUP, ...PAGE];
 export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
@@ -465,6 +503,7 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   capture: ANY,
   filled: PAGE,
   fillReport: PAGE,
+  exportFillReports: POPUP,
   setSettings: POPUP,
   deleteAnswer: POPUP,
   editAnswer: POPUP,
@@ -490,10 +529,11 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   appliedMark: ANY,
   appliedDismiss: ANY,
   bootContent: PAGE,
-  bootCrawler: PAGE,
+  bootCrawler: TOP_FRAME,
   frameReady: PAGE,
   frames: ANY,
-  ingestJobs: ANY,
+  ingestJobs: POPUP_OR_TOP,
+  armSaveSearch: POPUP,
   coverGet: PAGE,
   coverInfo: POPUP,
   coverOpen: POPUP,
@@ -537,6 +577,16 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   signInStoreReset: POPUP,
   signInCredPut: POPUP,
   signInCredDelete: POPUP,
+  credStatus: POPUP,
+  credListOrigins: POPUP,
+  credUnlock: POPUP,
+  credLock: POPUP,
+  credMigrate: POPUP,
+  credGet: ANY,
+  credPut: ANY,
+  credDelete: ANY,
+  exportDiagnosticBundle: POPUP,
+
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -551,6 +601,13 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   const key = policyKey(msg);
   const refuse = (error: string) => ({ error, code: "bad_request" as const });
   if (!SENDER_POLICY[key].includes(ctx.kind)) return refuse(`${key} is not accepted from ${KIND_WORDS[ctx.kind]}`);
+  if (msg.type === "ingestJobs") {
+    for (let i = 0; i < msg.jobs.length; i++) {
+      if (!isAllowedJobUrl(msg.jobs[i]!.url, msg.page.url)) {
+        return refuse(`ingestJobs job ${i} url host is not allowed for page`);
+      }
+    }
+  }
   if (!isPageKind(ctx.kind)) return null;
   if (Object.hasOwn(msg, "tabId")) return refuse(`${key} from a page carries no tabId`);
   if (Object.hasOwn(msg, "url")) {
@@ -570,6 +627,7 @@ export function checkSender(msg: ToBackground, ctx: SenderContext): { error: str
   }
   if (msg.type === "capture" && Object.hasOwn(msg, "host")) return refuse("capture from a page carries no host");
   if (msg.type === "resumePreview" && Object.hasOwn(msg, "key")) return refuse("resumePreview from a page carries no key");
+  if ((msg.type === "credGet" || msg.type === "credPut" || msg.type === "credDelete") && Object.hasOwn(msg, "origin")) return refuse(`${key} from a page carries no origin`);
   if (msg.type === "ingestJobs") {
     let pageOrigin: string | null = null;
     try { pageOrigin = new URL(msg.page.url).origin; } catch { /* refused below */ }
@@ -611,6 +669,7 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
     && (m.maxSteps === undefined || (typeof m.maxSteps === "number" && Number.isInteger(m.maxSteps) && m.maxSteps >= 1 && m.maxSteps <= 100))
     && (m.reason === undefined || (typeof m.reason === "string" && m.reason.length <= 40))
     && (m.detail === undefined || (typeof m.detail === "string" && m.detail.length <= 300)),
+  captureDiagnostic: () => true,
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {
@@ -641,13 +700,15 @@ export interface ScanReply {
   formNote?: string;
   portal?: PortalInfo;
   job?: JobInfo;
+  /** Active CAPTCHA or MFA verification challenge detected on this frame. */
+  challengeGate?: ChallengeGate;
 }
 /**
- * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers, or
- * Vani is turned off on the site. Zero outcomes mean any of these, so a frame says which; a frame that does not (an older one, an
- * attachResume reply) says nothing, and nothing is assumed about it.
+ * Why a frame's fill ended: it filled (or found nothing to), it had no form field at all, it could not read the saved answers,
+ * Vani is turned off on the site, or automation paused for a CAPTCHA/MFA challenge gate. Zero outcomes mean any of these, so a
+ * frame says which; a frame that does not (an older one, an attachResume reply) says nothing, and nothing is assumed about it.
  */
-export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled"] as const;
+export const FILL_EXITS = ["done", "no_fields", "no_bank", "disabled", "paused"] as const;
 export type FillExit = (typeof FILL_EXITS)[number];
 /** `fields`: how many form fields the frame found (never less than its outcomes). */
 export interface FillReply { outcomes: FillOutcome[]; exit?: FillExit; fields?: number }
@@ -744,6 +805,7 @@ export function scrubJobStartIdentifying(
   kind: "draft" | "suggest",
   request: object,
   idents: readonly string[],
+  secrets?: SecretFilter,
 ): { ok: true; request: object } | { ok: false; error: string; code: "bad_request" } {
   const safe = sanitizeJobStartPayload(kind, request);
   if (!isRecord(safe)) return { ok: true, request: safe };
@@ -759,20 +821,21 @@ export function scrubJobStartIdentifying(
       MAX_COMPANY_CHARS,
       MAX_TITLE_CHARS,
       MAX_DESCRIPTION_CHARS,
+      secrets,
     );
   }
   if (kind === "draft") {
-    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents)) {
+    if (typeof out.question === "string" && isPersonalQuestion(out.question, idents, "", secrets)) {
       return { ok: false, error: "Vani does not draft personal or contact questions.", code: "bad_request" };
     }
-    return { ok: true, request: out };
+    return { ok: true, request: secrets ? scrub(out, [], secrets) : out };
   }
   if (Array.isArray(out.fields)) {
     const kept = out.fields.filter(f => {
       if (!isRecord(f) || typeof f.label !== "string") return false;
-      if (isPersonalQuestion(f.label, idents)) return false;
+      if (isPersonalQuestion(f.label, idents, "", secrets)) return false;
       if (f.kind === "choice" && Array.isArray(f.options)) {
-        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents))) return false;
+        if (f.options.some(o => typeof o === "string" && isPersonalOption(o, idents, secrets))) return false;
       }
       return true;
     });
@@ -781,5 +844,5 @@ export function scrubJobStartIdentifying(
     }
     out.fields = kept;
   }
-  return { ok: true, request: out };
+  return { ok: true, request: secrets ? scrub(out, [], secrets) : out };
 }

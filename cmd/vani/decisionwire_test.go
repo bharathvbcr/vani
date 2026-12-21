@@ -225,24 +225,52 @@ func TestEveryQuestionFitsEachProvidersLimits(t *testing.T) {
 	}
 }
 
-// The Mac app reads each provider's key from the same Keychain item and hands
-// it over in the same variable vani reads first (Drafting.swift's
-// Keychain/ModelKeyRoute); a rename on one side alone would launch every vani
-// keyless.
+// The Mac app reads each provider's key from the same Keychain item
+// (Drafting.swift's Keychain) and routes its environment variable through
+// `vani config models` (ModelSwitch.swift's decisionKeyRoute); a rename on
+// either side alone would launch every vani keyless.
 func TestSwiftKeyRoutesMatchTheProviderTable(t *testing.T) {
-	src, err := os.ReadFile("../../macos/Sources/VaniApplyKit/Drafting.swift")
+	draftingSrc, err := os.ReadFile("../../macos/Sources/VaniApplyKit/Drafting.swift")
 	if err != nil {
 		t.Fatalf("the Swift launcher could not be read, so the routes were not compared: %v", err)
 	}
-	for _, p := range config.DecisionProviders() {
-		env := "OPENROUTER_API_KEY"
-		if len(p.KeyEnvs) > 0 {
-			env = p.KeyEnvs[0]
+	modelSwitchSrc, err := os.ReadFile("../../macos/Sources/VaniApplyKit/ModelSwitch.swift")
+	if err != nil {
+		t.Fatalf("ModelSwitch.swift could not be read, so the routes were not compared: %v", err)
+	}
+	for _, want := range []string{`"keychain_service"`, `"key_envs"`, "decisionKeyRoute", `"OPENROUTER_API_KEY"`} {
+		if !strings.Contains(string(modelSwitchSrc), want) {
+			t.Errorf("ModelSwitch.swift does not name %s", want)
 		}
-		for _, want := range []string{`"` + p.KeychainService + `"`, `"` + env + `"`} {
-			if !strings.Contains(string(src), want) {
-				t.Errorf("%s: Drafting.swift does not name %s", p.ID, want)
-			}
+	}
+	if !strings.Contains(string(draftingSrc), "decisionKeyRoute") {
+		t.Errorf("Drafting.swift does not route decision keys via decisionKeyRoute")
+	}
+
+	reply := modelsOf(config.Default())
+	byID := make(map[string]decisionChoice, len(reply.Decision.Choices))
+	for _, c := range reply.Decision.Choices {
+		byID[c.ID] = c
+	}
+	for _, p := range config.DecisionProviders() {
+		service := `"` + p.KeychainService + `"`
+		if !strings.Contains(string(draftingSrc), service) {
+			t.Errorf("%s: Drafting.swift does not name %s", p.ID, service)
+		}
+		choice, ok := byID[p.ID]
+		if !ok {
+			t.Errorf("%s: missing from modelsOf decision choices", p.ID)
+			continue
+		}
+		if choice.KeychainService != p.KeychainService {
+			t.Errorf("%s: modelsOf keychain_service = %q, want %q", p.ID, choice.KeychainService, p.KeychainService)
+		}
+		wantEnv := "OPENROUTER_API_KEY"
+		if len(p.KeyEnvs) > 0 {
+			wantEnv = p.KeyEnvs[0]
+		}
+		if len(choice.KeyEnvs) == 0 || choice.KeyEnvs[0] != wantEnv {
+			t.Errorf("%s: modelsOf key_envs = %v, want first %q", p.ID, choice.KeyEnvs, wantEnv)
 		}
 	}
 }

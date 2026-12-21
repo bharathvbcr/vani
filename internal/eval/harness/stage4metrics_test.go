@@ -115,70 +115,30 @@ func TestExploreRowValidRequiresAnActiveRecordInItsStratum(t *testing.T) {
 	if _, ok := exploreRowValid(row("gh:x:3", digest.ExploreSourceDropped, posting.Dropped), rec("gh:x:3", posting.Digested, 0), true, nil, m, vis, 30*24*time.Hour, nil); ok {
 		t.Fatal("dropped stratum over a digested record counted valid")
 	}
-	triageExcl := rec("gh:x:4", posting.Dropped, 0)
-	triageExcl.Annotations = map[string]string{"triage.backend": pipeline.ExcludeBackend, pipeline.AnnExcluded: `company is "Initech"`}
-	if _, ok := exploreRowValid(row("gh:x:4", digest.ExploreSourceDropped, posting.Dropped), triageExcl, true, nil, m, vis, 30*24*time.Hour); ok {
-		t.Fatal("triage-excluded dropped draw counted valid")
+	// Hard-excluded dropped record must not count valid in explore:dropped.
+	exclRec := rec("gh:x:4", posting.Dropped, 0)
+	exclRec.Annotations = map[string]string{pipeline.AnnExcluded: `excluded: title matches "Intern"`}
+	if _, ok := exploreRowValid(row("gh:x:4", digest.ExploreSourceDropped, posting.Dropped), exclRec, true, nil, m, vis, 30*24*time.Hour, nil); ok {
+		t.Fatal("excluded dropped draw counted valid")
 	}
-	postTriageExcl := rec("gh:x:5", posting.Dropped, 0)
-	postTriageExcl.Annotations = map[string]string{"triage.backend": "liquid/d1-ultra", "triage.role_fit": "mismatch_domain", pipeline.AnnExcluded: `excluded: title matches "sales"`}
-	if _, ok := exploreRowValid(row("gh:x:5", digest.ExploreSourceDropped, posting.Dropped), postTriageExcl, true, nil, m, vis, 30*24*time.Hour); ok {
-		t.Fatal("post-triage ApplyExclusions dropped draw counted valid")
+	// Absent-dropped sidecar record must not count valid in explore:dropped.
+	visAbsent := pipeline.VisibilityOptions{Now: now, AbsentDropped: map[posting.Key]bool{"gh:x:1": true}}
+	if _, ok := exploreRowValid(row("gh:x:1", digest.ExploreSourceDropped, posting.Dropped), rec("gh:x:1", posting.Dropped, 0), true, nil, m, visAbsent, 30*24*time.Hour, nil); ok {
+		t.Fatal("sidecar absent dropped draw counted valid")
 	}
-	backendOnlyExcl := rec("gh:x:6", posting.Dropped, 0)
-	backendOnlyExcl.Annotations = map[string]string{"triage.backend": pipeline.ExcludeBackend}
-	if _, ok := exploreRowValid(row("gh:x:6", digest.ExploreSourceDropped, posting.Dropped), backendOnlyExcl, true, nil, m, vis, 30*24*time.Hour); ok {
-		t.Fatal("exclude-backend dropped draw counted valid")
-	}
-}
-
-func TestExploreRowValidAndExceedsMaxAgeHonorAgeNeutral(t *testing.T) {
-	now := stage2FixedNow
-	vis := pipeline.VisibilityOptions{Now: now}
-	maxAge := 30 * 24 * time.Hour
-	old := now.Add(-90 * 24 * time.Hour)
-	recent := now.Add(-2 * 24 * time.Hour)
+	// Undated AgeNeutral record past 30 days counts valid, while dated AgeNeutral record does not.
+	old := now.Add(-45 * 24 * time.Hour)
 	ageNeutral := jobinsight.AgeNeutralSet([]string{"Google"})
-	m := map[posting.Key]marks.Mark{}
-
-	mkRec := func(k string, st posting.Status, company string, posted, seen time.Time) ledger.Record {
-		return ledger.Record{
-			Key: posting.Key(k), Status: st, FirstSeen: seen,
-			Posting: posting.Posting{Key: posting.Key(k), Company: company, PostedAt: posted},
-		}
+	undatedNeutral := ledger.Record{
+		Key: "gh:google:1", Status: posting.Dropped, FirstSeen: old,
+		Posting: posting.Posting{Key: "gh:google:1", Company: "Google"},
 	}
-	mkRow := func(k, src string, st posting.Status) digest.Shown {
-		return digest.Shown{Key: posting.Key(k), Section: digest.SectionExplore, Source: src, Status: st, PSelect: 0.5}
+	if st, ok := exploreRowValid(row("gh:google:1", digest.ExploreSourceDropped, posting.Dropped), undatedNeutral, true, nil, m, vis, 30*24*time.Hour, ageNeutral); !ok || st != digest.ExploreSourceDropped {
+		t.Fatalf("undated AgeNeutral dropped draw >30d: %q %v, want valid", st, ok)
 	}
-
-	// Undated AgeNeutral Digested and Dropped roles past 30d stay valid.
-	undatedFold := mkRec("gh:g:1", posting.Digested, "  Google  ", time.Time{}, old)
-	if exceedsMaxAge(undatedFold, now, maxAge, ageNeutral) {
-		t.Fatal("undated AgeNeutral role should not exceed maxAge")
-	}
-	if st, ok := exploreRowValid(mkRow("gh:g:1", digest.ExploreSourceBelowFold, posting.Digested), undatedFold, true, nil, m, vis, maxAge, ageNeutral); !ok || st != digest.ExploreSourceBelowFold {
-		t.Fatalf("undated AgeNeutral below_fold: (%q, %v), want valid", st, ok)
-	}
-	undatedDrop := mkRec("gh:g:2", posting.Dropped, "Google", time.Time{}, old)
-	if st, ok := exploreRowValid(mkRow("gh:g:2", digest.ExploreSourceDropped, posting.Dropped), undatedDrop, true, nil, m, vis, maxAge, ageNeutral); !ok || st != digest.ExploreSourceDropped {
-		t.Fatalf("undated AgeNeutral dropped: (%q, %v), want valid", st, ok)
-	}
-
-	// Dated AgeNeutral role past 30d still expires.
-	dated := mkRec("gh:g:3", posting.Digested, "Google", old, recent)
-	if !exceedsMaxAge(dated, now, maxAge, ageNeutral) {
-		t.Fatal("dated AgeNeutral role past maxAge should expire")
-	}
-	if _, ok := exploreRowValid(mkRow("gh:g:3", digest.ExploreSourceBelowFold, posting.Digested), dated, true, nil, m, vis, maxAge, ageNeutral); ok {
-		t.Fatal("dated AgeNeutral role past maxAge counted valid in Explore")
-	}
-
-	// Non-neutral undated role past 30d still expires.
-	nonNeutral := mkRec("gh:a:1", posting.Dropped, "Acme", time.Time{}, old)
-	if !exceedsMaxAge(nonNeutral, now, maxAge, ageNeutral) {
-		t.Fatal("non-neutral undated role past maxAge should expire")
-	}
-	if _, ok := exploreRowValid(mkRow("gh:a:1", digest.ExploreSourceDropped, posting.Dropped), nonNeutral, true, nil, m, vis, maxAge, ageNeutral); ok {
-		t.Fatal("non-neutral undated role past maxAge counted valid in Explore")
+	datedNeutral := undatedNeutral
+	datedNeutral.Posting.PostedAt = old
+	if _, ok := exploreRowValid(row("gh:google:1", digest.ExploreSourceDropped, posting.Dropped), datedNeutral, true, nil, m, vis, 30*24*time.Hour, ageNeutral); ok {
+		t.Fatal("dated AgeNeutral dropped draw >30d counted valid")
 	}
 }

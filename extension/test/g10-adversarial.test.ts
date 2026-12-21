@@ -104,6 +104,9 @@ describe("adversarial: sender shapes", () => {
     signInStoreLock: {}, signInStoreReset: {},
     signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
     signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
+    credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
+    credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
+    credMigrate: { passphrase: "correct horse battery staple" },
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {

@@ -58,6 +58,10 @@ var (
 	// mirroring internal/sources/talentbrew.jobPath.
 	talentBrewJobPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9%._~-]{1,1000})/([0-9]{1,10})/([0-9]{1,20})$`)
 
+	// successFactorsCSBJobPath matches SAP SuccessFactors CSB job detail URLs
+	// on a site's own host: /job/{slug}/{id}/.
+	successFactorsCSBJobPath = regexp.MustCompile(`^/job/([A-Za-z0-9%._~-]{1,1000})/([A-Za-z0-9._-]{1,64})/?$`)
+
 	errBodyTooLarge = errors.New("site: response body exceeds size limit")
 )
 
@@ -644,11 +648,21 @@ func matchStructuredBoard(u *url.URL, domain string) (sources.Board, bool) {
 	}
 
 	// TalentBrew job URLs on domain: /job/{city}/{title}/{company_id}/{job_id}.
+	// SAP SuccessFactors CSB job URLs on domain: /job/{slug}/{id}/.
 	if strings.EqualFold(host, domain) {
 		if m := talentBrewJobPath.FindStringSubmatch(u.EscapedPath()); m != nil {
 			if strings.Trim(m[1], ".") != "" && strings.Trim(m[2], ".") != "" {
 				return sources.Board{
 					ATS:   posting.TalentBrew,
+					Token: hostSlug(domain),
+					Host:  domain,
+				}, true
+			}
+		}
+		if m := successFactorsCSBJobPath.FindStringSubmatch(u.EscapedPath()); m != nil {
+			if strings.Trim(m[1], ".") != "" && strings.Trim(m[2], ".") != "" && hasDigit(m[2]) {
+				return sources.Board{
+					ATS:   posting.SuccessFactors,
 					Token: hostSlug(domain),
 					Host:  domain,
 				}, true
@@ -1085,4 +1099,13 @@ func cleanLine(s string, maxRunes int) string {
 		s = string([]rune(s)[:maxRunes])
 	}
 	return strings.TrimSpace(s)
+}
+
+func hasDigit(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= '0' && s[i] <= '9' {
+			return true
+		}
+	}
+	return false
 }

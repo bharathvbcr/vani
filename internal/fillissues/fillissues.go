@@ -29,7 +29,7 @@ const (
 	// MaxFileBytes bounds one log file: a larger one is refused, never read in part.
 	MaxFileBytes = 4 << 20
 	// MaxLineBytes bounds one line: a longer one is counted as skipped.
-	MaxLineBytes = 64 << 10
+	MaxLineBytes = 128 << 10
 	// maxScanSamples caps the scan problems listed per host; the count is always whole.
 	maxScanSamples = 10
 	// maxFiles is how many generations Read accepts (the current file and the rotated one).
@@ -51,10 +51,16 @@ type Row struct {
 	AutomationID string `json:"automationId"`
 	Autocomplete string `json:"autocomplete"`
 	// Via, Band, Detail and MS are not part of what makes two rows the same issue; they are counted per issue.
-	Via    string `json:"via"`
-	Band   string `json:"band"`
-	Detail string `json:"detail"`
-	MS     *int   `json:"ms"`
+	Via        string `json:"via,omitempty"`
+	Band       string `json:"band,omitempty"`
+	Detail     string `json:"detail,omitempty"`
+	MS         *int   `json:"ms,omitempty"`
+	Required   bool   `json:"required,omitempty"`
+	Options    int    `json:"options,omitempty"`
+	Round      *int   `json:"round,omitempty"`
+	Section    string `json:"section,omitempty"`
+	EntryIndex *int   `json:"entryIndex,omitempty"`
+	FieldIndex *int   `json:"fieldIndex,omitempty"`
 }
 
 // sanitizeRow defensively blanks identifying text and attributes on any non-standard row so
@@ -65,6 +71,7 @@ func sanitizeRow(r *Row) {
 		r.Name = ""
 		r.AutomationID = ""
 		r.Autocomplete = ""
+		r.Section = ""
 	}
 }
 
@@ -220,22 +227,43 @@ type Submit struct {
 	PostClickMissed *int   `json:"postClickMissed,omitempty"`
 }
 
+// RoundDetail is one v2 fill round's scan and mutation summary (fillreportwire.ts RoundDetail).
+type RoundDetail struct {
+	Scanned  int    `json:"scanned"`
+	Untried  int    `json:"untried"`
+	Filled   int    `json:"filled"`
+	Mutated  bool   `json:"mutated"`
+	Stop     string `json:"stop,omitempty"`
+	FillMs   int    `json:"fillMs"`
+	SettleMs int    `json:"settleMs"`
+}
+
+// FrameTopology is the v2 frame and shadow root summary (fillreportwire.ts FrameTopology).
+type FrameTopology struct {
+	Frames      int `json:"frames"`
+	CrossOrigin int `json:"crossOrigin"`
+	ShadowRoots int `json:"shadowRoots"`
+}
+
 // Report is the report as stored (fillreportwire.ts FillReport).
 type Report struct {
-	V           int      `json:"v"`
-	Trigger     string   `json:"trigger"`
-	Exit        string   `json:"exit"`
-	Portal      string   `json:"portal"`
-	Scan        Scan     `json:"scan"`
-	Filled      int      `json:"filled"`
-	RowsDropped int      `json:"rowsDropped"`
-	Rows        []Row    `json:"rows"`
-	MS          *MS      `json:"ms"`
-	Meaning     *Meaning `json:"meaning"`
-	Calls       *Calls   `json:"calls"`
-	Slow        []Slow   `json:"slow"`
-	Error       *ErrInfo `json:"error"`
-	Submit      *Submit  `json:"submit,omitempty"`
+	V             int            `json:"v"`
+	Trigger       string         `json:"trigger"`
+	Exit          string         `json:"exit"`
+	Portal        string         `json:"portal"`
+	Scan          Scan           `json:"scan"`
+	Filled        int            `json:"filled"`
+	RowsDropped   int            `json:"rowsDropped"`
+	Rows          []Row          `json:"rows"`
+	MS            *MS            `json:"ms"`
+	Meaning       *Meaning       `json:"meaning"`
+	Calls         *Calls         `json:"calls"`
+	Slow          []Slow         `json:"slow"`
+	Error         *ErrInfo       `json:"error"`
+	Submit        *Submit        `json:"submit,omitempty"`
+	AttemptID     string         `json:"attemptId,omitempty"`
+	RoundsDetail  []RoundDetail  `json:"roundsDetail,omitempty"`
+	FrameTopology *FrameTopology `json:"frameTopology,omitempty"`
 }
 
 // Line is one line of the log: the report and what the background stamped on it.
@@ -331,7 +359,7 @@ func (l *Log) parse(data []byte) {
 			continue
 		}
 		var ln Line
-		if err := json.Unmarshal(raw, &ln); err != nil || ln.Host == "" || ln.Report.V != 1 || ln.Report.Trigger == "" {
+		if err := json.Unmarshal(raw, &ln); err != nil || ln.Host == "" || (ln.Report.V != 1 && ln.Report.V != 2) || ln.Report.Trigger == "" {
 			l.Skipped++
 			continue
 		}
@@ -357,6 +385,60 @@ type Options struct {
 	Limit int
 	// All also lists the issues a later capture has answered (AnsweredSince); by default they are counted, not listed.
 	All bool
+	// Inventory includes the redacted v2 field inventory (including filled and has_value rows) per host.
+	Inventory bool
+}
+
+// InventoryEntry is one redacted field entry observed across reports on a host (shown with Options.Inventory).
+type InventoryEntry struct {
+	Trigger      string `json:"trigger"`
+	Reason       string `json:"reason"`
+	Kind         string `json:"kind"`
+	Widget       string `json:"widget"`
+	Cls          string `json:"cls"`
+	Label        string `json:"label"`
+	Name         string `json:"name"`
+	AutomationID string `json:"automation_id"`
+	Section      string `json:"section,omitempty"`
+	EntryIndex   *int   `json:"entry_index,omitempty"`
+	Count        int    `json:"count"`
+	LastAt       string `json:"last_at"`
+
+	last time.Time
+}
+
+// AttemptEvent is one report belonging to a correlated fill attempt (InspectAttempt).
+type AttemptEvent struct {
+	At            string         `json:"at"`
+	Host          string         `json:"host"`
+	TopHost       string         `json:"top_host"`
+	Portal        string         `json:"portal"`
+	Version       string         `json:"version"`
+	Build         string         `json:"build"`
+	Source        string         `json:"source,omitempty"`
+	V             int            `json:"v"`
+	Trigger       string         `json:"trigger"`
+	Exit          string         `json:"exit"`
+	Scan          Scan           `json:"scan"`
+	Filled        int            `json:"filled"`
+	RowsDropped   int            `json:"rows_dropped"`
+	RoundsDetail  []RoundDetail  `json:"rounds_detail,omitempty"`
+	FrameTopology *FrameTopology `json:"frame_topology,omitempty"`
+	Submit        *Submit        `json:"submit,omitempty"`
+	Error         *ErrInfo       `json:"error,omitempty"`
+	Rows          []Row          `json:"rows"`
+
+	when time.Time
+}
+
+// AttemptResult groups all events carrying a specific attemptId in chronological order.
+type AttemptResult struct {
+	AttemptID string         `json:"attempt_id"`
+	Lines     int            `json:"lines"`
+	Skipped   int            `json:"skipped"`
+	Reports   int            `json:"reports"`
+	Matched   int            `json:"matched"`
+	Events    []AttemptEvent `json:"events"`
 }
 
 // Issue is one kind of field a fill left on one host, counted once per report that has it.
@@ -536,10 +618,12 @@ type Host struct {
 	IssuesTotal  int           `json:"issues_total"`
 	IssuesHidden int           `json:"issues_hidden"`
 	// IssuesAnswered counts the issues a later capture answered that were left out of Issues (and of IssuesTotal); 0 with Options.All.
-	IssuesAnswered int          `json:"issues_answered"`
-	Errors         []ErrorGroup `json:"errors"`
-	ErrorsTotal    int          `json:"errors_total"`
-	ErrorsHidden   int          `json:"errors_hidden"`
+	IssuesAnswered int              `json:"issues_answered"`
+	Errors         []ErrorGroup     `json:"errors"`
+	ErrorsTotal    int              `json:"errors_total"`
+	ErrorsHidden   int              `json:"errors_hidden"`
+	Inventory      []InventoryEntry `json:"inventory,omitempty"`
+	InventoryTotal int              `json:"inventory_total,omitempty"`
 
 	lastWhen time.Time
 }
@@ -564,6 +648,12 @@ type Result struct {
 }
 
 type issueKey struct{ trigger, reason, kind, widget, cls, label, name, automationID string }
+
+type invKey struct {
+	trigger, reason, kind, widget, cls, label, name, automationID, section string
+	hasEntry                                                               bool
+	entryIndex                                                             int
+}
 
 type errKey struct{ name, message, at string }
 
@@ -608,6 +698,7 @@ type hostAcc struct {
 	over    []int
 	host    Host
 	issues  map[issueKey]*Issue
+	inv     map[invKey]*InventoryEntry
 	errs    map[errKey]*ErrorGroup
 	reps    []repInfo
 	total   []int
@@ -740,10 +831,10 @@ func Aggregate(l *Log, opt Options) Result {
 		k := [2]string{portal, ln.Host}
 		a := accs[k]
 		if a == nil {
-			a = &hostAcc{host: Host{Host: ln.Host, Exits: map[string]int{}, Triggers: map[string]int{}}, issues: map[issueKey]*Issue{}, errs: map[errKey]*ErrorGroup{}}
+			a = &hostAcc{host: Host{Host: ln.Host, Exits: map[string]int{}, Triggers: map[string]int{}}, issues: map[issueKey]*Issue{}, inv: map[invKey]*InventoryEntry{}, errs: map[errKey]*ErrorGroup{}}
 			accs[k] = a
 		}
-		a.add(ln)
+		a.add(ln, opt.Inventory)
 	}
 	byPortal := map[string]*Portal{}
 	for k, a := range accs {
@@ -752,7 +843,7 @@ func Aggregate(l *Log, opt Options) Result {
 			p = &Portal{Portal: k[0], Hosts: []Host{}}
 			byPortal[k[0]] = p
 		}
-		h := a.finish(opt.Limit, opt.All)
+		h := a.finish(opt.Limit, opt.All, opt.Inventory)
 		p.Reports += h.Reports
 		p.Hosts = append(p.Hosts, h)
 	}
@@ -774,7 +865,59 @@ func Aggregate(l *Log, opt Options) Result {
 	return res
 }
 
-func (a *hostAcc) add(ln *Line) {
+// InspectAttempt returns all log events matching attemptID (and optional host/portal filters) in chronological order.
+func InspectAttempt(l *Log, attemptID string, opt Options) AttemptResult {
+	res := AttemptResult{AttemptID: attemptID, Lines: l.Total, Skipped: l.Skipped, Reports: len(l.Lines), Events: []AttemptEvent{}}
+	if attemptID == "" {
+		return res
+	}
+	for i := range l.Lines {
+		ln := &l.Lines[i]
+		if ln.Report.AttemptID != attemptID {
+			continue
+		}
+		portal := effectivePortal(ln)
+		if opt.Portal != "" && portal != opt.Portal {
+			continue
+		}
+		if opt.Host != "" && ln.Host != opt.Host && ln.TopHost != opt.Host {
+			continue
+		}
+		rows := make([]Row, len(ln.Report.Rows))
+		for j, row := range ln.Report.Rows {
+			sanitizeRow(&row)
+			rows[j] = row
+		}
+		res.Matched++
+		res.Events = append(res.Events, AttemptEvent{
+			At:            ln.At,
+			Host:          ln.Host,
+			TopHost:       ln.TopHost,
+			Portal:        portal,
+			Version:       ln.Version,
+			Build:         ln.Build,
+			Source:        ln.Source,
+			V:             ln.Report.V,
+			Trigger:       ln.Report.Trigger,
+			Exit:          ln.Report.Exit,
+			Scan:          ln.Report.Scan,
+			Filled:        ln.Report.Filled,
+			RowsDropped:   ln.Report.RowsDropped,
+			RoundsDetail:  slices.Clone(ln.Report.RoundsDetail),
+			FrameTopology: ln.Report.FrameTopology,
+			Submit:        ln.Report.Submit,
+			Error:         ln.Report.Error,
+			Rows:          rows,
+			when:          ln.when,
+		})
+	}
+	slices.SortStableFunc(res.Events, func(x, y AttemptEvent) int {
+		return x.when.Compare(y.when)
+	})
+	return res
+}
+
+func (a *hostAcc) add(ln *Line, wantInventory bool) {
 	h := &a.host
 	r := &ln.Report
 	h.Reports++
@@ -871,6 +1014,29 @@ func (a *hostAcc) add(ln *Line) {
 	rep := repInfo{trigger: r.Trigger, build: ln.Build, version: ln.Version, keys: map[issueKey]struct{}{}, examined: examinedForm(r)}
 	for _, row := range r.Rows {
 		sanitizeRow(&row)
+		if wantInventory {
+			ik := invKey{trigger: r.Trigger, reason: row.Reason, kind: row.Kind, widget: row.Widget, cls: row.Cls, label: row.Label, name: row.Name, automationID: row.AutomationID, section: row.Section}
+			if row.EntryIndex != nil {
+				ik.hasEntry, ik.entryIndex = true, *row.EntryIndex
+			}
+			ie := a.inv[ik]
+			if ie == nil {
+				ie = &InventoryEntry{Trigger: ik.trigger, Reason: ik.reason, Kind: ik.kind, Widget: ik.widget, Cls: ik.cls, Label: ik.label, Name: ik.name, AutomationID: ik.automationID, Section: ik.section}
+				if row.EntryIndex != nil {
+					v := *row.EntryIndex
+					ie.EntryIndex = &v
+				}
+				a.inv[ik] = ie
+			}
+			ie.Count++
+			if ie.last.IsZero() || !ln.when.Before(ie.last) {
+				ie.last, ie.LastAt = ln.when, ln.At
+			}
+		}
+		if row.Reason == "filled" || row.Reason == "has_value" {
+			// v2 inventory rows are not failure issues; default aggregation stays unchanged.
+			continue
+		}
 		if row.Reason == "learned" {
 			// A saved answer is not an issue: it settles earlier rows of the same field (see finish).
 			if row.Label != "" || row.Name != "" {
@@ -964,7 +1130,7 @@ func (a *hostAcc) addSimilar(r *Report) {
 	}
 }
 
-func (a *hostAcc) finish(limit int, all bool) Host {
+func (a *hostAcc) finish(limit int, all bool, wantInventory bool) Host {
 	h := a.host
 	if len(a.total) > 0 {
 		h.Timing = &Timing{
@@ -1074,6 +1240,23 @@ func (a *hostAcc) finish(limit int, all bool) Host {
 	})
 	h.ErrorsTotal = len(h.Errors)
 	h.Errors, h.ErrorsHidden = capList(h.Errors, limit)
+	if wantInventory {
+		h.Inventory = make([]InventoryEntry, 0, len(a.inv))
+		for _, ie := range a.inv {
+			h.Inventory = append(h.Inventory, *ie)
+		}
+		slices.SortFunc(h.Inventory, func(x, y InventoryEntry) int {
+			if c := y.Count - x.Count; c != 0 {
+				return c
+			}
+			if c := y.last.Compare(x.last); c != 0 {
+				return c
+			}
+			return strings.Compare(x.Section+"\x00"+x.Label+"\x00"+x.Name+"\x00"+x.Reason, y.Section+"\x00"+y.Label+"\x00"+y.Name+"\x00"+y.Reason)
+		})
+		h.InventoryTotal = len(h.Inventory)
+		h.Inventory, _ = capList(h.Inventory, limit)
+	}
 	return h
 }
 

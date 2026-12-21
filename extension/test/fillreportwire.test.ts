@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
-import { cleanText, MAX_ROWS, validateFillReport, validateFillReportMeta } from "../src/fillreportwire";
+import { cleanText, MAX_ROWS, MAX_ROWS_V1, validateFillReport, validateFillReportMeta } from "../src/fillreportwire";
 
 interface Vec { name: string; in: unknown; out: unknown }
 const v = JSON.parse(readFileSync(new URL("./vectors/fill-report.json", import.meta.url), "utf8")) as { cases: Vec[]; meta: Vec[] };
@@ -29,10 +29,14 @@ describe("fill report validation", () => {
     };
     for (const c of v.cases) walk(c.out);
   });
-  test("exactly MAX_ROWS rows pass", () => {
+  test("exactly MAX_ROWS_V1 rows pass for v1 and MAX_ROWS rows pass for v2", () => {
     const row = { reason: "manual", kind: "text", widget: "native", cls: "standard", label: "q", name: "", automationId: "", autocomplete: "", required: false, options: 0 };
-    const r = { v: 1, trigger: "submit", exit: "done", portal: "other", scan: { fields: 1, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 5, rows: Array.from({ length: MAX_ROWS }, () => row) };
-    expect(validateFillReport(r)?.rows.length).toBe(MAX_ROWS);
+    const r1 = { v: 1, trigger: "submit", exit: "done", portal: "other", scan: { fields: 1, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 5, rows: Array.from({ length: MAX_ROWS_V1 }, () => row) };
+    expect(validateFillReport(r1)?.rows.length).toBe(MAX_ROWS_V1);
+    expect(validateFillReport({ ...r1, rows: Array.from({ length: MAX_ROWS_V1 + 1 }, () => row) })).toBeNull();
+    const r2 = { ...r1, v: 2, rows: Array.from({ length: MAX_ROWS }, () => row) };
+    expect(validateFillReport(r2)?.rows.length).toBe(MAX_ROWS);
+    expect(validateFillReport({ ...r2, rows: Array.from({ length: MAX_ROWS + 1 }, () => row) })).toBeNull();
   });
   test("a getter or a prototype trick is not a report", () => {
     expect(validateFillReport(null)).toBeNull();
