@@ -106,16 +106,18 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) {
-			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(), usFirst, slots}, extra...)...)
+			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrderFor(all), usFirst, slots}, extra...)...)
 		}
 		scopeAdvance(&p, tuned, w.warnf)
 	case kindInbox:
 		// An inbox poll is not a run and takes no run options; the config's
-		// advance_us_first orders it all the same.
+		// advance_us_first and the shared scoring service order it all the same.
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
 		slots := withSlots(p.Limit)
-		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
+		p.Order = func(todo, all []ledger.Record) {
+			orderAdvance(todo, all, rank, w.advanceOrderFor(all), inboxUSFirst, slots)
+		}
 	}
 	// Counts only. The callback has no posting key; an inbox or rescore with
 	// no live run id is a no-op inside noteLive's writer.
@@ -190,7 +192,7 @@ func (w *wired) orderNotesDrain(todo, all []ledger.Record) {
 	if in, err := newInsightFor(w.cfg, nil, w.stateDir, jobinsight.DefaultScoreHalfLifeDays, ledger.Snapshot{Records: all}, m); err == nil && in != nil {
 		rc = in.rc
 	} else {
-		built := newRankContext(w.cfg, w.stateDir, all, marksOnly(m), rankContextOpts{IncludeSemantic: true})
+		built := newScoringService(w.cfg, w.stateDir).rankContext(all, marksOnly(m), rankContextOpts{IncludeSemantic: true})
 		if warn := built.warningString(); warn != "" {
 			w.warnf("notes drain: %s", warn)
 		}

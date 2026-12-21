@@ -528,7 +528,7 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 			return in.memo.titleRank(cfg.TitleSignals)
 		}
 	}
-	built := newRankContext(cfg, stateDir, snap.Records, marked, rankContextOpts{
+	built := newScoringService(cfg, stateDir).rankContext(snap.Records, marked, rankContextOpts{
 		Now:           in.now,
 		HalfLifeDays:  halfLife,
 		ConfigErr:     err,

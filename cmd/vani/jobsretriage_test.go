@@ -853,7 +853,7 @@ func TestDigestOptionsCarryTheManualReadings(t *testing.T) {
 	_, state := rtSetup(t, &retriageLLM{}, nil)
 	p := rtPosting("gh:acme:1", "Inference Engineer")
 	rec := ledger.Record{Key: p.Key, Status: posting.Scored, Posting: p}
-	if opts, _ := digestOptions(mustLoad(t), state); opts.Manual != nil {
+	if opts, _ := digestOptions(mustLoad(t), state); opts.RankContext.Manual != nil {
 		t.Fatal("a lookup with no readings")
 	}
 	err := manualtriage.Set(manualtriage.Dir(state), manualtriage.Reading{
@@ -863,22 +863,22 @@ func TestDigestOptionsCarryTheManualReadings(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts, warn := digestOptions(mustLoad(t), state)
-	if opts.Manual == nil || strings.Contains(warn, "manual") {
-		t.Fatalf("lookup %v, warning %q", opts.Manual != nil, warn)
+	if opts.RankContext.Manual == nil || strings.Contains(warn, "manual") {
+		t.Fatalf("lookup %v, warning %q", opts.RankContext.Manual != nil, warn)
 	}
-	if v, ok := opts.Manual(rec, "role_fit"); !ok || v != "strong_fit" {
+	if v, ok := opts.RankContext.Manual(rec, "role_fit"); !ok || v != "strong_fit" {
 		t.Fatalf("current reading: %q %v", v, ok)
 	}
 	rec.Posting.Description = "The role changed."
-	if _, ok := opts.Manual(rec, "role_fit"); ok {
+	if _, ok := opts.RankContext.Manual(rec, "role_fit"); ok {
 		t.Fatal("a stale reading ranked the digest")
 	}
 	if err := os.WriteFile(rtStoreFile(state), []byte("{broken}\n{\"v\":1}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	opts, warn = digestOptions(mustLoad(t), state)
-	if opts.Manual != nil || !strings.Contains(warn, "manual Sonnet readings not used") {
-		t.Fatalf("a corrupt store: lookup %v, warning %q", opts.Manual != nil, warn)
+	if opts.RankContext.Manual != nil || !strings.Contains(warn, "manual Sonnet readings not used") {
+		t.Fatalf("a corrupt store: lookup %v, warning %q", opts.RankContext.Manual != nil, warn)
 	}
 }
 
