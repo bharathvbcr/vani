@@ -935,7 +935,7 @@ func runStage3RankFit(suite Suite, g *goldenCorpus, overrideWeights *jobinsight.
 	st := StageResult{Name: stageName}
 
 	// 1. Platt calibration on role_fit, domain_fit, and pooled fallback.
-	sampleSet := rankfit.PlattSamples(g.recs, g.labels)
+	sampleSet := rankfit.PlattSamples(g.recs, g.labels, eval.Names{OpenRouter: suite.PrimaryBackend})
 	plattOpt := rankfit.PlattOptions{
 		Ridge:      rankfit.DefaultPlattRidge,
 		Seed:       1,

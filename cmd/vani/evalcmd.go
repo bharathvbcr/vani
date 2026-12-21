@@ -14,6 +14,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
 
 // stdin is the label session's input; a variable so tests can script it.
@@ -303,8 +304,16 @@ func (e *env) cmdEval(args []string) error {
 		}
 		out.Report, out.HeldOut = all, &h
 	}
+	if lab, _, lerr := s.Labels(); lerr == nil {
+		if rd, rderr := e.buildReadiness(recs, lab); rderr == nil {
+			out.Readiness = &rd
+		}
+	}
 	return e.reply(*asJSON, out, nil, func() {
 		md := out.Report.Markdown()
+		if out.Readiness != nil {
+			md += out.Readiness.Markdown()
+		}
 		if out.HeldOut != nil {
 			md += out.HeldOut.Markdown()
 		}
@@ -318,9 +327,10 @@ func (e *env) cmdEval(args []string) error {
 // evalReply is `vani eval --json`: the counts behind each table, with the
 // held-out split and the windows when asked for.
 type evalReply struct {
-	Report  eval.Report        `json:"report"`
-	HeldOut *eval.HeldOut      `json:"held_out,omitempty"`
-	Windows *eval.WindowReport `json:"windows,omitempty"`
+	Report    eval.Report        `json:"report"`
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
+	HeldOut   *eval.HeldOut      `json:"held_out,omitempty"`
+	Windows   *eval.WindowReport `json:"windows,omitempty"`
 }
 
 // evalNames reads the configured OpenRouter backend's name, which the eval

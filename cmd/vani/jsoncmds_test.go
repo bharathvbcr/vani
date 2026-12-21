@@ -411,7 +411,7 @@ func TestRankfitJSON(t *testing.T) {
 	o, _ := mustCode(t, 0, "--json", "rankfit", "--dry-run")
 	var r rankfitReply
 	decodeOne(t, o, &r)
-	if !r.DryRun || r.Written || r.PlattUsable["jev"] != 23 || r.WeightJudged != 0 || len(r.NotRun) != 2 || r.Error != "" {
+	if !r.DryRun || r.Written || r.PlattUsable["d1-ultra"] != 45 || r.PlattUsable["d1-3-ultra"] != 0 || r.LegacyPrimary != 23 || r.WeightJudged != 0 || len(r.NotRun) != 2 || r.Error != "" || r.Readiness == nil {
 		t.Fatalf("dry run %+v", r)
 	}
 	// Below the thresholds: refused, with the counts, and nothing written.
