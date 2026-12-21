@@ -547,9 +547,9 @@ type DropRule struct {
 type ListedLocationCaps struct {
 	// MissingCountry means the listing row omits country, deferring all
 	// location exclusions until detail arrives.
-	MissingCountry        bool
-	MayHaveExtraLocations bool
-	MayBeRemote           bool
+	MissingCountry        bool `json:"missing_country,omitempty"`
+	MayHaveExtraLocations bool `json:"may_have_extra_locations,omitempty"`
+	MayBeRemote           bool `json:"may_be_remote,omitempty"`
 }
 
 // DropPolicy is Rule 7: decisions annotate, this engine rule decides.

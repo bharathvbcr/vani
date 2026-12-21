@@ -27,7 +27,17 @@ const (
 	wilsonZ = 1.959964 // two-sided 95%
 	// reliabilityBins is the number of equal-width p bins of the reliability table.
 	reliabilityBins = 5
+	// logLossPClamp matches internal/rankfit/platt.go's epsilon guard for binary log-loss.
+	logLossPClamp = 1e-6
 )
+
+func binaryLogLoss(p, y float64) float64 {
+	q := min(max(p, logLossPClamp), 1-logLossPClamp)
+	if y >= 0.5 {
+		return -math.Log(q)
+	}
+	return -math.Log(1 - q)
+}
 
 // Wilson is the 95% Wilson score interval for k successes in n trials. n <= 0
 // has no interval: ok is false, never a 0% or 0-100% stand-in.
@@ -110,7 +120,8 @@ type BackendRow struct {
 	Scored            int                             `json:"scored"`
 	Count                                             // would_apply among Scored
 	SumP              float64                         `json:"sum_p"`
-	SumSq             float64                         `json:"sum_sq"` // sum of (p - wanted)^2
+	SumSq             float64                         `json:"sum_sq"`       // sum of (p - wanted)^2
+	SumLogLoss        float64                         `json:"sum_log_loss"` // sum of clamped binary log-loss
 	Bins              [reliabilityBins]ReliabilityBin `json:"bins"`
 }
 
@@ -121,6 +132,15 @@ func (b BackendRow) Brier() (float64, bool) {
 		return 0, false
 	}
 	return b.SumSq / float64(b.N), true
+}
+
+// LogLoss is the mean binary log-loss (cross-entropy) of p as a forecast of
+// "wanted", with p clamped to [1e-6, 1-1e-6]; ok is false with nothing scored.
+func (b BackendRow) LogLoss() (float64, bool) {
+	if b.N == 0 {
+		return 0, false
+	}
+	return b.SumLogLoss / float64(b.N), true
 }
 
 // Relevance is what the would_apply labels measure, as raw counts.
@@ -316,6 +336,7 @@ func backendRows(judged, hit map[posting.Key]bool, recs []ledger.Record, names N
 		row.Wanted += int(y)
 		row.SumP += p
 		row.SumSq += (p - y) * (p - y)
+		row.SumLogLoss += binaryLogLoss(p, y)
 		b := &row.Bins[min(int(p*reliabilityBins), reliabilityBins-1)]
 		b.N++
 		b.Wanted += int(y)
@@ -372,7 +393,7 @@ func (r Relevance) Markdown() string {
 		writeStrata(&b, r.Closed, "closed as")
 	}
 
-	b.WriteString("\n## Backend reliability: p against would_apply\n\nOnly postings the backend read as strong_fit or partial_fit with a recorded p are scored: p is the backend's probability of that reading, the event is the owner wanting the posting. Brier is the mean of (p - wanted)^2; lower is better, 0.25 is a constant guess of 0.5.\n\n")
+	b.WriteString("\n## Backend reliability: p against would_apply\n\nOnly postings the backend read as strong_fit or partial_fit with a recorded p are scored: p is the backend's probability of that reading, the event is the owner wanting the posting. Brier is the mean of (p - wanted)^2 (lower is better, 0.25 is a constant guess of 0.5); Log-loss is the mean binary cross-entropy clamped to [1e-6, 1-1e-6] (lower is better, 0.693 is a constant guess of 0.5).\n\n")
 	if len(r.Backends) == 0 {
 		b.WriteString("no data: no judged posting has a backend role_fit reading\n")
 		return b.String()
@@ -390,16 +411,19 @@ func (r Relevance) Markdown() string {
 		}
 		return row.Backend
 	}
-	b.WriteString("| backend | judged | positive reading | with p | wanted among scored | mean p | Brier |\n|---|---|---|---|---|---|---|\n")
+	b.WriteString("| backend | judged | positive reading | with p | wanted among scored | mean p | Brier | Log-loss |\n|---|---|---|---|---|---|---|---|\n")
 	for _, row := range r.Backends {
-		meanP, brier := "no data", "no data"
+		meanP, brier, logLoss := "no data", "no data", "no data"
 		if row.N > 0 {
 			meanP = fmt.Sprintf("%.2f", row.SumP/float64(row.N))
 		}
 		if v, ok := row.Brier(); ok {
 			brier = fmt.Sprintf("%.3f", v)
 		}
-		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s |\n", rowLabel(row), row.Judged, row.Positive, row.Scored, row.Count, meanP, brier)
+		if v, ok := row.LogLoss(); ok {
+			logLoss = fmt.Sprintf("%.3f", v)
+		}
+		fmt.Fprintf(&b, "| %s | %d | %d | %d | %s | %s | %s | %s |\n", rowLabel(row), row.Judged, row.Positive, row.Scored, row.Count, meanP, brier, logLoss)
 	}
 	hasMismatch := false
 	for _, row := range r.Backends {
