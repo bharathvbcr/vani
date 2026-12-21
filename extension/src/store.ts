@@ -843,6 +843,11 @@ export function createStore(opts: StoreOptions = {}) {
       return (await useNative()) ? "mac-app" : "browser";
     },
 
+    /** Whether this install has been linked to the Mac app (checks local/session markers only; never sends a native ping). */
+    isMacAppLinked(): Promise<boolean> {
+      return homeIsMacApp();
+    },
+
     /** Current encryption and migration status for browser-only or Mac app storage. */
     async vaultStatus(): Promise<VaultStatus> {
       let mode: StorageMode = "browser";
@@ -1067,6 +1072,7 @@ export const loadSnapshot = store.loadSnapshot;
 export const updateBank = store.updateBank;
 export const replaceBank = store.replaceBank;
 export const storageMode = store.storageMode;
+export const isMacAppLinked = store.isMacAppLinked;
 export const vaultStatus = store.vaultStatus;
 export const enableVault = store.enableVault;
 export const unlockVault = store.unlockVault;

@@ -96,8 +96,14 @@ describe("adversarial: sender shapes", () => {
     jobRow: { url: own }, jobKey: { url: own }, bootContent: {}, frameReady: {}, resumeGet: { url: own }, resumePreview: {},
     resumeShow: { name: "R.pdf", pdf: pdfOf(32) }, attachResume: { name: "R.pdf", pdf: pdfOf(32), pickedAt: "" },
     submitPage: { armed: true }, submitBegin: {}, submitConfirm: {}, submitUnconfirmed: {}, submitClear: {},
+    flowStart: {}, flowStop: {}, flowStatus: {}, flowStepChanged: { stepSignature: "https://a.example/|1/3|2:text:first" },
     vaultStatus: {}, vaultEnable: { passphrase: "correct horse battery staple" }, vaultUnlock: { passphrase: "correct horse battery staple" },
     vaultLock: {}, vaultDisable: { passphrase: "correct horse battery staple" }, vaultKeepOsDisk: {}, vaultReset: {},
+    signInStatus: {}, signInFill: {},
+    signInStoreStatus: {}, signInStoreEnable: { passphrase: "correct horse battery staple" }, signInStoreUnlock: { passphrase: "correct horse battery staple" },
+    signInStoreLock: {}, signInStoreReset: {},
+    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
+    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
   };
 
   test("the manifest has one tabless context (the popup): no options page, offscreen document, side panel, devtools page or externally_connectable, in either build", () => {

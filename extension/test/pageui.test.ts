@@ -685,8 +685,10 @@ describe("keeping clear of the page's controls (decideDock)", () => {
   });
 
   test("the wording of a primary action", () => {
-    for (const t of ["Next", "Save and Continue", "Save & Continue", "Continue", "Submit Application", "Review", "Apply now", "Finish"]) expect(isPrimaryLabel(t)).toBe(true);
-    for (const t of ["Back", "Cancel", "Add another", "Upload", "Nextdoor", ""]) expect(isPrimaryLabel(t)).toBe(false);
+    for (const t of ["Next", "Save and Continue", "Save & Continue", "Continue", "Submit Application", "Review", "Apply now", "Finish", "Complete Application", "Finish & Submit", "Confirm & Submit"]) expect(isPrimaryLabel(t)).toBe(true);
+    for (const t of ["Back", "Cancel", "Add another", "Upload", "Nextdoor", "", "Save & Exit", "Save Draft", "Save for Later", "Exit", "Submit code", "Submit feedback", "Submit verification code"]) expect(isPrimaryLabel(t)).toBe(false);
+    expect(isPrimaryLabel("Submit code", "submit")).toBe(false);
+    expect(isPrimaryLabel("Save & Exit", "button", "bottom-navigation-save-exit")).toBe(false);
     expect(isPrimaryLabel("Go", "submit")).toBe(true);
     expect(isPrimaryLabel("Go", "button", "bottom-navigation-next-button")).toBe(true);
     expect(isPrimaryLabel("Go", "button", "pageFooter")).toBe(true);
@@ -700,7 +702,7 @@ describe("the compact pill and the person's keys", () => {
     expect(PAGE_CSS).toContain(".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }");
     expect(PAGE_CSS).toContain('.stack[data-side="left"] .dock { align-items: flex-start; }');
     expect(PAGE_CSS).toContain(".stack[data-drag] { transition: none; }");
-    expect(PAGE_CSS).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[^}]*\.stack \{ transition: none; \}/);
+    expect(PAGE_CSS).toMatch(/@media \(prefers-reduced-motion: reduce\) \{[\s\S]*transition: none !important;/);
     expect(/[^\x00-\x7f]/.test(PAGE_CSS)).toBe(false);
   });
 
@@ -1590,6 +1592,46 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.destroy();
   });
 
+  test("mountUi creates two .sr-only polite live regions and alternates slots on consecutive identical announcements", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const slots = asNode(ui.root).children.filter(
+      c => c.getAttribute("class") === "sr-only" && c.getAttribute("role") === "status"
+    );
+    expect(slots).toHaveLength(2);
+    for (const slot of slots) {
+      expect(slot.getAttribute("aria-live")).toBe("polite");
+      expect(slot.getAttribute("aria-atomic")).toBe("true");
+      expect(slot.html()).not.toContain("style=");
+    }
+
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("Confident: Matched email");
+    expect(slots[1]!.textContent).toBe("");
+    expect(asNode(ui.live)).toBe(slots[0]!);
+
+    // Consecutive identical announcement clears slot 0 and writes synchronously to slot 1.
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("Confident: Matched email");
+    expect(asNode(ui.live)).toBe(slots[1]!);
+
+    // Third identical announcement alternates back to slot 0 and clears slot 1.
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("Confident: Matched email");
+    expect(slots[1]!.textContent).toBe("");
+    expect(asNode(ui.live)).toBe(slots[0]!);
+
+    // Empty announcement clears both slots; next non-empty announcement mutates the alternate slot.
+    ui.announce("");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("");
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("Confident: Matched email");
+    ui.destroy();
+  });
+
   test("notice and noticeCard never set role=status on interactive cards", () => {
     const { doc } = fakeDoc();
     const n1 = asNode(notice(doc, "Applied?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop }));
@@ -1666,7 +1708,8 @@ describe("accessible tooltips and closed shadow live region", () => {
     expect(PAGE_CSS).toContain(".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }");
     expect(PAGE_CSS).toContain("button.sm { padding: 3px 8px; font-size: 11px; border-radius: var(--radius-sm); }");
     expect(PAGE_CSS).toContain(".kbd { font-size: 10px; padding: 1px 5px; border-radius: var(--radius-xs); background: var(--kbd-bg); border: 1px solid var(--kbd-border);");
-    expect(PAGE_CSS).toContain("details.card > summary::after, .stack { transition: none; }");
+    expect(PAGE_CSS).toContain("animation: none !important; transition: none !important;");
+    expect(PAGE_CSS).toContain("button:active, button:active:not(:disabled) { transform: none !important; }");
   });
 });
 

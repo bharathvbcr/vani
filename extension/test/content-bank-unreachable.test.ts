@@ -65,7 +65,7 @@ class Doc {
   createElement(): InputEl { return new InputEl(this); }
   querySelector(): null { return null; }
   querySelectorAll(sel: string): unknown[] {
-    if (sel === "*") return [this.input];
+    if (sel === "*" || sel.includes("contenteditable")) return [this.input];
     return [];
   }
 }

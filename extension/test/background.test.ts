@@ -538,21 +538,27 @@ describe("resume messages", () => {
   const last = () => nativeSent.at(-1) as { op?: string; key?: string } | undefined;
 
   test("a content script gets the resume keyed by its own frame's URL; a cross-origin URL is refused", async () => {
-    const before = nativeSent.length;
-    expect((await ask({ type: "resumeGet", url: crossOrigin }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet carries a url that is not on the sender's origin", code: "bad_request" }]);
-    expect(nativeSent.length).toBe(before);
-    const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
-    expect(last()).toEqual({ op: "resumeGet", key: own });
-    // No Mac app here: an unreachable app is a coded reply, which Fill shows as a reason.
-    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    local = { vaniBankHome: "mac-app" };
+    try {
+      const before = nativeSent.length;
+      expect((await ask({ type: "resumeGet", url: crossOrigin }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies).toEqual([{ error: "resumeGet carries a url that is not on the sender's origin", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+      const r = await ask({ type: "resumeGet" }, { tab: { id: 3, url: own }, frameId: 0, url: own });
+      expect(last()).toEqual({ op: "resumeGet", key: own });
+      // Linked Mac app is unreachable: a coded reply, which Fill shows as a reason.
+      expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+    } finally { local = {}; }
   });
 
   test("a content script's resumePut binds to its own page too", async () => {
-    const before = nativeSent.length;
-    expect((await ask({ type: "resumePut", url: crossOrigin, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
-    expect(nativeSent.length).toBe(before);
-    await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
-    expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
+    local = { vaniBankHome: "mac-app" };
+    try {
+      const before = nativeSent.length;
+      expect((await ask({ type: "resumePut", url: crossOrigin, name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own })).replies[0]).toMatchObject({ code: "bad_request" });
+      expect(nativeSent.length).toBe(before);
+      await ask({ type: "resumePut", name: "Resume_Test.pdf", pdf: btoa("%PDF-1.4\n%%EOF\n") }, { tab: { id: 3, url: own }, frameId: 0, url: own });
+      expect(last()).toMatchObject({ op: "resumePut", key: own, name: "Resume_Test.pdf" });
+    } finally { local = {}; }
   });
 
   test("resumeRecent asks for the newest resume's name with no key and no page URL; the page can name neither", async () => {
@@ -572,31 +578,37 @@ describe("resume messages", () => {
   });
 
   test("resumeUseRecent binds under the sender's own frame URL, refuses a cross-origin URL, and is not accepted from the popup", async () => {
-    const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
-    const before = nativeSent.length;
-    for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
-      expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
-    }
-    expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
-    expect(nativeSent.length).toBe(before);
-    const r = await ask({ type: "resumeUseRecent" }, page);
-    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
-    await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
-    expect(last()).toEqual({ op: "resumeUseRecent", key: own });
-    expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
-    // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
-    const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
-    await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
-    expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
+    local = { vaniBankHome: "mac-app" };
+    try {
+      const page = { tab: { id: 3, url: own }, frameId: 0, url: own };
+      const before = nativeSent.length;
+      for (const claim of [{ url: crossOrigin }, { tabId: 9 }]) {
+        expect((await ask({ type: "resumeUseRecent", ...claim }, page)).replies[0]).toMatchObject({ code: "bad_request" });
+      }
+      expect((await ask({ type: "resumeUseRecent" }, {})).replies).toEqual([{ error: "resumeUseRecent is not accepted from the popup", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+      const r = await ask({ type: "resumeUseRecent" }, page);
+      expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+      await ask({ type: "resumeUseRecent", key: claimed }, page); // a key the page names is not read
+      expect(last()).toEqual({ op: "resumeUseRecent", key: own });
+      expect(r.replies).toEqual([{ error: "the Vani Apply Mac app isn't reachable", code: "unreachable" }]);
+      // A form in an embedded frame binds under that frame's address, as resumePut does, so the next resumeGet finds it first.
+      const embed = "https://boards.greenhouse.io/embed/job_app?for=acme&token=123";
+      await ask({ type: "resumeUseRecent" }, { tab: { id: 3, url: "https://acme.example/careers" }, frameId: 4, url: embed });
+      expect(last()).toEqual({ op: "resumeUseRecent", key: "https://boards.greenhouse.io/acme/jobs/123" });
+    } finally { local = {}; }
   });
 
   test("the popup (no tab) names the page; it can never fetch the bytes", async () => {
-    await ask({ type: "resumeInfo", url: claimed }, {});
-    expect(last()).toEqual({ op: "resumeInfo", key: claimed });
-    const before = nativeSent.length;
-    const r = await ask({ type: "resumeGet", url: claimed }, {});
-    expect(r.replies).toEqual([{ error: "resumeGet is not accepted from the popup", code: "bad_request" }]);
-    expect(nativeSent.length).toBe(before);
+    local = { vaniBankHome: "mac-app" };
+    try {
+      await ask({ type: "resumeInfo", url: claimed }, {});
+      expect(last()).toEqual({ op: "resumeInfo", key: claimed });
+      const before = nativeSent.length;
+      const r = await ask({ type: "resumeGet", url: claimed }, {});
+      expect(r.replies).toEqual([{ error: "resumeGet is not accepted from the popup", code: "bad_request" }]);
+      expect(nativeSent.length).toBe(before);
+    } finally { local = {}; }
   });
 
   test("View from the popup opens the active tab's resume, never a URL the message claims", async () => {

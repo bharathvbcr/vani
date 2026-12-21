@@ -42,6 +42,81 @@ export interface QueryableDoc {
   querySelectorAll(sel: string): ArrayLike<unknown>;
 }
 
+interface StepNode {
+  getAttribute?(name: string): string | null;
+  classList?: { contains(c: string): boolean };
+  textContent?: string | null;
+}
+
+const STEP_TEXT_RE = /\b(?:step|page)\s+(\d+)\s*(?:of|\/)\s*(\d+)\b/i;
+
+function isActiveStepNode(el: StepNode): boolean {
+  const ariaCurrent = el.getAttribute?.("aria-current");
+  if (ariaCurrent === "step" || ariaCurrent === "true") return true;
+  if (el.getAttribute?.("aria-selected") === "true") return true;
+  if (el.getAttribute?.("data-active") === "true" || el.getAttribute?.("data-current") === "true") return true;
+  if (el.getAttribute?.("data-automation-id")?.includes("active")) return true;
+  const cl = el.classList;
+  if (cl && (cl.contains("active") || cl.contains("current") || cl.contains("is-active") || cl.contains("is-current") || cl.contains("selected") || cl.contains("activeStep") || cl.contains("iCIMS_ActiveStep") || cl.contains("sapMWizardProgressNavStepActive"))) {
+    return true;
+  }
+  return false;
+}
+
+function stepInfoFromNodes(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  if (els.length <= 1) return undefined;
+  const activeIdx = els.findIndex(isActiveStepNode);
+  const idx = activeIdx >= 0 ? activeIdx : 0;
+  return {
+    currentStep: idx + 1,
+    totalSteps: els.length,
+    stepName: els[idx]?.textContent?.replace(/\s+/g, " ").trim() || "Application Step",
+  };
+}
+
+function stepInfoFromText(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  for (const el of els) {
+    const label = `${el.getAttribute?.("aria-label") ?? ""} ${el.textContent ?? ""}`.replace(/\s+/g, " ").trim();
+    const m = STEP_TEXT_RE.exec(label);
+    if (!m) continue;
+    const currentStep = parseInt(m[1]!, 10);
+    const totalSteps = parseInt(m[2]!, 10);
+    if (Number.isInteger(currentStep) && Number.isInteger(totalSteps) && totalSteps > 1 && currentStep >= 1 && currentStep <= totalSteps) {
+      return { currentStep, totalSteps, stepName: label.slice(0, 80) };
+    }
+  }
+  return undefined;
+}
+
+function stepInfoFromProgress(els: StepNode[]): PortalInfo["stepInfo"] | undefined {
+  for (const el of els) {
+    const rawVal = el.getAttribute?.("value") ?? el.getAttribute?.("aria-valuenow");
+    const rawMax = el.getAttribute?.("max") ?? el.getAttribute?.("aria-valuemax");
+    const val = rawVal !== null && rawVal !== undefined ? Number(rawVal) : NaN;
+    const max = rawMax !== null && rawMax !== undefined ? Number(rawMax) : NaN;
+    if (!Number.isFinite(val) || !Number.isFinite(max) || max <= 0) continue;
+    // Discrete step progress bar (e.g. value=2, max=4)
+    if (Number.isInteger(val) && Number.isInteger(max) && max > 1 && max <= 20 && val >= 1 && val <= max) {
+      return { currentStep: val, totalSteps: max, stepName: el.getAttribute?.("aria-label")?.trim() || `Step ${val} of ${max}` };
+    }
+  }
+  return undefined;
+}
+
+function extractStepInfo(qa: (sel: string) => unknown[], selectors: readonly string[]): PortalInfo["stepInfo"] | undefined {
+  for (const sel of selectors) {
+    const nodes = qa(sel) as StepNode[];
+    const fromList = stepInfoFromNodes(nodes);
+    if (fromList) return fromList;
+  }
+  const textCandidates = qa("[aria-label*='Step'], [aria-label*='step'], [class*='step'], [class*='progress'], [role='progressbar'], progress") as StepNode[];
+  const fromText = stepInfoFromText(textCandidates);
+  if (fromText) return fromText;
+  const fromProgress = stepInfoFromProgress(qa("progress, [role='progressbar']") as StepNode[]);
+  if (fromProgress) return fromProgress;
+  return undefined;
+}
+
 /**
  * Whether a Workday page lists postings. A careers site's name is the tenant's own ("UTstaff",
  * "External_Careers"), so a listing is told by what it is not: on myworkdayjobs.com every path
@@ -60,6 +135,119 @@ function isWorkdayBoard(host: string, path: string, qa: (sel: string) => unknown
   }
   if (!matchesDomain(host, "myworkdayjobs.com")) return path.includes("/search") || path.includes("/jobs");
   return !/\/(job|details|login)(\/|$)/.test(path);
+}
+
+const MAX_STEP_NODES = 32;
+
+interface StepElementLike {
+  getAttribute?(name: string): string | null;
+  classList?: { contains(c: string): boolean };
+  textContent?: string | null;
+  value?: number;
+  max?: number;
+}
+
+const STEP_OF_RE = /\bstep\s+(\d{1,2})\s*(?:of|\/)\s*(\d{1,2})\b/i;
+const STEP_ONLY_RE = /\bstep\s+(\d{1,2})\b/i;
+
+function clipStepName(raw: string | null | undefined, fallback = "Application Step"): string {
+  const clean = (raw ?? "").replace(/\s+/g, " ").trim().slice(0, 80);
+  return clean || fallback;
+}
+
+function isStepActive(el: StepElementLike): boolean {
+  const ariaCurrent = el.getAttribute?.("aria-current");
+  if (ariaCurrent === "step" || ariaCurrent === "true" || ariaCurrent === "page") return true;
+  if (el.getAttribute?.("aria-selected") === "true") return true;
+  if (el.classList?.contains("active") || el.classList?.contains("current") || el.classList?.contains("is-active")) return true;
+  const autoId = el.getAttribute?.("data-automation-id") ?? "";
+  if (autoId.includes("active") || autoId.includes("current")) return true;
+  const cls = el.getAttribute?.("class") ?? "";
+  return /\b(?:active|current|is-active|is-current|selected)\b/i.test(cls);
+}
+
+function parseStepText(text: string): PortalInfo["stepInfo"] | undefined {
+  const clean = text.replace(/\s+/g, " ").trim();
+  if (!clean) return undefined;
+  const ofMatch = STEP_OF_RE.exec(clean);
+  if (ofMatch) {
+    const cur = Number(ofMatch[1]);
+    const tot = Number(ofMatch[2]);
+    if (cur >= 1 && tot >= cur && tot <= 20) {
+      return { currentStep: cur, totalSteps: tot, stepName: clipStepName(clean) };
+    }
+  }
+  const onlyMatch = STEP_ONLY_RE.exec(clean);
+  if (onlyMatch) {
+    const cur = Number(onlyMatch[1]);
+    if (cur >= 1 && cur <= 20) {
+      return { currentStep: cur, totalSteps: Math.max(cur, 2), stepName: clipStepName(clean) };
+    }
+  }
+  return undefined;
+}
+
+function extractStepInfo(
+  qa: (sel: string) => unknown[],
+  q: (sel: string) => unknown,
+  portalSelector?: string,
+): PortalInfo["stepInfo"] | undefined {
+  const selectors = [
+    ...(portalSelector ? [portalSelector] : []),
+    "[data-automation-id*='progressStep'], [data-automation-id*='stepItem'], [class*='progress-step'], [class*='step-item'], [class*='wizard-step'], [class*='stepper-step'], [data-step]",
+  ];
+  for (const sel of selectors) {
+    const raw = qa(sel).slice(0, MAX_STEP_NODES) as StepElementLike[];
+    if (raw.length > 1) {
+      const activeIdx = raw.findIndex(isStepActive);
+      const idx = activeIdx >= 0 ? activeIdx : 0;
+      return {
+        currentStep: idx + 1,
+        totalSteps: raw.length,
+        stepName: clipStepName(raw[idx]?.textContent),
+      };
+    }
+  }
+
+  // Standard ARIA current step (e.g. a single marked active step or sibling list)
+  const ariaCurrent = q("[aria-current='step']") as StepElementLike | null;
+  if (ariaCurrent) {
+    const parsed = parseStepText(ariaCurrent.textContent ?? ariaCurrent.getAttribute?.("aria-label") ?? "");
+    if (parsed) return parsed;
+    return {
+      currentStep: 1,
+      totalSteps: 2,
+      stepName: clipStepName(ariaCurrent.textContent ?? ariaCurrent.getAttribute?.("aria-label")),
+    };
+  }
+
+  // Progress bar with numeric step or ARIA valuetext
+  const bars = qa("[role='progressbar'], progress").slice(0, 8) as StepElementLike[];
+  for (const bar of bars) {
+    const vt = bar.getAttribute?.("aria-valuetext") ?? bar.getAttribute?.("aria-label") ?? "";
+    const fromText = parseStepText(vt);
+    if (fromText) return fromText;
+    const nowRaw = bar.getAttribute?.("aria-valuenow") ?? bar.getAttribute?.("value");
+    const maxRaw = bar.getAttribute?.("aria-valuemax") ?? bar.getAttribute?.("max");
+    const now = nowRaw !== null && nowRaw !== undefined ? Number(nowRaw) : Number(bar.value);
+    const max = maxRaw !== null && maxRaw !== undefined ? Number(maxRaw) : Number(bar.max);
+    if (Number.isFinite(now) && Number.isFinite(max) && now >= 1 && max >= now && max <= 20) {
+      return {
+        currentStep: Math.round(now),
+        totalSteps: Math.round(max),
+        stepName: clipStepName(vt || bar.textContent, `Step ${Math.round(now)}`),
+      };
+    }
+  }
+
+  // Heading / title fallback (e.g. "Apply for Engineer - Step 2" or "(Step 2)")
+  const headings = qa("h1, h2, title, [class*='step-title'], [class*='step-header']").slice(0, 12) as StepElementLike[];
+  for (const h of headings) {
+    const parsed = parseStepText(h.textContent ?? "");
+    if (parsed) return parsed;
+  }
+
+  return undefined;
 }
 
 export function detectPortal(
@@ -102,21 +290,7 @@ export function detectPortal(
 
   // 1. Workday
   if (hostKind === "workday") {
-    let stepInfo: PortalInfo["stepInfo"] | undefined;
-    // Workday multi-step indicator
-    const stepEls = qa("[data-automation-id*='progressStep'], [data-automation-id*='stepItem']") as Array<{
-      getAttribute(name: string): string | null;
-      classList?: { contains(c: string): boolean };
-      textContent?: string | null;
-    }>;
-    if (stepEls.length > 1) {
-      const activeIdx = stepEls.findIndex(el => el.getAttribute("aria-current") === "step" || el.classList?.contains("active") || el.getAttribute("data-automation-id")?.includes("active"));
-      stepInfo = {
-        currentStep: activeIdx >= 0 ? activeIdx + 1 : 1,
-        totalSteps: stepEls.length,
-        stepName: stepEls[activeIdx >= 0 ? activeIdx : 0]?.textContent?.trim() || "Application Step",
-      };
-    }
+    const stepInfo = extractStepInfo(qa, q, "[data-automation-id*='progressStep'], [data-automation-id*='stepItem']");
     return {
       id: "workday",
       name: "Workday ATS",
@@ -127,8 +301,8 @@ export function detectPortal(
       isMultiStep: true,
       stepInfo,
       tips: [
-        "Workday forms are multi-step: Vani adapts and re-checks every page as you click Next.",
-        "Check each section accordion before clicking Continue.",
+        "Workday forms are multi-step: click Fill & Continue to fill and advance automatically until a halt condition or the final Submit step.",
+        "Vani never clicks final Submit automatically; review the final page and submit manually.",
         "Resume and Experience fields often populate automatically on later steps.",
       ],
     };
@@ -202,6 +376,7 @@ export function detectPortal(
 
   // 5. SmartRecruiters
   if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
+    const stepInfo = extractStepInfo(qa, q, "[data-test*='step'], .sr-step, [class*='stepper-step']");
     return {
       id: "smartrecruiters",
       name: "SmartRecruiters",
@@ -210,6 +385,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "SmartRecruiters splits Personal Info and Experience. Step through each section to auto-fill.",
       ],
@@ -218,6 +394,7 @@ export function detectPortal(
 
   // 6. Taleo / Oracle Cloud
   if (hostKind === "taleo" || q("#taleoContent, [data-taleo]") !== null) {
+    const stepInfo = extractStepInfo(qa, q, "[id*='stepItem'], [class*='train-stop'], .taleo-step");
     return {
       id: "taleo",
       name: "Taleo (Oracle)",
@@ -226,6 +403,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "Taleo portals use multiple tabs/steps. Keep Vani's floating panel open to review missed fillings.",
       ],
@@ -234,6 +412,7 @@ export function detectPortal(
 
   // 7. iCIMS
   if (hostKind === "icims" || q("iframe[src*='icims.com']") !== null) {
+    const stepInfo = extractStepInfo(qa, q, ".iCIMS_Step, .iCIMS_ProgressStep, [class*='iCIMS_Step']");
     return {
       id: "icims",
       name: "iCIMS ATS",
@@ -242,6 +421,7 @@ export function detectPortal(
       isATS: true,
       isJobBoard: false,
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "iCIMS forms often live inside nested frames; Vani queries each frame and aggregates coverage.",
       ],
@@ -292,6 +472,7 @@ export function detectPortal(
       url.searchParams.has("career_job_req_id") ||
       url.searchParams.has("jobId") ||
       path.includes("/job/");
+    const stepInfo = extractStepInfo(qa, q, ".rcmStep, .sapMWizardStepTitle, [class*='sapMWizardStep']");
     return {
       id: "successfactors",
       name: "SAP SuccessFactors",
@@ -301,6 +482,7 @@ export function detectPortal(
       // A single posting is never a board, even when it links to itself or to similar postings.
       isJobBoard: !hasApplyForm && !isSinglePosting && (hasListingLinks || isSuccessFactorsHost),
       isMultiStep: true,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "SAP SuccessFactors applications span multiple pages and collapsible sections: click Fill on each step as you advance.",
         "Forms inside embedded frames are detected automatically; review required dropdowns and profile fields before clicking Next.",
@@ -310,14 +492,17 @@ export function detectPortal(
 
   // 11. Major Job Boards
   if (hostKind === "linkedin") {
+    const isEasyApply = q(".jobs-easy-apply-modal, .jobs-apply-form") !== null;
+    const stepInfo = isEasyApply ? extractStepInfo(qa, q, ".jobs-easy-apply-modal [aria-current='step'], .artdeco-completeness-meter-linear") : undefined;
     return {
       id: "linkedin",
       name: "LinkedIn Jobs",
       badge: "LinkedIn",
       icon: "🔗",
-      isATS: q(".jobs-easy-apply-modal, .jobs-apply-form") !== null,
+      isATS: isEasyApply,
       isJobBoard: !store,
-      isMultiStep: q(".jobs-easy-apply-modal") !== null,
+      isMultiStep: q(".jobs-easy-apply-modal") !== null || stepInfo !== undefined,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: store
         ? ["LinkedIn Easy Apply forms are supported across all multi-step review dialogs."]
         : [
@@ -366,6 +551,7 @@ export function detectPortal(
   const hasForm = q("form") !== null;
   const hasInputs = qa("input, select, textarea").length >= 3;
   if (hasForm && hasInputs) {
+    const stepInfo = extractStepInfo(qa, q);
     return {
       id: "generic_ats",
       name: "Career Application",
@@ -373,7 +559,8 @@ export function detectPortal(
       icon: "📝",
       isATS: true,
       isJobBoard: false,
-      isMultiStep: qa("[class*='step'], [class*='wizard'], [class*='progress']").length > 0,
+      isMultiStep: stepInfo !== undefined || qa("[class*='step'], [class*='wizard'], [class*='progress'], [aria-current='step']").length > 0,
+      ...(stepInfo ? { stepInfo } : {}),
       tips: [
         "Custom career portal detected: Vani will automatically map form fields, highlight review items, and track missed fillings.",
       ],

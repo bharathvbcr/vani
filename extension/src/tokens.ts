@@ -1,27 +1,32 @@
 // Shared design tokens for all Vani extension UI surfaces (toolbar popup, file picker, and in-page shadow DOM kit).
 // Single source of truth for light and dark themes; ASCII-only and zero runtime dependencies.
 
+import { REDUCED_MOTION_RULES, renderReducedMotionCss } from "./a11y-css";
+
+export { REDUCED_MOTION_RULES, renderReducedMotionCss };
+
 export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
   "--ok": "#10b981",
   "--ok-dark": "#059669",
   "--ok-bg": "rgba(16, 185, 129, 0.12)",
-  "--ok-border": "rgba(16, 185, 129, 0.28)",
-  "--rev": "#f59e0b",
+  "--ok-border": "#047857",
+  "--rev": "#b45309",
   "--rev-dark": "#d97706",
   "--rev-bg": "rgba(245, 158, 11, 0.12)",
-  "--rev-border": "rgba(245, 158, 11, 0.28)",
+  "--rev-border": "#b45309",
   "--rev-glow": "rgba(245, 158, 11, 0.6)",
+  "--unk": "#475569",
   "--ai": "#6d28d9",
   "--ai-hover": "#5b21b6",
   "--ai-active": "#4c1d95",
   "--ai-text": "#6d28d9",
   "--ai-bg": "rgba(139, 92, 246, 0.12)",
-  "--ai-border": "rgba(139, 92, 246, 0.28)",
+  "--ai-border": "#6d28d9",
   "--danger": "#ef4444",
   "--danger-fill": "#b91c1c",
   "--danger-active": "#991b1b",
   "--danger-bg": "rgba(239, 68, 68, 0.12)",
-  "--danger-border": "rgba(239, 68, 68, 0.28)",
+  "--danger-border": "#b91c1c",
   "--bg": "#ffffff",
   "--surface": "#f8fafc",
   "--surface-card": "#ffffff",
@@ -62,6 +67,10 @@ export const LIGHT_TOKENS: Readonly<Record<string, string>> = {
 };
 
 export const DARK_TOKENS: Readonly<Record<string, string>> = {
+  "--ok-border": "#34d399",
+  "--rev": "#fbbf24",
+  "--rev-border": "#fbbf24",
+  "--unk": "#94a3b8",
   "--accent-hover": "#065f46",
   "--accent-active": "#064e3b",
   "--accent-text": "#34d399",
@@ -69,8 +78,10 @@ export const DARK_TOKENS: Readonly<Record<string, string>> = {
   "--ai-hover": "#5b21b6",
   "--ai-active": "#4c1d95",
   "--ai-text": "#c4b5fd",
+  "--ai-border": "#a78bfa",
   "--danger-active": "#991b1b",
   "--danger-text": "#f87171",
+  "--danger-border": "#fca5a5",
   "--bg": "#090d16",
   "--surface": "#0f172a",
   "--surface-card": "#141e33",
@@ -108,16 +119,21 @@ export const FORCED_COLORS_TOKENS: Readonly<Record<string, string>> = {
   "--accent-text": "Highlight",
   "--on-accent": "HighlightText",
   "--ok": "Highlight",
+  "--ok-border": "Highlight",
   "--rev": "Highlight",
   "--rev-dark": "Highlight",
+  "--rev-border": "Highlight",
   "--rev-text": "CanvasText",
+  "--unk": "CanvasText",
   "--ai": "Highlight",
   "--ai-hover": "Highlight",
   "--ai-active": "Highlight",
   "--ai-text": "Highlight",
+  "--ai-border": "Highlight",
   "--danger": "Highlight",
   "--danger-fill": "Highlight",
   "--danger-active": "Highlight",
+  "--danger-border": "Highlight",
   "--danger-text": "CanvasText",
   "--toast-bg": "Canvas",
   "--toast-text": "CanvasText",
@@ -169,6 +185,7 @@ export function renderTokenCss(
     `${indent}  }`,
     ...FORCED_COLORS_RULES.map(rule => `${indent}  ${rule}`),
     `${indent}}`,
+    renderReducedMotionCss(indent),
   ];
   return lines.join("\n");
 }

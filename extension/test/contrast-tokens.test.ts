@@ -6,9 +6,11 @@ import {
   DARK_TOKENS,
   FORCED_COLORS_TOKENS,
   LIGHT_TOKENS,
+  REDUCED_MOTION_RULES,
   TOKEN_END,
   TOKEN_START,
   injectHtmlTokens,
+  renderReducedMotionCss,
   renderTokenCss,
 } from "../src/tokens";
 
@@ -140,6 +142,55 @@ describe("WCAG 2.2 semantic contrast tokens", () => {
     expect(contrastRatio(light["--rev-dark"]!, dark["--surface-card"]!)).toBeGreaterThanOrEqual(3.0);
   });
 
+  test("semantic borders and readiness indicators meet WCAG 2.2 SC 1.4.11 (>= 3.92:1 light, >= 4.43:1 dark)", () => {
+    const semanticTokens = [
+      "--ok-border",
+      "--rev-border",
+      "--ai-border",
+      "--danger-border",
+      "--rev",
+      "--unk",
+      "--accent-text",
+    ] as const;
+
+    for (const token of semanticTokens) {
+      for (const bgKey of ["--bg", "--surface", "--surface-card", "--surface-active"] as const) {
+        const lightRatio = contrastRatio(light[token]!, light[bgKey]!);
+        expect({ theme: "light", token, bgKey, ok: lightRatio >= 3.92, ratio: Number(lightRatio.toFixed(2)) }).toEqual({
+          theme: "light",
+          token,
+          bgKey,
+          ok: true,
+          ratio: Number(lightRatio.toFixed(2)),
+        });
+        const darkRatio = contrastRatio(dark[token]!, dark[bgKey]!);
+        expect({ theme: "dark", token, bgKey, ok: darkRatio >= 4.43, ratio: Number(darkRatio.toFixed(2)) }).toEqual({
+          theme: "dark",
+          token,
+          bgKey,
+          ok: true,
+          ratio: Number(darkRatio.toFixed(2)),
+        });
+      }
+    }
+
+    // Semantic borders against their own tinted badge/banner/button backgrounds
+    const tintedPairs = [
+      ["--ok-border", "--ok-bg"],
+      ["--rev-border", "--rev-bg"],
+      ["--ai-border", "--ai-bg"],
+      ["--danger-border", "--danger-bg"],
+    ] as const;
+    for (const [borderKey, tintKey] of tintedPairs) {
+      for (const underKey of ["--bg", "--surface", "--surface-card"] as const) {
+        const lightRatio = contrastRatio(light[borderKey]!, light[tintKey]!, light[underKey]!);
+        expect(lightRatio).toBeGreaterThanOrEqual(3.92);
+        const darkRatio = contrastRatio(dark[borderKey]!, dark[tintKey]!, dark[underKey]!);
+        expect(darkRatio).toBeGreaterThanOrEqual(4.43);
+      }
+    }
+  });
+
   test("decorative --border tokens remain unchanged", () => {
     expect(LIGHT_TOKENS["--border"]).toBe("#e2e8f0");
     expect(DARK_TOKENS["--border"]).toBe("#212e47");
@@ -166,11 +217,15 @@ describe("zero raw color literals outside token declarations", () => {
     expect(findRawColorLiterals(rulesOnly)).toEqual([]);
   });
 
-  test("popup.html updates checkbox accent-color and support-bug-btn:hover", () => {
+  test("popup.html updates checkbox accent-color, readiness indicators, and support-bug-btn:hover", () => {
     const html = readFileSync(join(root, "static/popup.html"), "utf8");
     expect(html).toMatch(/input\[type=checkbox\]\s*\{[^}]*accent-color:\s*var\(--accent\)/);
     expect(html).toMatch(/@media\s*\(prefers-color-scheme:\s*dark\)\s*\{\s*input\[type=checkbox\]\s*\{[^}]*accent-color:\s*var\(--accent-text\)/);
     expect(html).toMatch(/button\.support-bug-btn:hover:not\(:disabled\)\s*\{[^}]*background:\s*var\(--accent\)[^}]*color:\s*var\(--on-accent\)/);
+    expect(html).toMatch(/\.meter-bar-track\s+\.bar-ok\s*\{\s*background:\s*var\(--accent-text\);/);
+    expect(html).toMatch(/\.meter-bar-track\s+\.bar-unk\s*\{\s*background:\s*var\(--unk\);/);
+    expect(html).toMatch(/\.dot-ok\s*\{\s*background:\s*var\(--accent-text\);/);
+    expect(html).toMatch(/\.dot-unk\s*\{\s*background:\s*var\(--unk\);/);
   });
 });
 
@@ -213,9 +268,12 @@ describe("forced-colors coverage and ASCII guardrails", () => {
       expect(css).toContain(".chip");
     }
     expect(Object.keys(FORCED_COLORS_TOKENS).length).toBeGreaterThan(15);
+    for (const key of ["--ok-border", "--rev-border", "--ai-border", "--danger-border", "--unk"] as const) {
+      expect(Object.hasOwn(FORCED_COLORS_TOKENS, key)).toBe(true);
+    }
   });
 
-  test("popup.html, picker.html, and PAGE_CSS all include forced-colors rules and stay synced", () => {
+  test("popup.html, picker.html, and PAGE_CSS all include forced-colors and shared reduced-motion rules and stay synced", () => {
     const popup = readFileSync(join(root, "static/popup.html"), "utf8");
     const picker = readFileSync(join(root, "static/picker.html"), "utf8");
     expect(injectHtmlTokens(popup, "popup.html")).toBe(popup);
@@ -223,10 +281,62 @@ describe("forced-colors coverage and ASCII guardrails", () => {
     expect(popup).toContain("@media (forced-colors: active)");
     expect(picker).toContain("@media (forced-colors: active)");
     expect(PAGE_CSS).toContain("@media (forced-colors: active)");
+
+    const sharedReducedMotion = renderReducedMotionCss();
+    expect(REDUCED_MOTION_RULES.length).toBeGreaterThanOrEqual(2);
+    expect(sharedReducedMotion).toContain("@media (prefers-reduced-motion: reduce)");
+    expect(sharedReducedMotion).toContain("animation: none !important");
+    expect(sharedReducedMotion).toContain("transition: none !important");
+    expect(sharedReducedMotion).toContain("transform: none !important");
+
+    for (const [name, sheet] of [["popup.html", popup], ["picker.html", picker], ["PAGE_CSS", PAGE_CSS]] as const) {
+      expect({ name, hasReducedMotion: sheet.includes("@media (prefers-reduced-motion: reduce)") }).toEqual({
+        name,
+        hasReducedMotion: true,
+      });
+      expect(sheet).toContain("animation: none !important");
+      expect(sheet).toContain("transition: none !important");
+      expect(sheet).toContain("button:active, button:active:not(:disabled) { transform: none !important; }");
+    }
+
+    // No duplicated local prefers-reduced-motion blocks outside the shared @vani-tokens block
+    expect(extractStyleOutsideTokens(popup)).not.toContain("prefers-reduced-motion");
+    expect(extractStyleOutsideTokens(picker)).not.toContain("prefers-reduced-motion");
+    const pageTokenBlock = renderTokenCss(":host", { extraRootDecls: ["all: initial;"] });
+    expect(PAGE_CSS.slice(pageTokenBlock.length)).not.toContain("prefers-reduced-motion");
   });
 
-  test("tokens.ts and pageui.ts remain pure ASCII", () => {
-    for (const rel of ["src/tokens.ts", "src/pageui.ts"]) {
+  test("container-query reflow is configured without placing containment on ancestors of fixed overlays", () => {
+    const popup = readFileSync(join(root, "static/popup.html"), "utf8");
+    const picker = readFileSync(join(root, "static/picker.html"), "utf8");
+
+    // popup.html uses fluid width, container-type on main/.card, and @container (max-width: 420px)
+    const popupBodyMatch = /body\s*\{([^}]*)\}/.exec(popup);
+    expect(popupBodyMatch).not.toBeNull();
+    expect(popupBodyMatch![1]).toContain("width: min(494px, 100vw)");
+    expect(popupBodyMatch![1]).not.toContain("overflow-x: hidden");
+    expect(popupBodyMatch![1]).not.toContain("container-type");
+    expect(popup).toMatch(/main\s*\{[^}]*container-type:\s*inline-size/);
+    expect(popup).toMatch(/\.card\s*\{[^}]*container-type:\s*inline-size/);
+    expect(popup).toContain("@container (max-width: 420px)");
+
+    // picker.html uses container-type on .header, main, .card and @container (max-width: 420px)
+    const pickerBodyMatch = /body\s*\{([^}]*)\}/.exec(picker);
+    expect(pickerBodyMatch).not.toBeNull();
+    expect(pickerBodyMatch![1]).not.toContain("container-type");
+    expect(picker).toMatch(/\.header\s*\{[^}]*container-type:\s*inline-size/);
+    expect(picker).toMatch(/main\s*\{[^}]*container-type:\s*inline-size/);
+    expect(picker).toMatch(/\.card\s*\{[^}]*container-type:\s*inline-size/);
+    expect(picker).toContain("@container (max-width: 420px)");
+
+    // pageui.ts puts container-type: inline-size on .stack (sibling of .overlay/.tip) and has @container rules
+    expect(PAGE_CSS).toMatch(/\.stack\s*\{[^}]*container-type:\s*inline-size/);
+    expect(PAGE_CSS).not.toMatch(/\.overlay\s*\{[^}]*container-type/);
+    expect(PAGE_CSS).toContain("@container (max-width: 340px)");
+  });
+
+  test("a11y-css.ts, tokens.ts, and pageui.ts remain pure ASCII", () => {
+    for (const rel of ["src/a11y-css.ts", "src/tokens.ts", "src/pageui.ts"]) {
       const bytes = readFileSync(join(root, rel));
       const nonAscii = bytes.findIndex(b => b > 0x7f);
       expect({ rel, nonAscii }).toEqual({ rel, nonAscii: -1 });

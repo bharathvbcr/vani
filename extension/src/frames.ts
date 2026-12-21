@@ -22,6 +22,8 @@ import {
   checkToContent, isCaptureReply, isFillReply, isScanReply,
 } from "./messages";
 import type { FillOutcome } from "./fill";
+import type { FormAuditReport } from "./formaudit";
+import type { PortalInfo } from "./portal";
 import { checkResumeFile, checkResumeName } from "./resume";
 import { createSessionMapStore } from "./sessionstore";
 
@@ -218,6 +220,14 @@ export const ACCEPT: { [K in ToContent["type"]]: (r: unknown) => boolean } = {
     ((r as { ok?: unknown }).ok === true || typeof (r as { error?: unknown }).error === "string"),
   attachResume: isFillReply,
   resumeNoted: r => typeof r === "object" && r !== null && "shown" in r,
+  flowEvaluate: r => typeof r === "object" && r !== null
+    && typeof (r as { missedCount?: unknown }).missedCount === "number"
+    && typeof (r as { fileMissing?: unknown }).fileMissing === "boolean"
+    && typeof (r as { hasFinalSubmit?: unknown }).hasFinalSubmit === "boolean"
+    && typeof (r as { advanceCount?: unknown }).advanceCount === "number"
+    && typeof (r as { stepSignature?: unknown }).stepSignature === "string",
+  flowAdvance: r => typeof r === "object" && r !== null && typeof (r as { clicked?: unknown }).clicked === "boolean",
+  flowSync: r => typeof r === "object" && r !== null && "ok" in r,
 };
 
 export interface ToFramesOptions {
@@ -553,6 +563,121 @@ export function sumCaptures(r: FanOut<CaptureReply>): Required<Omit<CaptureReply
   return s;
 }
 
+/** Bounded timeout for read-only tab-wide readiness audits so responsive tabs never stall. */
+export const AUDIT_TAB_TIMEOUT_MS = 3_000;
+
+export interface TabAuditResult {
+  ready: boolean;
+  audit: FormAuditReport;
+  portal?: PortalInfo;
+  failed: FanOut<ScanReply>["failed"];
+  blockedFrames: number[];
+  reason?: string;
+}
+
+/**
+ * Aggregate per-frame ScanReply audit reports and portal metadata into a single tab-wide readiness verdict.
+ * Fails closed whenever any frame reports missed fields, visible error banners, `isReadyToSubmit === false`,
+ * or appears in `r.failed`. Prefers frames that provide `portal.stepInfo`.
+ */
+export function aggregateTabAudit(r: FanOut<ScanReply>): TabAuditResult {
+  let totalFields = 0;
+  let missedCount = 0;
+  let fileMissing = false;
+  let allAnsweredReady = true;
+  const missed: Array<FormAuditReport["missed"][number] & { frameId?: number }> = [];
+  const errorBanners: string[] = [];
+  const seenBanners = new Set<string>();
+  const blockedFrames = new Set<number>();
+
+  for (const f of r.failed) {
+    blockedFrames.add(f.frameId);
+  }
+
+  for (const a of r.answered) {
+    const audit = a.reply.audit;
+    if (!audit) continue;
+    totalFields += audit.totalFields;
+    missedCount += audit.missedCount;
+    fileMissing = fileMissing || audit.fileMissing;
+    const frameBanners = Array.isArray(audit.errorBanners) ? audit.errorBanners : [];
+    for (const b of frameBanners) {
+      if (typeof b !== "string") continue;
+      const trimmed = b.trim();
+      if (!trimmed) continue;
+      const key = trimmed.toLowerCase();
+      if (seenBanners.has(key)) continue;
+      seenBanners.add(key);
+      errorBanners.push(trimmed);
+    }
+    const frameBlocked = audit.missedCount > 0 || frameBanners.length > 0 || audit.isReadyToSubmit === false;
+    if (frameBlocked) {
+      allAnsweredReady = false;
+      blockedFrames.add(a.frameId);
+    }
+    for (const m of audit.missed) {
+      missed.push({ ...m, frameId: a.frameId });
+    }
+  }
+
+  // Prefer frames that provide stepInfo, then explicit ATS/job board over general, then top frame.
+  const portalReply =
+    r.answered.find(a => a.reply.portal?.stepInfo)?.reply ??
+    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
+    r.answered.find(a => a.frameId === 0)?.reply ??
+    r.answered[0]?.reply;
+
+  const failedFrames = r.failed.length;
+  const ready = r.answered.length > 0 && failedFrames === 0 && missedCount === 0 && errorBanners.length === 0 && allAnsweredReady;
+
+  let reason: string | undefined;
+  if (!ready) {
+    if (failedFrames > 0) {
+      reason = `${failedFrames} frame${failedFrames === 1 ? "" : "s"} did not answer the readiness check; cannot verify the page is ready.`;
+    } else if (missedCount > 0) {
+      reason = `${missedCount} required field${missedCount === 1 ? " is" : "s are"} still missed.`;
+    } else if (errorBanners.length > 0) {
+      reason = `${errorBanners.length} validation error banner${errorBanners.length === 1 ? " is" : "s are"} visible on the page.`;
+    } else if (r.answered.length === 0) {
+      reason = "No frame answered the readiness check.";
+    } else {
+      reason = "One or more frames reported that the form is not ready.";
+    }
+  }
+
+  const audit: FormAuditReport = {
+    totalFields,
+    missedCount,
+    missed,
+    fileMissing,
+    ...(errorBanners.length > 0 ? { errorBanners } : {}),
+    ...(failedFrames > 0 ? { failedFrames } : {}),
+    isReadyToSubmit: ready,
+  };
+
+  return {
+    ready,
+    audit,
+    ...(portalReply?.portal ? { portal: portalReply.portal } : {}),
+    failed: r.failed,
+    blockedFrames: [...blockedFrames].sort((a, b) => a - b),
+    ...(reason ? { reason } : {}),
+  };
+}
+
+/**
+ * Read-only, bounded tab-wide readiness audit across every active frame in `tabId`.
+ * Never triggers clicks or mutates page state; fails closed on any missed field, visible error banner, or frame RPC failure.
+ */
+export async function auditTab(
+  tabId: number,
+  opts: { registered: (tabId: number) => Promise<number[]>; timeoutMs?: number },
+): Promise<TabAuditResult> {
+  const timeoutMs = opts.timeoutMs ?? AUDIT_TAB_TIMEOUT_MS;
+  const r = await toFrames<ScanReply>({ type: "scan" }, { registered: opts.registered, tabId, timeoutMs });
+  return aggregateTabAudit(r);
+}
+
 /** A sentence for the status line when any frame gave no usable answer; empty when all did. */
 export function notAnswered(r: FanOut<unknown>): string {
   if (r.failed.length === 0) return "";
@@ -600,6 +725,12 @@ export interface ContentHandlers {
   fillBusy?(): void;
   /** A press was refused elsewhere while a fill runs: true when this frame is filling and said so. */
   stillFilling?(): boolean;
+  /** Evaluate this frame for a multi-step flow step. */
+  flowEvaluate?(flowId: string): Promise<unknown> | unknown;
+  /** Click the verified non-submit advance control and begin watching for SPA transition. */
+  flowAdvance?(msg: Extract<ToContent, { type: "flowAdvance" }>): Promise<unknown> | unknown;
+  /** Sync multi-step flow status/halt notice to this frame's dock. */
+  flowSync?(msg: Extract<ToContent, { type: "flowSync" }>): void;
 }
 
 type Listener = (msg: unknown, sender: chrome.runtime.MessageSender, sendResponse: (response?: unknown) => void) => boolean;
@@ -690,6 +821,23 @@ export function contentListener(h: ContentHandlers): Listener {
       if (!name || !h.resumeNoted) { sendResponse({ shown: false }); return false; }
       h.resumeNoted(name);
       sendResponse({ shown: true });
+      return false;
+    }
+    if (msg.type === "flowEvaluate") {
+      void Promise.resolve()
+        .then(() => h.flowEvaluate ? h.flowEvaluate(msg.flowId) : { error: "This frame cannot evaluate multi-step flow." })
+        .then(sendResponse, (e: unknown) => sendResponse({ error: e instanceof Error ? e.message : String(e) }));
+      return true;
+    }
+    if (msg.type === "flowAdvance") {
+      void Promise.resolve()
+        .then(() => h.flowAdvance ? h.flowAdvance(msg) : { clicked: false, reason: "no_advance_button" })
+        .then(sendResponse, (e: unknown) => sendResponse({ clicked: false, error: e instanceof Error ? e.message : String(e) }));
+      return true;
+    }
+    if (msg.type === "flowSync") {
+      try { h.flowSync?.(msg); } catch { /* sync error never fails delivery */ }
+      sendResponse({ ok: true });
       return false;
     }
     if (msg.type === "submitPage") {

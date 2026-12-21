@@ -4,7 +4,7 @@
 // split dates and split phone numbers each become one field. Everything here
 // is realm-safe (tag names, not instanceof) because iframe elements belong to
 // another window's constructors.
-import type { FieldInfo, FieldKind } from "./types";
+import type { FieldInfo, FieldKind, MatchVia } from "./types";
 import { normalizeLabel } from "./normalize";
 import { classify } from "./classify";
 import { maxLengthOf } from "./guards";
@@ -14,6 +14,7 @@ import {
 } from "./sections";
 import { type WdEntry, byId, panelOf, sectionIdOf } from "./wdsections";
 import { CANDIDATE_SELECTOR, COMBO_WRAPPER_DEPTH, comboWrapperOf, composedContains, isComboTrigger, isListboxValueButton, isWrapperToggle, parentOf, sharedContainer } from "./domwidget";
+import { shadowRootOf } from "./composeddom";
 import { hasHardInactiveAncestor, hasHiddenOrDisabledAncestor, readsAsApplicationDoc, submitsForm, uploadRoot, uploadWidget } from "./wdupload";
 import { MAX_LABEL, OWN_TEXT_SKIP, byIds, clean, comboOptionText, optionLabel, ownText } from "./optiontext";
 
@@ -61,10 +62,10 @@ export interface FormScan {
 const SKIP_TYPES = new Set(["hidden", "submit", "button", "reset", "image"]);
 const QUESTION_CONTAINER = /(question|field|form-group|formgroup|form-item|input-wrapper|application-|custom-question)/i;
 export const MAX_FIELDS = 500;
-export const MAX_SCAN_NODES = 40_000;
 const MAX_SCAN_MS = 1500;
 const MAX_DEPTH = 6;
 const CANDIDATE = CANDIDATE_SELECTOR;
+const WALK_SELECTOR = `${CANDIDATE_SELECTOR}, iframe, frame`;
 const PLACEHOLDER_TEXT = /^(select|choose|please select|pick|none selected|search|type to search|-+)\b/i;
 const SINGLE = "[class*=single-value i], [class*=singlevalue i]";
 // Chips of a multi-select: react-select's multi-value, MUI's chip label, or an element whose class is exactly chip/pill/tag/token.
@@ -364,6 +365,15 @@ export const visibleForCapture = (el: HTMLElement): boolean => visibleEl(el, tru
 export interface ScanOptions {
   /** Capture's visibility test instead of fill's: a control must be seen, sized and on the page to count. */
   strict?: boolean;
+  /** Bypass any scan cache (used by ScanCoordinator callers that require a fresh live scan). */
+  fresh?: boolean;
+  /**
+   * Optional per-root lookup of known open shadow hosts maintained by a ScanCoordinator.
+   * Returning `undefined` falls back to discovering shadow hosts under `root`.
+   */
+  shadowHosts?: (root: ParentNode) => readonly Element[] | undefined;
+  /** Optional callback receiving shadow hosts discovered under `root` during a cold walk. */
+  onShadowHosts?: (root: ParentNode, hosts: readonly Element[]) => void;
 }
 
 /**
@@ -934,27 +944,197 @@ export function isMultiWidget(el: HTMLElement): boolean {
 
 // --- the walk ----------------------------------------------------------------------
 
-interface Walk { cands: HTMLElement[]; roots: ParentNode[]; scanned: number; capped: boolean; t0: number }
+interface Walk {
+  cands: HTMLElement[];
+  roots: ParentNode[];
+  checked: number;
+  capped: boolean;
+  t0: number;
+  shadowHosts?: (root: ParentNode) => readonly Element[] | undefined;
+  onShadowHosts?: (root: ParentNode, hosts: readonly Element[]) => void;
+}
 
 function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
 }
 
-/** Candidates in document order, descending into open shadow roots and same-origin frames. */
-function walk(root: ParentNode, w: Walk, depth: number): void {
-  w.roots.push(root);
-  const own = (root as Element).shadowRoot; // scanning from a shadow host itself
-  if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
-  for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
-    if (w.capped) return;
-    if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
-    if (el.matches(CANDIDATE)) w.cands.push(el);
-    if (depth >= MAX_DEPTH) continue;
-    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
-    else if (el.localName === "iframe" || el.localName === "frame") {
-      const d = frameDoc(el);
-      if (d) walk(d, w, depth + 1);
+function shadowOf(el: Element): ShadowRoot | null {
+  const sr = shadowRootOf(el);
+  if (sr) return sr;
+  try {
+    const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: Element) => ShadowRoot | null } } }).chrome?.dom;
+    if (typeof dom?.openOrClosedShadowRoot === "function") {
+      return dom.openOrClosedShadowRoot(el) ?? null;
     }
+  } catch { /* fall back to open shadowRoot */ }
+  return el.shadowRoot ?? null;
+}
+
+function timeBudgetExpired(w: Walk): boolean {
+  if (w.capped) return true;
+  if ((++w.checked & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS) {
+    w.capped = true;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Discover elements with an open `shadowRoot` strictly inside `root`, in document order,
+ * without allocating `querySelectorAll("*")` or running CSS selectors per node.
+ */
+export function collectShadowHosts(root: ParentNode, isExpired?: () => boolean): Element[] {
+  const hosts: Element[] = [];
+  // Real DOM fast path: iterative pre-order traversal via firstElementChild / nextElementSibling.
+  if ("firstElementChild" in root) {
+    let cur = (root as Document | ShadowRoot | Element).firstElementChild;
+    while (cur) {
+      if (isExpired?.()) return hosts;
+      if (shadowOf(cur)) hosts.push(cur);
+      if (cur.firstElementChild) {
+        cur = cur.firstElementChild;
+      } else {
+        while (cur && cur !== (root as unknown as Element) && !cur.nextElementSibling) {
+          cur = cur.parentElement;
+        }
+        cur = cur && cur !== (root as unknown as Element) ? cur.nextElementSibling : null;
+      }
+    }
+    return hosts;
+  }
+  // Minimal fake-DOM fallback (e.g. wddom.ts / fakedom.ts using `.children` arrays).
+  const rootObj = root as { children?: ArrayLike<Element>; documentElement?: Element | null; body?: Element | null };
+  const initial: Element[] = rootObj.children
+    ? Array.from(rootObj.children)
+    : rootObj.documentElement
+      ? [rootObj.documentElement]
+      : rootObj.body
+        ? [rootObj.body]
+        : [];
+  const stack: Element[] = [];
+  for (let i = initial.length - 1; i >= 0; i--) stack.push(initial[i]!);
+  while (stack.length > 0) {
+    if (isExpired?.()) return hosts;
+    const el = stack.pop()!;
+    if (shadowOf(el)) hosts.push(el);
+    const kids = (el as { children?: ArrayLike<Element> }).children;
+    if (kids) {
+      for (let i = kids.length - 1; i >= 0; i--) stack.push(kids[i]!);
+    }
+  }
+  return hosts;
+}
+
+/** Compare two nodes in the same tree in pre-order document order (< 0 if a precedes b). */
+function compareDocOrder(a: Element, b: Element): number {
+  if (a === b) return 0;
+  if (typeof a.compareDocumentPosition === "function") {
+    const pos = a.compareDocumentPosition(b);
+    if (pos & 4) return -1; // DOCUMENT_POSITION_FOLLOWING
+    if (pos & 2) return 1;  // DOCUMENT_POSITION_PRECEDING
+    return 0;
+  }
+  // Fake-DOM fallback without compareDocumentPosition: compare paths from root.
+  const pathOf = (node: Element): Element[] => {
+    const p: Element[] = [];
+    for (let cur: Element | null = node; cur; cur = cur.parentElement) p.push(cur);
+    p.reverse();
+    return p;
+  };
+  const pa = pathOf(a), pb = pathOf(b);
+  const len = Math.min(pa.length, pb.length);
+  for (let i = 0; i < len; i++) {
+    if (pa[i] !== pb[i]) {
+      const parent = i > 0 ? pa[i - 1]! : null;
+      const kids = parent ? Array.from((parent as { children?: ArrayLike<Element> }).children ?? []) : [];
+      return kids.indexOf(pa[i]!) - kids.indexOf(pb[i]!);
+    }
+  }
+  return pa.length - pb.length;
+}
+
+function hostBelongsToRoot(host: Element, root: ParentNode): boolean {
+  if (host === (root as unknown as Element)) return false;
+  if (host.isConnected === false || !shadowOf(host)) return false;
+  const nt = (root as { nodeType?: number }).nodeType;
+  if (nt === 9 || nt === 11) {
+    return typeof host.getRootNode === "function" ? host.getRootNode() === root : true;
+  }
+  return typeof (root as Element).contains === "function" ? (root as Element).contains(host) : true;
+}
+
+function visitMatched(el: HTMLElement, w: Walk, depth: number, alsoShadow: boolean): void {
+  const isFrame = el.localName === "iframe" || el.localName === "frame";
+  if (!isFrame || el.matches(CANDIDATE)) w.cands.push(el);
+  if (depth >= MAX_DEPTH) return;
+  const sr = alsoShadow ? shadowOf(el) : null;
+  if (sr) {
+    walk(sr, w, depth + 1);
+  } else if (isFrame) {
+    const d = frameDoc(el);
+    if (d) walk(d, w, depth + 1);
+  }
+}
+
+/** Candidates in document order, descending into open shadow roots and same-origin frames. */
+
+function walk(root: ParentNode, w: Walk, depth: number): void {
+  if (w.capped) return;
+  w.roots.push(root);
+  const own = (root as { nodeType?: number }).nodeType === 1 ? shadowOf(root as Element) : (root as Element).shadowRoot; // scanning from a shadow host itself
+  if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
+  if (w.capped) return;
+
+  const matched = Array.from(root.querySelectorAll<HTMLElement>(WALK_SELECTOR));
+  let hosts: Element[] = [];
+  if (depth < MAX_DEPTH) {
+    const known = w.shadowHosts?.(root);
+    if (known !== undefined) {
+      for (const h of known) if (hostBelongsToRoot(h, root)) hosts.push(h);
+      if (hosts.length > 1) hosts.sort(compareDocOrder);
+    } else {
+      hosts = collectShadowHosts(root, () => timeBudgetExpired(w));
+      if (w.capped) return;
+      w.onShadowHosts?.(root, hosts);
+
+    }
+  }
+
+  if (hosts.length === 0) {
+    for (const el of matched) {
+      if (timeBudgetExpired(w)) return;
+      visitMatched(el, w, depth, false);
+      if (w.capped) return;
+    }
+    return;
+  }
+
+  // Two-pointer merge of matched controls/frames and open shadow hosts in exact pre-order document order.
+  let mi = 0, hi = 0;
+  while (mi < matched.length || hi < hosts.length) {
+    if (timeBudgetExpired(w)) return;
+    if (hi >= hosts.length) {
+      visitMatched(matched[mi++]!, w, depth, false);
+    } else if (mi >= matched.length) {
+      const h = hosts[hi++]!;
+      if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+    } else {
+      const el = matched[mi]!;
+      const h = hosts[hi]!;
+      const cmp = el === h ? 0 : compareDocOrder(el, h);
+      if (cmp < 0) {
+        mi++;
+        visitMatched(el, w, depth, false);
+      } else if (cmp === 0) {
+        mi++;
+        hi++;
+        visitMatched(el, w, depth, true);
+      } else {
+        hi++;
+        if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+      }
+    }
+    if (w.capped) return;
   }
 }
 
@@ -970,7 +1150,15 @@ function scopeId(o: object, s: Scopes): number {
 export function scanForm(root: ParentNode = document, opts: ScanOptions = {}): FormScan {
   const memo = opts.strict === true ? createVisibilityMemo() : undefined;
   const visible = (el: HTMLElement): boolean => visibleEl(el, opts.strict === true, memo);
-  const w: Walk = { cands: [], roots: [], scanned: 0, capped: false, t0: performance.now() };
+  const w: Walk = {
+    cands: [],
+    roots: [],
+    checked: 0,
+    capped: false,
+    t0: performance.now(),
+    ...(opts.shadowHosts ? { shadowHosts: opts.shadowHosts } : {}),
+    ...(opts.onShadowHosts ? { onShadowHosts: opts.onShadowHosts } : {}),
+  };
   walk(root, w, 0);
 
   const owned = new Set<string>();
@@ -1209,6 +1397,101 @@ function sectionName(section: Element): string {
 const CONTAINER_STOP = new Set(["body", "html", "form", "main"]);
 const MAX_CONTAINER_DEPTH = 8;
 const MIN_CONTAINER_SIMILARITY = 0.5;
+const MAX_HEADING_ASCENT = 4;
+const HEADING_TAG_RE = /^h[2-6]$/i;
+const REPEATING_TOPIC_RE = /^(?:work\s+experience|professional\s+experience|relevant\s+experience|experience|employment(?:\s+history)?|work\s+history|career\s+history|education(?:\s+history)?|academic\s+(?:background|history)|certifications?|licenses?(?:\s+(?:and|&)\s+certifications?)?|languages?)$/i;
+
+/** True when a cleaned section heading names a known repeating-section topic (Work Experience, Education, etc.). */
+export function isRepeatingSectionHeading(heading: string): boolean {
+  return REPEATING_TOPIC_RE.test(clean(heading));
+}
+
+function capSectionName(raw: string): string {
+  return clean(raw).slice(0, MAX_SECTION_NAME).trim();
+}
+
+function hasFieldControl(el: Element): boolean {
+  return el.matches("input, select, textarea") || el.querySelectorAll("input, select, textarea").length > 0;
+}
+
+function directChildHeading(container: Element, beforeChild?: Element | null): string {
+  const kids = Array.from(container.children ?? []);
+  const limit = beforeChild ? kids.indexOf(beforeChild) : kids.length;
+  const end = limit < 0 ? kids.length : limit;
+  // Prefer a direct <legend>.
+  for (let i = 0; i < end; i++) {
+    const c = kids[i]!;
+    if (c.localName === "legend") {
+      const t = capSectionName(c.textContent);
+      if (t) return t;
+    }
+  }
+  if (beforeChild) {
+    // Preceding sibling heading: walk backward from `beforeChild`, stopping at another field/section boundary.
+    for (let i = end - 1; i >= 0; i--) {
+      const c = kids[i]!;
+      if (HEADING_TAG_RE.test(c.localName)) {
+        const t = capSectionName(c.textContent);
+        if (t) return t;
+      }
+      if (hasFieldControl(c) || c.localName === "fieldset" || c.localName === "section") break;
+    }
+    return "";
+  }
+  // Container's own leading heading: scan forward from the top before fields/nested sections.
+  for (let i = 0; i < end; i++) {
+    const c = kids[i]!;
+    if (HEADING_TAG_RE.test(c.localName)) {
+      const t = capSectionName(c.textContent);
+      if (t) return t;
+    }
+    if (hasFieldControl(c) || c.localName === "fieldset" || c.localName === "section") break;
+  }
+  return "";
+}
+
+function ownAriaHeading(el: Element): string {
+  const labelledBy = clean(el.getAttribute("aria-labelledby"));
+  if (labelledBy) {
+    const parts: string[] = [];
+    for (const id of labelledBy.split(/\s+/)) {
+      const node = byId(el, id) ?? (el.parentElement ? byId(el.parentElement, id) : null);
+      const t = clean(node?.textContent);
+      if (t) parts.push(t);
+    }
+    const joined = capSectionName(parts.join(" "));
+    if (joined) return joined;
+  }
+  const ariaLabel = capSectionName(el.getAttribute("aria-label") ?? "");
+  return ariaLabel;
+}
+
+/**
+ * Infer the nearest enclosing section heading for a repeating-section container (`legend`, `aria-labelledby`,
+ * `aria-label`, or preceding `h2`..`h6`), capped at `MAX_SECTION_NAME`. Returns `""` when no heading exists.
+ */
+export function inferSectionHeading(el: Element): string {
+  // 1. Preceding sibling h2..h6 right before `el` in its parent (e.g. flat <form> with <h3>Work Experience</h3> + <fieldset>s).
+  const parent = el.parentElement;
+  if (parent) {
+    const pre = directChildHeading(parent, el);
+    if (pre) return pre;
+  }
+  // 2. Walk up enclosing non-stop ancestors for legend, aria-labelledby, aria-label, direct h2..h6, or preceding sibling heading.
+  let branch: Element = el;
+  for (let anc = parent, d = 0; anc && d < MAX_HEADING_ASCENT; branch = anc, anc = anc.parentElement, d++) {
+    if (CONTAINER_STOP.has(anc.localName)) break;
+    const direct = directChildHeading(anc, branch);
+    if (direct) return direct;
+    const aria = ownAriaHeading(anc);
+    if (aria) return aria;
+    if (anc.parentElement) {
+      const preAnc = directChildHeading(anc.parentElement, anc);
+      if (preAnc) return preAnc;
+    }
+  }
+  return "";
+}
 
 function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
   if (a.size === 0 || b.size === 0) return 0;
@@ -1219,12 +1502,12 @@ function setJaccard(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
 
 /**
  * Read-only heuristic grouping for non-Workday forms (when `panelOf` returns null): finds repeated sibling containers
- * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container
- * and 1-based ordinal in document order. Single-section forms without repeated sibling containers return an empty map
- * so flat numbering is preserved.
+ * (fieldsets, list items, or cards with the same tag and similar field sets) and returns each grouped ref's container,
+ * 1-based ordinal in document order, and inferred enclosing section heading (empty when heading-less).
+ * Single-section forms without repeated sibling containers return an empty map so flat numbering is preserved.
  */
-function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly number[]): Map<number, { container: Element; n: number }> {
-  const result = new Map<number, { container: Element; n: number }>();
+function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly number[]): Map<number, { container: Element; n: number; sectionName: string }> {
+  const result = new Map<number, { container: Element; n: number; sectionName: string }>();
   if (ungrouped.length < 2) return result;
 
   // Map each candidate container to the field keys (kind|normalizedLabel) inside it, and each parent to its candidate children.
@@ -1262,28 +1545,34 @@ function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly
     if (chain.length > 0) ancestorsOf.set(idx, chain.reverse()); // outermost first
   }
 
-  // Cluster sibling containers under each parent by tag name and field-set Jaccard similarity.
-  const ordinalOf = new Map<Element, number>();
+  // Cluster sibling containers under each parent by tag name, matching base heading (if any), and field-set Jaccard similarity.
+  const headingKey = (c: Element): string => {
+    const h = directChildHeading(c) || ownAriaHeading(c);
+    return h ? normalizeLabel(h.replace(/\s+#?\d+$/, "")) : "";
+  };
+  const ordinalOf = new Map<Element, { n: number; sectionName: string }>();
   for (const siblings of childrenOf.values()) {
     if (siblings.length < 2) continue;
-    const clusters: Array<{ tag: string; members: Element[] }> = [];
+    const clusters: Array<{ tag: string; heading: string; members: Element[] }> = [];
     for (const c of siblings) {
       const fset = fieldsIn.get(c);
       if (!fset || fset.size === 0) continue;
+      const h = headingKey(c);
       let joined = false;
       for (const cl of clusters) {
-        if (cl.tag !== c.localName) continue;
+        if (cl.tag !== c.localName || cl.heading !== h) continue;
         if (cl.members.some(m => setJaccard(fieldsIn.get(m)!, fset) >= MIN_CONTAINER_SIMILARITY)) {
           cl.members.push(c);
           joined = true;
           break;
         }
       }
-      if (!joined) clusters.push({ tag: c.localName, members: [c] });
+      if (!joined) clusters.push({ tag: c.localName, heading: h, members: [c] });
     }
     for (const cl of clusters) {
       if (cl.members.length < 2) continue;
-      cl.members.forEach((c, i) => ordinalOf.set(c, i + 1));
+      const secName = inferSectionHeading(cl.members[0]!);
+      cl.members.forEach((c, i) => ordinalOf.set(c, { n: i + 1, sectionName: secName }));
     }
   }
 
@@ -1293,14 +1582,41 @@ function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly
     if (!chain) continue;
     // Outermost qualifying repeated sibling container gives the entry boundary (so duplicate fields inside one entry stay together).
     for (const c of chain) {
-      const n = ordinalOf.get(c);
-      if (n !== undefined) {
-        result.set(idx, { container: c, n });
+      const info = ordinalOf.get(c);
+      if (info !== undefined) {
+        result.set(idx, { container: c, n: info.n, sectionName: info.sectionName });
         break;
       }
     }
   }
   return result;
+}
+
+function applySectionPrefix(r: FieldRef, secName: string): void {
+  const secNorm = normalizeLabel(secName);
+  const rawNorm = normalizeLabel(stripEntryMark(r.info.label));
+  if (secNorm && rawNorm) {
+    if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) {
+      r.info.label = `${secName} ${r.info.label}`;
+    }
+    r.info.sectionPrefix = secName;
+  }
+}
+
+/** Find the enclosing repeating-section heading for a single-entry non-Workday field whose heading matches a known repeating topic. */
+function singleRepeatingSectionOf(el: Element): { container: Element; sectionName: string } | null {
+  const isStandaloneFieldset = (n: Element): boolean => n.localName === "fieldset" && n.querySelectorAll("button").length === 0;
+  for (let cur = el.parentElement, d = 0; cur && d < MAX_CONTAINER_DEPTH; cur = cur.parentElement, d++) {
+    if (CONTAINER_STOP.has(cur.localName)) break;
+    if (isStandaloneFieldset(cur)) continue;
+    const h = directChildHeading(cur) || ownAriaHeading(cur);
+    if (h && isRepeatingSectionHeading(h)) return { container: cur, sectionName: h };
+    if (cur.parentElement && !isStandaloneFieldset(cur.parentElement)) {
+      const pre = directChildHeading(cur.parentElement, cur);
+      if (pre && isRepeatingSectionHeading(pre)) return { container: cur, sectionName: pre };
+    }
+  }
+  return null;
 }
 
 /**
@@ -1310,8 +1626,10 @@ function siblingContainerOrdinals(refs: readonly FieldRef[], ungrouped: readonly
  * its section's entries (wdsections.panelOf, found from the field up, so a scan of one entry numbers it as a scan of the page
  * does). Its label is prefixed with the section's name ("Work Experience Location", "Education From") so shared labels across
  * sections get distinct bank keys, and a label that appears more than once in one entry takes its occurrence ("Description 2")
- * and is marked `repeated`. Outside Workday, repeated sibling containers with similar field sets supply entry ordinals via
- * `PanelCtx`; every other field is counted over the page, as before. `cache` is panelOf's, shared with the scan.
+ * and is marked `repeated`. Outside Workday, repeated sibling containers with similar field sets supply entry ordinals and
+ * inferred enclosing headings via `PanelCtx` and `sectionPrefix`; single-entry known repeating sections (Work Experience,
+ * Education, etc.) also receive `sectionPrefix`; every other field is counted over the page, as before. `cache` is panelOf's,
+ * shared with the scan.
  */
 export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = new Map()): void {
   const ctx: Array<PanelCtx | undefined> = new Array(refs.length);
@@ -1321,15 +1639,7 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
     const r = refs[i]!;
     const p = r.els[0] ? panelOf(r.els[0], cache) : null;
     if (!p) { ungrouped.push(i); continue; }
-    const secName = sectionName(p.section);
-    const secNorm = normalizeLabel(secName);
-    const rawNorm = normalizeLabel(stripEntryMark(r.info.label));
-    if (secNorm && rawNorm) {
-      if (rawNorm !== secNorm && !rawNorm.startsWith(secNorm + " ")) {
-        r.info.label = `${secName} ${r.info.label}`;
-      }
-      r.info.sectionPrefix = secName;
-    }
+    applySectionPrefix(r, sectionName(p.section));
     r.entry = { section: sectionIdOf(p.section), n: p.ordinal };
     ctx[i] = { n: p.ordinal };
     const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
@@ -1337,16 +1647,29 @@ export function numberRefs(refs: FieldRef[], cache: Map<Element, WdEntry[]> = ne
     inEntry.set(p.entry, group);
     group.set(key, [...(group.get(key) ?? []), r]);
   }
-  if (ungrouped.length >= 2) {
-    const grouped = siblingContainerOrdinals(refs, ungrouped);
-    for (const [i, g] of grouped) {
-      ctx[i] = { n: g.n };
-      const r = refs[i]!;
-      const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
-      const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
-      inEntry.set(g.container, group);
-      group.set(key, [...(group.get(key) ?? []), r]);
-    }
+  const grouped = ungrouped.length >= 2 ? siblingContainerOrdinals(refs, ungrouped) : new Map<number, { container: Element; n: number; sectionName: string }>();
+  for (const [i, g] of grouped) {
+    const r = refs[i]!;
+    if (g.sectionName) applySectionPrefix(r, g.sectionName);
+    ctx[i] = { n: g.n };
+    const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+    const group = inEntry.get(g.container) ?? new Map<string, FieldRef[]>();
+    inEntry.set(g.container, group);
+    group.set(key, [...(group.get(key) ?? []), r]);
+  }
+  for (const i of ungrouped) {
+    if (grouped.has(i)) continue;
+    const r = refs[i]!;
+    const el = r.els[0];
+    if (!el) continue;
+    const single = singleRepeatingSectionOf(el);
+    if (!single) continue;
+    applySectionPrefix(r, single.sectionName);
+    ctx[i] = { n: 1 };
+    const key = r.info.kind + "|" + normalizeLabel(stripEntryMark(r.info.label));
+    const group = inEntry.get(single.container) ?? new Map<string, FieldRef[]>();
+    inEntry.set(single.container, group);
+    group.set(key, [...(group.get(key) ?? []), r]);
   }
   for (const group of inEntry.values()) {
     for (const [key, same] of group) {
@@ -1634,7 +1957,8 @@ export function sameValues(a: readonly string[], b: readonly string[]): boolean 
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[] }
+export interface FillMatch { via?: MatchVia; score?: number }
+interface FillRecord { key: string; review: boolean; meaning: boolean; value: string[]; via?: MatchVia; score?: number }
 
 /**
  * What Fill last wrote into each control: the answer's key, whether it was a review fill, and the
@@ -1654,9 +1978,23 @@ let fillPasses = 0;
 /** Controls the running Fill pass has started on (fillTouching): forgotten when the last pass ends. */
 let passTouched = new WeakSet<Element>();
 
+/** Told whenever Fill writes, touches, forgets, or puts back a field so scan caches can invalidate. */
+const fillMutationListeners = new Set<() => void>();
+
+/** Subscribe to explicit fill write/undo mutations; returns the unsubscribe callback. */
+export function onFillMutation(fn: () => void): () => void {
+  fillMutationListeners.add(fn);
+  return () => { fillMutationListeners.delete(fn); };
+}
+
+function notifyFillMutation(): void {
+  for (const fn of [...fillMutationListeners]) { try { fn(); } catch { /* listener failure is its own */ } }
+}
+
 /** A Fill pass is about to write `ref` (or put it back): from now until the pass ends, what it reads may be Fill's half-done work. */
 export function fillTouching(ref: FieldRef): void {
   for (const e of ref.els) passTouched.add(e);
+  notifyFillMutation();
 }
 
 /** Whether a running Fill pass has started on `el`. */
@@ -1710,6 +2048,7 @@ export function onPutBack(fn: (ref: FieldRef, settled: boolean) => void): () => 
  * date that Fill's failed write or put-back, or Undo's, left in a state that is neither (a mix such as Fill's month over the old year).
  */
 export function putBackDone(ref: FieldRef, settled = true): void {
+  notifyFillMutation();
   for (const fn of [...putBackListeners]) { try { fn(ref, settled); } catch { /* one listener's failure is its own */ } }
 }
 
@@ -1720,6 +2059,7 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
     fillPasses--;
     if (fillPasses === 0) {
       passTouched = new WeakSet();
+      notifyFillMutation();
       for (const fn of [...passEndListeners]) { try { fn(); } catch { /* one listener's failure is its own */ } }
     }
   }
@@ -1729,19 +2069,32 @@ export async function asFillPass<T>(pass: () => Promise<T>): Promise<T> {
  * Remember that Fill wrote `value` into `ref` for answer `key` (`meaning`: an embedding chose it); by default the field's current
  * value. Returns the value recorded.
  */
-export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref)): string[] {
-  fills.set(ref.els[0]!, { key, review, meaning, value });
-  return value;
+export function recordFill(ref: FieldRef, key: string, review: boolean, meaning = false, value: string[] = readRefValue(ref), match?: FillMatch): string[] {
+  const frozen = Object.freeze([...value]) as string[];
+  fills.set(ref.els[0]!, {
+    key, review, meaning, value: frozen,
+    ...(match?.via !== undefined ? { via: match.via } : {}),
+    ...(match?.score !== undefined && Number.isFinite(match.score) ? { score: match.score } : {}),
+  });
+  notifyFillMutation();
+  return [...frozen];
+}
+
+/** Read the immutable value Fill recorded for `el`, or undefined if Fill did not record it. */
+export function recordedFill(el: Element | undefined): readonly string[] | undefined {
+  return el ? fills.get(el)?.value : undefined;
 }
 
 /** Forget what Fill wrote into `ref` (its fill was undone). */
 export function forgetFill(ref: FieldRef): void {
   fills.delete(ref.els[0]!);
+  notifyFillMutation();
 }
 
 /** Forget every record (the person cleared the marks). */
 export function forgetFills(): void {
   fills = new WeakMap();
+  notifyFillMutation();
 }
 
 /** `{key, review, meaning?}` when `el` was filled by Fill and `value` is still exactly what Fill left in it. */
@@ -1755,4 +2108,14 @@ export function writeStatus(el: Element | undefined, value: readonly string[]): 
   const rec = el ? fills.get(el) : undefined;
   if (!rec) return "none";
   return sameValues(rec.value, value) ? "held" : "changed";
+}
+
+/** Match metadata (`via`, `score`) recorded when Fill last wrote `el`, if any. Kept separate from `filledBy` so form scans carry no telemetry. */
+export function fillMatch(el: Element | undefined): FillMatch | undefined {
+  const rec = el ? fills.get(el) : undefined;
+  if (!rec || (rec.via === undefined && rec.score === undefined)) return undefined;
+  return {
+    ...(rec.via !== undefined ? { via: rec.via } : {}),
+    ...(rec.score !== undefined ? { score: rec.score } : {}),
+  };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MAX_OBSERVED_ROOTS, carryMatches, observeRoots, recordAttempts, runRounds, untriedRefs, waitForQuiet } from "../src/rounds";
+import { DEFAULT_OBSERVE_INIT, MAX_OBSERVED_ROOTS, VISIBILITY_ATTRS, carryMatches, observeRoots, recordAttempts, runRounds, untriedRefs, waitForQuiet } from "../src/rounds";
 
 // A fake page: fields appear when another is filled, as a state list does after the country.
 interface FakeEl { id: string; isConnected: boolean }
@@ -515,11 +515,15 @@ class FakeMO {
   static live = new Set<FakeMO>();
   static created = 0;
   static failOn: unknown = undefined;
+  static lastInit: MutationObserverInit | undefined = undefined;
   target: unknown;
+  init: MutationObserverInit | undefined;
   constructor(private cb: () => void) { FakeMO.created++; }
-  observe(target: unknown): void {
+  observe(target: unknown, init?: MutationObserverInit): void {
     if (target === FakeMO.failOn) throw new Error("cannot observe");
     this.target = target;
+    this.init = init;
+    FakeMO.lastInit = init;
     FakeMO.live.add(this);
   }
   disconnect(): void { FakeMO.live.delete(this); }
@@ -614,5 +618,30 @@ describe("observeRoots / waitForQuiet over shadow roots", () => {
     expect(MAX_OBSERVED_ROOTS).toBe(64);
     stop();
     expect(FakeMO.live.size).toBe(0);
+  });
+
+  test("observeRoots defaults to observing childList and filtered visibility/enablement attributes", () => {
+    resetMO();
+    FakeMO.lastInit = undefined;
+    const stop = observeRoots([docNode], () => undefined);
+    expect(FakeMO.lastInit).toEqual(DEFAULT_OBSERVE_INIT);
+    expect(FakeMO.lastInit?.childList).toBe(true);
+    expect(FakeMO.lastInit?.subtree).toBe(true);
+    expect(FakeMO.lastInit?.attributes).toBe(true);
+    expect(FakeMO.lastInit?.attributeFilter).toEqual([...VISIBILITY_ATTRS]);
+    expect(FakeMO.lastInit?.attributeFilter).toEqual(["hidden", "disabled", "aria-hidden", "inert", "class", "style"]);
+    stop();
+    expect(FakeMO.live.size).toBe(0);
+  });
+
+  test("runRounds populates a caller-supplied attempted WeakSet", async () => {
+    const a = field("country");
+    const b = field("state");
+    const { p, deps } = page([a]);
+    p.reveals.country = [b];
+    const shared = new WeakSet<Element>();
+    await runRounds<FakeRef, FakeOutcome>({ ...deps, attempted: shared } as never);
+    expect(shared.has(asEl(a.els[0]!))).toBe(true);
+    expect(shared.has(asEl(b.els[0]!))).toBe(true);
   });
 });

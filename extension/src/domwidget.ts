@@ -12,6 +12,36 @@ export function parentOf(n: Element): HTMLElement | null {
   return null;
 }
 
+/** Maximum composed-tree ancestor hops for `closestComposed`. */
+export const MAX_COMPOSED_DEPTH = 32;
+
+/**
+ * Nearest ancestor of `el` (self included) matching `selector` in the composed tree,
+ * crossing open shadow root boundaries via `parentOf`. Bounded to `maxDepth` hops.
+ */
+export function closestComposed(el: Element, selector: string, maxDepth = MAX_COMPOSED_DEPTH): HTMLElement | null {
+  let cur: Element | null = el;
+  for (let d = 0; cur && d <= maxDepth; d++) {
+    if (typeof cur.matches === "function") {
+      try {
+        if (cur.matches(selector)) return cur as HTMLElement;
+      } catch {
+        return null;
+      }
+    }
+    if (d === 0 && typeof cur.closest === "function") {
+      try {
+        const direct = cur.closest(selector);
+        if (direct) return direct as HTMLElement;
+      } catch {
+        return null;
+      }
+    }
+    cur = parentOf(cur);
+  }
+  return null;
+}
+
 /** Whether `ancestor` contains `descendant` in the composed tree (across open shadow roots). */
 export function composedContains(ancestor: Element, descendant: Element): boolean {
   if (ancestor === descendant) return true;

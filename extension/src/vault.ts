@@ -146,16 +146,16 @@ export async function importSessionKey(keyB64: string): Promise<CryptoKey> {
 }
 
 /**
- * Encrypt a Bank as an AES-256-GCM envelope with a fresh 12-byte random IV.
+ * Encrypt any JSON-serializable payload as an AES-256-GCM envelope with a fresh 12-byte random IV.
  */
-export async function encryptBank(
-  bank: Bank,
+export async function encryptEnvelopeJson(
+  payload: unknown,
   key: CryptoKey,
   salt: Uint8Array<ArrayBuffer>,
   iterations = VAULT_DEFAULT_ITERATIONS,
 ): Promise<EncryptedBankEnvelope> {
   const iv = randomBytes(IV_BYTES);
-  const plaintext = new TextEncoder().encode(JSON.stringify(bank));
+  const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const ctBuf = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, key, plaintext);
   return {
     v: VAULT_ENVELOPE_VERSION,
@@ -169,10 +169,10 @@ export async function encryptBank(
 }
 
 /**
- * Decrypt an AES-256-GCM envelope and validate the resulting Bank.
+ * Decrypt an AES-256-GCM envelope and return the decoded UTF-8 JSON string.
  * Throws VaultDecryptionError when the key is wrong or ciphertext/IV is tampered.
  */
-export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKey): Promise<Bank> {
+export async function decryptEnvelopeText(envelope: EncryptedBankEnvelope, key: CryptoKey): Promise<string> {
   let iv: Uint8Array<ArrayBuffer>;
   let ct: Uint8Array<ArrayBuffer>;
   try {
@@ -190,7 +190,27 @@ export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKe
   } catch {
     throw new VaultDecryptionError("Wrong passphrase or corrupted encrypted vault.");
   }
-  const text = new TextDecoder().decode(plainBuf);
+  return new TextDecoder().decode(plainBuf);
+}
+
+/**
+ * Encrypt a Bank as an AES-256-GCM envelope with a fresh 12-byte random IV.
+ */
+export async function encryptBank(
+  bank: Bank,
+  key: CryptoKey,
+  salt: Uint8Array<ArrayBuffer>,
+  iterations = VAULT_DEFAULT_ITERATIONS,
+): Promise<EncryptedBankEnvelope> {
+  return encryptEnvelopeJson(bank, key, salt, iterations);
+}
+
+/**
+ * Decrypt an AES-256-GCM envelope and validate the resulting Bank.
+ * Throws VaultDecryptionError when the key is wrong or ciphertext/IV is tampered.
+ */
+export async function decryptBank(envelope: EncryptedBankEnvelope, key: CryptoKey): Promise<Bank> {
+  const text = await decryptEnvelopeText(envelope, key);
   try {
     return parseBank(text).bank;
   } catch (e) {

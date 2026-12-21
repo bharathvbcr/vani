@@ -18,6 +18,7 @@ import { type FillReport, validateFillReport } from "./fillreportwire";
 import type { JobKind } from "./suggestjob";
 import { type IngestJob, type IngestPage, ingestJobsProblem } from "./ingest";
 import { validBudget } from "./nativewait";
+import type { FlowHaltReason, FlowState } from "./multistep";
 
 /** A contacts message by operation; the sender table is keyed by type.op for it. */
 type ContactsMessage =
@@ -108,7 +109,19 @@ export type PageToBackground =
   /** Explicit submit did not show confirmation within the wait window; keep the tab locked until cleared or expired. */
   | { type: "submitUnconfirmed"; attemptId?: string }
   /** Clear an unconfirmed submit lock for the sender's tab (applicant edited a field or navigated), or release a pending lock on pre-click abort. */
-  | { type: "submitClear"; abort?: boolean; attemptId?: string };
+  | { type: "submitClear"; abort?: boolean; attemptId?: string }
+  /** Check whether the sender's exact origin has a saved sign-in credential or a locked sign-in store (never returns password). */
+  | { type: "signInStatus" }
+  /** Request sign-in credentials strictly for the browser-verified sender origin on an explicit trusted user click. */
+  | { type: "signInFill" }
+  /** Start a background-coordinated multi-step flow on the sender's tab (trusted dock click only). */
+  | { type: "flowStart"; portalId?: string; maxSteps?: number }
+  /** Cancel the active multi-step flow on the sender's tab. */
+  | { type: "flowStop"; flowId?: string }
+  /** Read the active multi-step flow status for the sender's tab. */
+  | { type: "flowStatus" }
+  /** Notify the background that an SPA wizard step transition completed on the sender's tab. */
+  | { type: "flowStepChanged"; flowId?: string; stepSignature: string };
 
 /**
  * What the popup, or an extension page opened in a tab, sends. Only these senders may name a page (a URL) or a
@@ -161,7 +174,15 @@ export type ExtensionToBackground =
   | { type: "vaultLock" }
   | { type: "vaultDisable"; passphrase: string }
   | { type: "vaultKeepOsDisk" }
-  | { type: "vaultReset"; orphanOnly?: boolean };
+  | { type: "vaultReset"; orphanOnly?: boolean }
+  /** Isolated encrypted local sign-in credential store controls (extension popup only). */
+  | { type: "signInStoreStatus" }
+  | { type: "signInStoreEnable"; passphrase: string }
+  | { type: "signInStoreUnlock"; passphrase: string }
+  | { type: "signInStoreLock" }
+  | { type: "signInStoreReset" }
+  | { type: "signInCredPut"; origin: string; username: string; password: string }
+  | { type: "signInCredDelete"; origin: string };
 
 export type ToBackground = PageToBackground | ExtensionToBackground;
 
@@ -208,7 +229,13 @@ export type ToContent =
   /** Attach a resume PDF to the resume file input across frames */
   | { type: "attachResume"; name: string; pdf: string; pickedAt: string }
   /** The Mac app opened this file in Preview. `name` is the file name, never a page URL. */
-  | { type: "resumeNoted"; name: string };
+  | { type: "resumeNoted"; name: string }
+  /** Evaluate current page readiness, advance buttons, validation errors, and step signature for an active multi-step flow. */
+  | { type: "flowEvaluate"; flowId: string }
+  /** Click the single verified non-submit advance control and watch for SPA step transition. */
+  | { type: "flowAdvance"; flowId: string; expectedLabel?: string; lastSignature?: string; timeoutMs?: number }
+  /** Sync multi-step flow UI state (running progress or halt notice) to the dock. */
+  | { type: "flowSync"; active: boolean; flowId?: string; state?: FlowState; stepCount?: number; maxSteps?: number; reason?: FlowHaltReason; detail?: string };
 
 // Messages arrive as `unknown` (a buggy or stale script can send anything): each
 // receiver checks the shape here before acting, and answers anything else with
@@ -304,6 +331,11 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   submitConfirm: m => optAttemptId(m.attemptId),
   submitUnconfirmed: m => optAttemptId(m.attemptId),
   submitClear: m => optBool(m.abort) && optAttemptId(m.attemptId),
+  flowStart: m => (m.portalId === undefined || (typeof m.portalId === "string" && m.portalId.length > 0 && m.portalId.length <= 40))
+    && (m.maxSteps === undefined || (typeof m.maxSteps === "number" && Number.isInteger(m.maxSteps) && m.maxSteps >= 1 && m.maxSteps <= 12)),
+  flowStop: m => optAttemptId(m.flowId),
+  flowStatus: () => true,
+  flowStepChanged: m => optAttemptId(m.flowId) && typeof m.stepSignature === "string" && m.stepSignature.length > 0 && m.stepSignature.length <= 1024,
   vaultStatus: () => true,
   vaultEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
@@ -311,6 +343,17 @@ export const TO_BACKGROUND: { [K in ToBackground["type"]]: (m: Record<string, un
   vaultDisable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
   vaultKeepOsDisk: () => true,
   vaultReset: m => optBool(m.orphanOnly),
+  signInStatus: () => true,
+  signInFill: () => true,
+  signInStoreStatus: () => true,
+  signInStoreEnable: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  signInStoreUnlock: m => typeof m.passphrase === "string" && m.passphrase.length <= 512,
+  signInStoreLock: () => true,
+  signInStoreReset: () => true,
+  signInCredPut: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512
+    && typeof m.username === "string" && m.username.length > 0 && m.username.length <= 320
+    && typeof m.password === "string" && m.password.length > 0 && m.password.length <= 512,
+  signInCredDelete: m => typeof m.origin === "string" && m.origin.length > 0 && m.origin.length <= 512,
 };
 
 /**
@@ -474,6 +517,10 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   submitConfirm: PAGE,
   submitUnconfirmed: PAGE,
   submitClear: PAGE,
+  flowStart: PAGE,
+  flowStop: PAGE,
+  flowStatus: PAGE,
+  flowStepChanged: PAGE,
   vaultStatus: POPUP,
   vaultEnable: POPUP,
   vaultUnlock: POPUP,
@@ -481,6 +528,15 @@ export const SENDER_POLICY: { [K in PolicyKey]: readonly SenderKind[] } = {
   vaultDisable: POPUP,
   vaultKeepOsDisk: POPUP,
   vaultReset: POPUP,
+  signInStatus: PAGE,
+  signInFill: PAGE,
+  signInStoreStatus: POPUP,
+  signInStoreEnable: POPUP,
+  signInStoreUnlock: POPUP,
+  signInStoreLock: POPUP,
+  signInStoreReset: POPUP,
+  signInCredPut: POPUP,
+  signInCredDelete: POPUP,
 };
 
 const KIND_WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
@@ -543,6 +599,18 @@ export const TO_CONTENT: { [K in ToContent["type"]]: (m: Record<string, unknown>
   draftField: m => typeof m.label === "string" && m.label.length > 0 && m.label.length <= 1000 && optOrdinal(m.ordinal),
   attachResume: m => typeof m.name === "string" && typeof m.pdf === "string" && typeof m.pickedAt === "string",
   resumeNoted: m => typeof m.name === "string" && m.name.length > 0 && m.name.length <= 200,
+  flowEvaluate: m => typeof m.flowId === "string" && ATTEMPT_ID_RE.test(m.flowId),
+  flowAdvance: m => typeof m.flowId === "string" && ATTEMPT_ID_RE.test(m.flowId)
+    && (m.expectedLabel === undefined || (typeof m.expectedLabel === "string" && m.expectedLabel.length <= 80))
+    && (m.lastSignature === undefined || (typeof m.lastSignature === "string" && m.lastSignature.length <= 1024))
+    && (m.timeoutMs === undefined || (typeof m.timeoutMs === "number" && Number.isFinite(m.timeoutMs) && m.timeoutMs >= 100 && m.timeoutMs <= 30_000)),
+  flowSync: m => typeof m.active === "boolean"
+    && optAttemptId(m.flowId)
+    && (m.state === undefined || m.state === "running" || m.state === "waiting_transition")
+    && (m.stepCount === undefined || (typeof m.stepCount === "number" && Number.isInteger(m.stepCount) && m.stepCount >= 0 && m.stepCount <= 100))
+    && (m.maxSteps === undefined || (typeof m.maxSteps === "number" && Number.isInteger(m.maxSteps) && m.maxSteps >= 1 && m.maxSteps <= 100))
+    && (m.reason === undefined || (typeof m.reason === "string" && m.reason.length <= 40))
+    && (m.detail === undefined || (typeof m.detail === "string" && m.detail.length <= 300)),
 };
 
 function check<M>(table: Record<string, (m: Record<string, unknown>) => boolean>, m: unknown): { msg: M } | { error: string } {

@@ -114,6 +114,54 @@ describe("extension/test/fixtures/ guardrail", () => {
     expect(existsSync(join(FIXTURES_DIR, "eval-rework-replay.json"))).toBe(true);
   });
 
+  test("manifest registers sanitized sign-in, MFA, and CAPTCHA gate fixtures", () => {
+    const manifest = JSON.parse(readFileSync(join(FIXTURES_DIR, "manifest.json"), "utf8")) as FixtureManifest;
+    const gates = manifest.gates ?? [];
+    const byKind = new Map(gates.map(g => [g.kind, g]));
+    for (const kind of ["signin", "mfa", "captcha"] as const) {
+      const gate = byKind.get(kind);
+      expect(gate, `manifest.gates missing ${kind} fixture`).toBeDefined();
+      const filePath = join(FIXTURES_DIR, gate!.file);
+      expect(existsSync(filePath), `missing gate fixture file ${gate!.file}`).toBe(true);
+      const html = readFileSync(filePath, "utf8");
+      expect(scanFixtureViolations(html)).toEqual([]);
+    }
+
+    const signinHtml = readFileSync(join(FIXTURES_DIR, byKind.get("signin")!.file), "utf8");
+    expect(signinHtml).toMatch(/autocomplete="username"/i);
+    expect(signinHtml).toMatch(/type="password"/i);
+    expect(signinHtml).toMatch(/autocomplete="current-password"/i);
+    expect(signinHtml).toMatch(/<button\b[^>]*>Sign In<\/button>/i);
+
+    const mfaHtml = readFileSync(join(FIXTURES_DIR, byKind.get("mfa")!.file), "utf8");
+    expect(mfaHtml).toMatch(/autocomplete="one-time-code"/i);
+
+    const captchaHtml = readFileSync(join(FIXTURES_DIR, byKind.get("captcha")!.file), "utf8");
+    expect(captchaHtml).toMatch(/class="[^"]*\b(?:g-recaptcha|cf-turnstile)\b[^"]*"/i);
+    expect(captchaHtml).not.toMatch(/<script\b/i);
+    expect(captchaHtml).not.toMatch(/<iframe\b/i);
+    expect(captchaHtml).not.toMatch(/g-recaptcha-response|cf-turnstile-response/i);
+  });
+
+  test("multi-step transition portals preserve non-submit Step 1 progression labels and data-eval-next-step", () => {
+    const manifest = JSON.parse(readFileSync(join(FIXTURES_DIR, "manifest.json"), "utf8")) as FixtureManifest;
+    const byPortal = new Map(manifest.fixtures.map(f => [f.portal, f]));
+    for (const portal of ["workday", "indeed", "linkedin", "taleo"] as const) {
+      const entry = byPortal.get(portal);
+      expect(entry, `missing ${portal} in manifest`).toBeDefined();
+      const step1Html = readFileSync(join(FIXTURES_DIR, entry!.file), "utf8");
+      const btnMatch = /<button\b([^>]*\bdata-eval-next-step="2"[^>]*)>([^<]+)<\/button>/i.exec(step1Html);
+      expect(btnMatch, `${portal} Step 1 missing data-eval-next-step="2" button`).not.toBeNull();
+      const label = btnMatch![2]!.trim();
+      expect(label.length).toBeGreaterThan(0);
+      expect(label.toLowerCase()).not.toBe("submit");
+    }
+
+    const workdayStep2 = readFileSync(join(FIXTURES_DIR, "workday-acme-2026-12-step2.html"), "utf8");
+    expect(workdayStep2).toMatch(/<button\b[^>]*data-automation-id="bottom-navigation-next-button"[^>]*>Submit<\/button>/i);
+    expect(workdayStep2).not.toMatch(/data-eval-next-step=/i);
+  });
+
   for (const file of htmlFiles) {
     test(`${file} has zero forbidden scripts, remote asset URLs, secrets, or PII`, () => {
       const content = readFileSync(join(FIXTURES_DIR, file), "utf8");

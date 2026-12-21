@@ -12,11 +12,14 @@ import type { Bank, FieldInfo } from "./types";
 import { emptyBank } from "./types";
 import { BANK_FULL, answerKey, hostDisabled, mergeCapture, providerWrote } from "./bank";
 import { classify } from "./classify";
-import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, scanForm, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
+import { getScanCoordinator } from "./scancache";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
-import { isFinalSubmit } from "./applied";
+import { classifyNavButton, needsPortalContext, type NavButtonContext } from "./navbutton";
+import { detectPortal, type PortalInfo } from "./portal";
 import { comboWrapperOf, composedContains } from "./domwidget";
+import { detectPortal } from "./portal";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
 
 /**
@@ -31,7 +34,6 @@ const MAX_PAGE_FILLED = 40;
 const MAX_PENDING = 1000;
 /** The background refuses a capture message with more fields than this. */
 const MAX_SEND = 500;
-const MAX_OBSERVED_ROOTS = 64;
 /** How far up from a touched element the search for its field climbs. */
 const TOUCH_DEPTH = 64;
 /**
@@ -41,8 +43,6 @@ const TOUCH_DEPTH = 64;
 export const TRUST_WINDOW_MS = 1000;
 /** A target that can be a form control: only these cause a rescan when the last scan did not hold the target. */
 const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option], [aria-pressed]";
-const ADVANCE = /\b(submit|apply|send application|next|continue|save|review)\b/i;
-const ADVANCE_ID = /(next|continue|submit|save)/i;
 const ARIA_CHOICE_KEYS = new Set([" ", "Spacebar", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 const ARIA_CHOICE_SELECTOR = "[role=radio], [role=checkbox], [role=switch], [aria-pressed], [role=radiogroup]";
 
@@ -151,7 +151,110 @@ export interface Tracker {
   retract(field: FieldInfo): void;
   pendingCount(): number;
   observedRoots(): number;
+  /** Lightweight, PII-free signature of the current portal step and form structure. */
+  stepSignature(): string;
+  /** Re-evaluate whether the DOM has transitioned to a new step on the same URL. */
+  checkStep(): boolean;
   dispose(): void;
+}
+
+const MAX_STEP_SIG_FIELDS = 64;
+const STEP_SIG_SEL = "input:not([type='hidden']), select, textarea, [role='radiogroup']";
+
+export interface StepSnapshot {
+  portalId: string;
+  stepKey: string;
+  fieldKeys: ReadonlySet<string>;
+  signature: string;
+}
+
+function fnv1a32(input: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return (h >>> 0).toString(16).padStart(8, "0");
+}
+
+function fieldStructuralKey(el: Element): string {
+  const tag = (el.localName || el.tagName || "").toLowerCase();
+  const type = tag === "input" ? ((el as HTMLInputElement).type || el.getAttribute?.("type") || "text").toLowerCase() : "";
+  const name = ((el as HTMLInputElement).name || el.getAttribute?.("name") || "").trim().slice(0, 40);
+  const id = (el.id || el.getAttribute?.("id") || "").trim().slice(0, 40);
+  const auto = (
+    el.getAttribute?.("data-automation-id")
+    ?? el.getAttribute?.("data-qa")
+    ?? el.getAttribute?.("data-testid")
+    ?? ""
+  ).trim().slice(0, 40);
+  const aria = (el.getAttribute?.("aria-label") ?? "").replace(/\s+/g, " ").trim().slice(0, 32);
+  return `${tag}:${type}|${name}|${id}|${auto}|${aria}`;
+}
+
+/**
+ * Capture a bounded, local-first, PII-free snapshot of the current step from portal metadata
+ * and structural form field identities (never reading field values).
+ */
+export function captureStepSnapshot(doc: Document | null | undefined, href?: string): StepSnapshot {
+  let portalId = "general";
+  let stepKey = "";
+  try {
+    const portal = detectPortal(doc ?? null, href);
+    portalId = portal.id;
+    if (portal.stepInfo) {
+      stepKey = `${portal.stepInfo.currentStep}/${portal.stepInfo.totalSteps}:${(portal.stepInfo.stepName ?? "").slice(0, 48)}`;
+    }
+  } catch {
+    // Minimal mock documents may not support every query; keep safe defaults.
+  }
+
+  const keys = new Set<string>();
+  try {
+    if (doc && typeof doc.querySelectorAll === "function") {
+      const nodes = Array.from(doc.querySelectorAll(STEP_SIG_SEL)).slice(0, MAX_STEP_SIG_FIELDS);
+      for (const el of nodes) {
+        if (!el || typeof el !== "object") continue;
+        const k = fieldStructuralKey(el);
+        if (k) keys.add(k);
+      }
+    }
+  } catch {
+    // Ignore selector errors in minimal test mocks.
+  }
+
+  const sorted = [...keys].sort();
+  const digest = sorted.length > 0 ? fnv1a32(sorted.join("\n")) : "empty";
+  return {
+    portalId,
+    stepKey,
+    fieldKeys: keys,
+    signature: `${portalId}|${stepKey}|${digest}`,
+  };
+}
+
+/** Lightweight, PII-free step signature for scoping per-step state on same-URL SPAs. */
+export function computeStepSignature(doc: Document | null | undefined, href?: string): string {
+  return captureStepSnapshot(doc, href).signature;
+}
+
+/**
+ * Decide whether two same-URL step snapshots represent a confirmed step transition.
+ * Triggers when portal step metadata changes, or when the active form control set swaps out
+ * (Jaccard overlap < 0.5) so adding a conditional field or repeater row does not false-trigger.
+ */
+export function isStepTransition(prev: StepSnapshot, next: StepSnapshot): boolean {
+  if (prev.signature === next.signature) return false;
+  if (prev.stepKey !== next.stepKey && (prev.stepKey !== "" || next.stepKey !== "")) {
+    return true;
+  }
+  if (prev.fieldKeys.size === 0 || next.fieldKeys.size === 0) return false;
+  let shared = 0;
+  for (const k of prev.fieldKeys) {
+    if (next.fieldKeys.has(k)) shared++;
+  }
+  const union = prev.fieldKeys.size + next.fieldKeys.size - shared;
+  return union > 0 && shared / union < 0.5;
 }
 
 function controlLabel(t: Element): string {
@@ -164,11 +267,18 @@ function isFrameLoad(ev: Event): boolean {
   return t?.localName === "iframe" || t?.localName === "frame";
 }
 
-function isAdvance(t: Element): boolean {
-  const text = controlLabel(t);
-  if (text.length <= 40 && ADVANCE.test(text)) return true;
-  if (t.getAttribute("type") === "submit") return true;
-  return ADVANCE_ID.test(t.getAttribute("data-automation-id") ?? "");
+function isDisabledControl(t: Element): boolean {
+  if ((t as { disabled?: unknown }).disabled === true) return true;
+  if (typeof t.getAttribute !== "function") return false;
+  return t.getAttribute("disabled") !== null || (t.getAttribute("aria-disabled") ?? "").trim().toLowerCase() === "true";
+}
+
+function detectPortalSafe(doc: Document, href: string | undefined): PortalInfo | null {
+  try {
+    return detectPortal(doc, href);
+  } catch {
+    return null;
+  }
 }
 
 /** The recorded draft wording and local section prefix metadata stay on the page. A save sends the answer, not a second copy of it. */
@@ -187,7 +297,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   const domMaxWait = d.domMaxWaitMs ?? 3000;
   const pending = new Map<string, FieldInfo>();
   const wired = new WeakSet<object>();
-  const observers = new Map<Document | ShadowRoot, MutationObserver>();
+  const scanCache = getScanCoordinator(d.doc);
+  scanCache.acquire();
   const rootCleanups = new Map<Document | ShadowRoot, Array<() => void>>();
   const cleanups: Array<() => void> = [];
   const seen = new WeakSet<Event>();
@@ -202,6 +313,11 @@ export function createTracker(d: TrackerDeps): Tracker {
     }
   };
   let lastUrl = splitUrl(win.location.href);
+  let lastStep: StepSnapshot | null = d.onStep ? captureStepSnapshot(d.doc, win.location.href) : null;
+  const ensureStep = (href = win.location.href): StepSnapshot => {
+    if (!lastStep) lastStep = captureStepSnapshot(d.doc, href);
+    return lastStep;
+  };
   let chain: Promise<unknown> = Promise.resolve();
   const clock = d.clock ?? REAL_CLOCK;
   let commitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -249,7 +365,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       clock.clearTimer(indexRefreshTimer);
       indexRefreshTimer = null;
     }
-    const scan = scanForm(d.doc, { strict: true });
+    const scan = scanCache.scan({ strict: true });
     wireRoots(scan.roots);
     index = new Map();
     for (const r of scan.refs) for (const e of r.els) index.set(e, r);
@@ -605,7 +721,7 @@ export function createTracker(d: TrackerDeps): Tracker {
       const scan = rescan();
       // Whether this is a form must not depend on which questions are visible enough to capture.
       peak = Math.max(peak, scan.refs.length);
-      if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanForm(d.doc).refs.length);
+      if (peak < MIN_FORM_FIELDS) peak = Math.max(peak, scanCache.scan().refs.length);
       let pageFilled = 0;
       for (const r of scan.refs) {
         const f = withReviewTags(r.info, r.els[0]);
@@ -801,8 +917,8 @@ export function createTracker(d: TrackerDeps): Tracker {
   let lastGesture = Number.NEGATIVE_INFINITY;
   const GESTURE_MS = 1000;
   const gestured = (): boolean => clock.now() - lastGesture <= GESTURE_MS;
-  /** A route or hash change: saved as before, and reported as a step with its classified transition reason. */
-  const routeChanged = (reason: "route change" | "hash change" = "route change"): void => {
+  /** A route, hash, or same-URL step change: saved as before, and reported as a step with its classified transition reason. */
+  const routeChanged = (reason: "route change" | "hash change" | "step change" = "route change"): void => {
     void flush(reason);
     try { d.onStep?.(reason); } catch { /* a reporting failure must not stop the capture */ }
   };
@@ -820,21 +936,47 @@ export function createTracker(d: TrackerDeps): Tracker {
     }, ms);
   }
 
-  function checkRoute(href = win.location.href): void {
+  function checkRoute(href = win.location.href): boolean {
     const next = splitUrl(href);
     if (next.route !== lastUrl.route) {
       lastUrl = next;
+      scanCache.invalidate();
+      if (d.onStep || lastStep) lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("route change");
+      return true;
     } else if (next.hash !== lastUrl.hash) {
       lastUrl = next;
+      scanCache.invalidate();
+      if (d.onStep || lastStep) lastStep = captureStepSnapshot(d.doc, href);
       routeChanged("hash change");
+      return true;
     }
+    return false;
+  }
+
+  function checkStep(href = win.location.href): boolean {
+    const next = captureStepSnapshot(d.doc, href);
+    if (!lastStep) {
+      lastStep = next;
+      return false;
+    }
+    if (isStepTransition(lastStep, next)) {
+      lastStep = next;
+      routeChanged("step change");
+      return true;
+    }
+    // Keep lastStep current for non-transition incremental additions (e.g. repeater rows)
+    // only when stepKey is unchanged and the field set grew from empty.
+    if (lastStep.fieldKeys.size === 0 && next.fieldKeys.size > 0) {
+      lastStep = next;
+    }
+    return false;
   }
 
   function fireDom(): void {
     clock.clearTimer(domTimer);
     domFirst = null;
-    checkRoute();
+    if (!checkRoute() && d.onStep) checkStep();
     d.onDom?.();
   }
 
@@ -857,13 +999,38 @@ export function createTracker(d: TrackerDeps): Tracker {
     const t = ev.composedPath()[0] as Element | undefined;
     if (!t?.closest) return;
     const adv = t.closest("button, input[type=submit], [role=button], a[role=button]");
-    if (adv && isAdvance(adv)) {
-      const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
-      const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
-      void flushByUser(label, final);
-      if (final) d.onSubmit?.();
-      else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
-      return;
+    if (adv && !isDisabledControl(adv)) {
+      const rawLabel = controlLabel(adv);
+      const portal = needsPortalContext(rawLabel) ? detectPortalSafe(d.doc, win.location?.href) : null;
+      const ctx: NavButtonContext | undefined = portal ? {
+        type: adv.getAttribute("type") ?? "",
+        automationId: adv.getAttribute("data-automation-id") ?? "",
+        stepInfo: portal.stepInfo,
+        isMultiStep: portal.isMultiStep,
+        isATS: portal.isATS && !portal.isJobBoard,
+        hasForm: Boolean(adv.closest?.("form")),
+      } : {
+        type: adv.getAttribute("type") ?? "",
+        automationId: adv.getAttribute("data-automation-id") ?? "",
+        hasForm: Boolean(adv.closest?.("form")),
+      };
+      const cls = classifyNavButton(rawLabel, ctx);
+      const label = (rawLabel || (cls === "final_submit" ? "submit" : cls === "save_exit" ? "save" : "advance")).toLowerCase().slice(0, 40);
+      if (cls === "final_submit") {
+        const final = adv.getAttribute("data-vani-suppress-applied") !== "1";
+        void flushByUser(label, final);
+        if (final) d.onSubmit?.();
+        return;
+      }
+      if (cls === "next_step") {
+        void flushByUser(label, false);
+        try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
+        return;
+      }
+      if (cls === "save_exit" || classifyNavButton(rawLabel) === "next_step") {
+        void flushByUser(label, false);
+        return;
+      }
     }
     if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], [aria-pressed], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
     // A date picked in a calendar popup outside its field (INFERRED for Workday's dateIcon popup, not read live): the click on the
@@ -882,24 +1049,17 @@ export function createTracker(d: TrackerDeps): Tracker {
     if (ARIA_CHOICE_KEYS.has(k.key) && t?.closest?.(ARIA_CHOICE_SELECTOR)) commitSoon(150, true);
   }
 
-  function isStaleRoot(root: Document | ShadowRoot): boolean {
-    if (root.nodeType === 9) return (root as Document).defaultView === null;
-    const sr = root as ShadowRoot;
-    return sr.isConnected === false || sr.host?.isConnected === false || sr.ownerDocument?.defaultView === null;
-  }
+  const offPrune = scanCache.onRootPruned(r => {
+    wired.delete(r);
+    const offs = rootCleanups.get(r);
+    if (offs) {
+      for (const c of offs) c();
+      rootCleanups.delete(r);
+    }
+  });
 
   function pruneObservers(): void {
-    for (const [r, mo] of observers) {
-      if (!isStaleRoot(r)) continue;
-      mo.disconnect();
-      observers.delete(r);
-      wired.delete(r);
-      const offs = rootCleanups.get(r);
-      if (offs) {
-        for (const c of offs) c();
-        rootCleanups.delete(r);
-      }
-    }
+    scanCache.pruneObservers();
   }
 
   function wireRoot(root: Document | ShadowRoot): void {
@@ -931,41 +1091,42 @@ export function createTracker(d: TrackerDeps): Tracker {
       markDom();
       commitSoon(50);
     }); // a frame finished loading: invalidate index, rescan, wire it
-    pruneObservers();
-    if (!observers.has(root) && observers.size < MAX_OBSERVED_ROOTS) {
-      const mo = new MutationObserver((records?: MutationRecord[]) => {
-        let domChanged = !records || records.length === 0;
-        let seenFields: Set<FieldRef> | undefined;
-        if (records) {
-          for (const rec of records) {
-            if (rec.type === "childList") {
-              domChanged = true;
-            } else if (rec.type === "attributes" && !fillActing() && !fillWriting()) {
-              const target = rec.target as Element | null;
-              if (target && target.nodeType === 1 && operated.has(target)) {
-                const r = fieldOf(target);
-                // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
-                // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
-                if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
-                  if (!seenFields) seenFields = new Set();
-                  if (!seenFields.has(r)) {
-                    seenFields.add(r);
-                    absorb(r);
-                  }
+    const offMo = scanCache.observeRoot(root, (records?: MutationRecord[]) => {
+      let domChanged = !records || records.length === 0;
+      let seenFields: Set<FieldRef> | undefined;
+      if (records) {
+        for (const rec of records) {
+          if (rec.type === "childList") {
+            domChanged = true;
+          } else if (
+            rec.type === "attributes"
+            && (!rec.attributeName || rec.attributeName === "aria-pressed" || rec.attributeName === "aria-checked")
+            && !fillActing()
+            && !fillWriting()
+          ) {
+            const target = rec.target as Element | null;
+            if (target && target.nodeType === 1 && operated.has(target)) {
+              const r = fieldOf(target);
+              // Only while the person's own interaction is live (TRUST_WINDOW_MS): a later rewrite is the page's, and waits for
+              // their next trusted flush, which re-reads operated widgets ("operated"), never for an untrusted pagehide.
+              if (r && (r.widget === "aria-radio" || r.widget === "aria-checkbox") && live(r)) {
+                if (!seenFields) seenFields = new Set();
+                if (!seenFields.has(r)) {
+                  seenFields.add(r);
+                  absorb(r);
                 }
               }
             }
           }
         }
-        if (domChanged) {
-          indexStale = true;
-          missed = new WeakSet();
-          markDom();
-        }
-      });
-      mo.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-pressed", "aria-checked"] });
-      observers.set(root, mo);
-    }
+      }
+      if (domChanged) {
+        indexStale = true;
+        missed = new WeakSet();
+        markDom();
+      }
+    });
+    rootOff.push(offMo);
     try {
       d.onRoot?.(root);
     } catch { /* a root hook failure must not stop tracking */ }
@@ -1007,11 +1168,14 @@ export function createTracker(d: TrackerDeps): Tracker {
     commit(field) { fold(forCapture(field)); },
     retract(field) { pending.delete(keyOf(field)); },
     pendingCount: () => pending.size,
-    observedRoots: () => observers.size,
+    observedRoots: () => scanCache.observedRoots(),
+    stepSignature: () => ensureStep().signature,
+    checkStep: () => checkStep(),
     dispose() {
       disposed = true;
       offPass();
       offPutBack();
+      offPrune();
       deferred.clear();
       clearTimeout(commitTimer);
       clock.clearTimer(domTimer);
@@ -1019,11 +1183,10 @@ export function createTracker(d: TrackerDeps): Tracker {
         clock.clearTimer(indexRefreshTimer);
         indexRefreshTimer = null;
       }
-      for (const o of observers.values()) o.disconnect();
-      observers.clear();
       for (const offs of rootCleanups.values()) for (const c of offs) c();
       rootCleanups.clear();
       for (const c of cleanups) c();
+      scanCache.release();
     },
   };
 }

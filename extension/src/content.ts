@@ -11,9 +11,10 @@
 // match, the extension cannot enter a cross-origin frame at all. The popup asks
 // each frame that runs a copy on its own and adds the answers up (frames.ts).
 import type { Bank, FieldInfo } from "./types";
-import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, fillActing, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type FillMatch, type ScanOptions, fillActing, fillMatch, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
+import { getScanCoordinator } from "./scancache";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { FIELD_DESC_ID, type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, onFillTeardown, peekLazyOptions, realClick, recentGuardedWrites, stripFieldDescToken, undoCount, undoFill, unmarkField } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -29,12 +30,15 @@ import { DRAFT_FIELD_ABSENT, DRAFT_FIELD_AMBIGUOUS, DRAFT_FIELD_BUSY, DRAFT_HELP
 import { bankIdentifyingWords, isPersonalQuestion, scrubJobInfo } from "./privacy";
 import { classify } from "./classify";
 import { BANK_FULL, hostDisabled } from "./bank";
-import { type AppliedFlow, type AppliedUi, createAppliedFlow, isFinalSubmit as appliedFinal, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
+import { type AppliedFlow, type AppliedUi, createAppliedFlow, offerSubject, pageKey, postingKey as applicationKey } from "./applied";
+import { classifyNavButton, type NavButtonContext } from "./navbutton";
 import {
   DRAFT_JOB_TIMEOUT_MS, type FieldSuggestion, OLDER_VANI, SUGGEST_TIMEOUT_MS, type SuggestField, type SuggestRequest,
   buildSuggestRequest, runJob, runSuggest,
 } from "./suggestjob";
-import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground } from "./messages";
+import type { AttachResumeReply, CaptureReply, DraftResponse, FillReply, ScanReply, PageToBackground, ToContent } from "./messages";
+import { DEFAULT_STEP_WAIT_MS, flowHaltMessage, type MultiStepFlowRecord } from "./multistep";
+import { evaluatePageStep, hasDeterministicAdvanceControl, scanAdvanceControls } from "./stepgate";
 import { FILL_BUSY, contentListener, fillClaimHeld, fillInvokedByHolder } from "./frames";
 import { FILLING, NO_FIELDS_TEXT, type OwnFill, createFillPhase, createPanelFill, ownOf, replyOf, stillFilling, totalsOf, totalsText } from "./fillpanel";
 import { unreadSite } from "./jobsites";
@@ -48,19 +52,21 @@ import { noticeOf } from "./formnote";
 import { createRepeatNote } from "./repeatapply";
 import { type ModalController, createModalController } from "./modal";
 import {
-  computeTipPosition, fillShortcutLabel,
-  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
+  computeTipPosition, fillShortcutLabel, signInPill,
+  type BadgeTone, type NoticeButton, type PanelHandle, type Pos, type SignInPillHandle, type SignInPillState, type Ui, badge, badgeClass, clip, createNoticeStack, mountUi, noticeCard as pageNoticeCard, panel as buildPanel, setHidden, tooltip,
 } from "./pageui";
+import { detectLoginForm, fillLoginForm } from "./login";
 import {
   activeIn, focusLanded, hasFocusWithin, observeOverflowTabindex, patchAttr, patchText, reconcileKeyedChildren,
   setButtonHandler, stableElementKey, type OverflowTabindexController,
 } from "./reconcile";
-import { auditForm, jumpToField, pruneUploadedFields, resetUploadedFields, watchUploads, type FormAuditReport } from "./formaudit";
+import { auditForm, jumpToField, onStepUploadTransition, pruneUploadedFields, resetUploadedFields, setUploadStep, watchUploads, type FormAuditReport } from "./formaudit";
 import { templateTailoring, openAnswerFill, OPEN_ANSWER_HOLD } from "./tailor";
 import { heldReview, matchField, whyNoMatch } from "./match";
 import { parseCoverGet, type CoverFetch } from "./cover";
 import { askWithin, budgetField } from "./nativewait";
-import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideSubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { CONFIRM_WAIT_MS, POST_REDIRECT_CONFIRM_WAIT_MS, SUBMIT_PENDING_TTL_MS, decideAdvance, decideSubmit, hasAuthOrCaptchaGate, isNotASubmit, observeSubmitConfirmation, waitForSubmitConfirmation } from "./submit";
+import { isHiddenStatic } from "./visibility";
 import { collectSubmitControls, findSubmitTarget, frameRectInWindow, scopedSubmitDocuments } from "./iframes";
 import { MAX_RESUME_BYTES, RESUME_JOB_TIMEOUT_MS, RESUME_KEYED_TIMEOUT_MS, type ResumeFetch, checkResumeFile, isResumeField, openHeldResume, parseResumeGet, parseResumeRecent, toBase64 } from "./resume";
 import { type OfferAction, type OfferUi, type PickedFile, createResumeOffer } from "./resumeoffer";
@@ -71,7 +77,8 @@ import {
   changeText, proposedValue, settleApply,
 } from "./autofilljob";
 import { createBankMemo } from "./bankcache";
-import { QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { DEFAULT_OBSERVE_INIT, QUIET_MS, carryMatches, createPausableClock, observeRoots, runRounds, waitForQuiet } from "./rounds";
+import { type PostFillGuard, createPostFillGuard } from "./postfillguard";
 import { type SimilarRequest, awaitsMeaning, emptyReport, matchAll, optionPicker, settleBySimilarity, similarLine } from "./similar";
 
 const PANEL_LIST = 8;
@@ -240,10 +247,12 @@ async function scan(cached = false): Promise<ScanReply> {
 /** The text the panel and Fill's toast give when the saved answers could not be read (Fill: "Fill stopped: " + this). */
 const BANK_UNREADABLE = "Vani could not read your saved answers.";
 
+const scanDoc = (opts?: ScanOptions) => getScanCoordinator(document).scan(opts);
+
 /** A scan, and whether its bank read failed: with no bank nothing was matched, so its unknown list is not a finding. */
 async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promise<{ reply: ScanReply; bankUnreadable: boolean }> {
   const b = await (cached ? scanBank() : bank());
-  const s = scanForm(document);
+  const s = scanDoc();
   wireDocuments(s.roots);
   lastBank = b;
   lastRefs = s.refs;
@@ -260,7 +269,7 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   lastUnknown = b
     ? s.refs.filter(r => matches.has(r) && matches.get(r) === null && !r.manual)
     : s.refs.filter(r => bucketOf(r.info, r.manual, b, location.hostname).bucket === "unknown");
-  const audit = auditForm(s.refs);
+  const audit = auditForm(s.refs, s.roots);
   lastAudit = audit;
   const portal = detectPortal(document, location.href);
   lastPortal = portal;
@@ -294,10 +303,21 @@ async function scanRead(cached: boolean, opts?: { liveInput?: boolean }): Promis
   };
 }
 
-/** Watches the page, and every open shadow root the last scan walked, for elements being added or removed (not attributes, which marks and widgets churn constantly). */
+/** Watches the page, and every open shadow root the last scan walked, for elements added/removed and filtered visibility/enablement attributes. */
 function observeDom(roots: readonly Node[]): (onChange: () => void) => () => void {
-  return onChange => observeRoots(roots.length ? roots : [document], onChange);
+  return onChange => observeRoots(roots.length ? roots : [document], onChange, DEFAULT_OBSERVE_INIT);
 }
+
+/** Active post-fill reconciliation guard for the most recent performFill, if any. */
+let activeGuard: PostFillGuard | null = null;
+
+function stopPostFillGuard(): void {
+  const g = activeGuard;
+  activeGuard = null;
+  g?.stop();
+}
+
+onFillTeardown(stopPostFillGuard);
 
 /**
  * The cover letter and the resume chosen for this page's job, from the Mac app (through the background); a reason when there
@@ -455,9 +475,10 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
     const held = (ref: FieldRef): boolean => {
       try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
     };
-    if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held }));
-    const s = scanForm(document);
-    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs), personalNow(), { held }), statsOf(s));
+    const match = (ref: FieldRef): FillMatch | undefined => fillMatch(ref.els[0]);
+    if (routeChange) return rowsReport(trigger, rowsFromAudit(lastRefs, lastAudit!, personalNow(), { held, match }));
+    const s = scanDoc();
+    return rowsReport(trigger, rowsFromAudit(s.refs, auditForm(s.refs, s.roots), personalNow(), { held, match }), statsOf(s));
   });
 }
 
@@ -466,7 +487,10 @@ function reportStep(trigger: "step" | "submit", routeChange = false): void {
  * Learn-on-submit is told "submitted" only then; a check that cannot run is not a yes.
  */
 function learnableNow(): boolean {
-  try { return learnableSubmit(auditForm(scanForm(document).refs)); } catch { return false; }
+  try {
+    const s = scanDoc();
+    return learnableSubmit(auditForm(s.refs, s.roots));
+  } catch { return false; }
 }
 
 /**
@@ -487,17 +511,17 @@ function reportLearned(fields: readonly { info: FieldInfo; widget?: string }[]):
 
 const CORRECTION_DEBOUNCE_MS = 2000;
 const MAX_CORRECTIONS = 80;
-let corrections: FieldRef[] = [];
+let corrections: Array<{ ref: FieldRef; meta?: FillMatch }> = [];
 const correctedEls = new WeakSet<Element>();
 let correctionTimer: ReturnType<typeof setTimeout> | undefined;
 
 function flushCorrections(): void {
   clearTimeout(correctionTimer);
   correctionTimer = undefined;
-  const refs = corrections;
+  const items = corrections;
   corrections = [];
-  if (refs.length === 0) return;
-  sendReport(() => rowsReport("correction", refs.map(r => rowOf(r, "corrected", {}, personalNow()))));
+  if (items.length === 0) return;
+  sendReport(() => rowsReport("correction", items.map(({ ref, meta }) => rowOf(ref, "corrected", meta ?? {}, personalNow()))));
 }
 
 /** The owner changed a value Fill wrote: batched per page for 2 s (each wait restarts it; 80 send at once), once per element. */
@@ -505,7 +529,8 @@ function noteCorrection(ref: FieldRef): void {
   const el = ref.els[0];
   if (!el || correctedEls.has(el) || corrections.length >= MAX_CORRECTIONS) return;
   correctedEls.add(el);
-  corrections.push(ref);
+  const meta = fillMatch(el);
+  corrections.push({ ref, ...(meta ? { meta } : {}) });
   if (corrections.length >= MAX_CORRECTIONS) { flushCorrections(); return; }
   clearTimeout(correctionTimer);
   correctionTimer = setTimeout(flushCorrections, CORRECTION_DEBOUNCE_MS);
@@ -535,6 +560,7 @@ async function readTypeCity(): Promise<boolean> {
 }
 
 async function performFill(overwrite = false, typeahead = false): Promise<FillReply> {
+  stopPostFillGuard();
   const tel = createFillTelemetry(() => performance.now());
   // The one deadline of this Fill (fill.ts FILL_SOFT_MS): the entries phase, the prompts, the rounds and the sweep all draw from it.
   const deadline = newFillDeadline();
@@ -579,7 +605,7 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // Taken now: filling fires input events, whose scans replace lastScan while this runs.
     const prior = lastScan?.bank === bk ? lastScan : undefined;
     const endScan = tel.span("scan");
-    const first = scanForm(document);
+    const first = scanDoc();
     endScan();
     scanned = first;
     lastStats = statsOf(first);
@@ -626,12 +652,14 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     // the rounds scan again, and the matches carry over to the fields provably unchanged (carryMatches below).
     const fresh = initialIfFresh(first.refs);
     const emptyLists = createEmptyListCollector();
+    const attempted = new WeakSet<Element>();
     let roundsCut = false;
     const outcomes = await runRounds<FieldRef, FillOutcome>({
       ...(fresh ? { initial: fresh } : {}),
+      attempted,
       scan: () => {
         const end = tel.span("scan");
-        const s = scanForm(document);
+        const s = scanDoc();
         end();
         roots = s.roots;
         return s.refs;
@@ -726,6 +754,55 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
     }));
     syncUndo();
+    if (reply.exit === "done") {
+      const guarded = recentGuardedWrites();
+      const guardRoots = roots.length ? roots : [document];
+      activeGuard = createPostFillGuard({
+        entries: guarded,
+        roots: guardRoots,
+        attempted,
+        win: window,
+        reapply: async entry => {
+          if (!entry.match) return false;
+          const o = await fillRef(entry.ref, entry.match, {
+            overwrite: true,
+            typeahead,
+            typeCity,
+            host: location.hostname,
+            pageKey: page,
+            pickOption,
+          });
+          syncUndo();
+          return o.filled;
+        },
+        onLost: entry => { unmarkField(entry.ref); },
+        scan: () => {
+          const s = scanForm(document);
+          roots = s.roots;
+          return s;
+        },
+        fillFollowUp: async freshRefs => {
+          const beforeCount = undoCount();
+          const followDeadline = newFillDeadline();
+          const followOutcomes = await fillAll(freshRefs, bk, location.hostname, {
+            overwrite: false,
+            typeahead,
+            typeCity,
+            resume: () => resumeForThisJob(followDeadline.hard),
+            cover: () => coverForThisJob(followDeadline.hard),
+            pageKey: page,
+            pickOption,
+            until: followDeadline.soft,
+          });
+          const addedKeys = followOutcomes.filter(o => o.filled && o.key).map(o => o.key!);
+          if (addedKeys.length) void send({ type: "filled", keys: addedKeys }).catch(() => undefined);
+          syncUndo();
+          const allRecent = recentGuardedWrites();
+          const added = allRecent.slice(Math.min(beforeCount, allRecent.length));
+          return { outcomes: followOutcomes, added };
+        },
+      });
+    }
     return reply;
   } catch (e) {
     await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => undefined);
@@ -749,7 +826,7 @@ function syncUndo(): void {
 
 /** The page and the pointer sequence the entries phase works through (entries.ts). */
 function entryOps(until?: number): EntryOps {
-  return { root: document, host: location.hostname, where: location.origin + location.pathname, scan: root => scanForm(root).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
+  return { root: document, host: location.hostname, where: location.origin + location.pathname, scan: root => (root === document ? scanDoc() : scanForm(root)).refs, read: readRefValue, click: realClick, ...(until !== undefined ? { until } : {}) };
 }
 
 /** The saved answers as far as the entries phase can tell they changed: how many, and the newest save. */
@@ -762,12 +839,13 @@ function bankKeyOf(b: Bank): string {
 
 /** Put back what the last fill wrote, keeping anything the person has changed since, and say what happened. */
 async function undoLastFill(): Promise<void> {
+  stopPostFillGuard();
   // A field Review's Apply wrote was committed for saving (tracker.commit): put back, it is no longer the owner's answer.
-  const restored: FieldRef[] = [];
+  const restored: Array<{ ref: FieldRef; meta?: FillMatch }> = [];
   const wrote = filledElements(); // before the undo spends the list: what Fill wrote, as against what the person typed
   const edited = new Set<Element>();
-  const r = await undoFill(ref => {
-    restored.push(ref);
+  const r = await undoFill((ref, meta) => {
+    restored.push({ ref, ...(meta ? { meta } : {}) });
     if (!reviewCommitted.has(ref)) return;
     reviewCommitted.delete(ref);
     tracker.retract({ ...ref.info });
@@ -775,7 +853,7 @@ async function undoLastFill(): Promise<void> {
   // The entries Fill made go after their fields are put back (entries.ts undoEntries): only those still on the page, and not one the person has put something into.
   const gone = await undoEntries(entryOps(), wrote, edited).catch(() => ({ deleted: 0, kept: 0, stuck: 0 }));
   syncUndo();
-  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(ref => rowOf(ref, "undone", {}, personalNow()))));
+  if (restored.length > 0) sendReport(() => rowsReport("undo", restored.slice(0, MAX_CORRECTIONS).map(({ ref, meta }) => rowOf(ref, "undone", meta ?? {}, personalNow()))));
   const parts = [`Undid ${r.restored} filled field${r.restored === 1 ? "" : "s"}`];
   if (r.edited) parts.push(`${r.edited} you have changed since were kept`);
   if (r.manual) parts.push(`${r.manual} could not be put back (clear ${r.manual === 1 ? "it" : "them"} by hand)`);
@@ -861,6 +939,7 @@ function destroyIdleUi(): void {
   if (!ui) return;
   if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || fieldAnnounced) return;
   disconnectRelOverflow();
+  removeFieldDescription();
   ui.destroy();
   ui = null;
 }
@@ -918,7 +997,10 @@ function ensurePanel(reopen = false): void {
     onClear: () => { clearMarks(document); toast("Highlights cleared."); },
     onSuggest: () => { void suggestAll(); },
     onReview: () => { void reviewAll(); },
+    onAdvance: () => { void advanceStep(); },
     onUndo: () => { void undoLastFill(); },
+    onFillContinue: () => { void startMultiStepFlow(); },
+    onStopFlow: () => { void stopMultiStepFlow(); },
     onMinimize: m => { savedMin = m; syncExtras(); },
     onClose: () => dismissPanel(),
     // The store build has no crawler.js: no board card (Scrape, Stop) at all.
@@ -964,6 +1046,158 @@ function ensurePanel(reopen = false): void {
   u.drag(h.dragHandle, h.move);
   syncExtras();
   syncUndo();
+  syncMultiStepUi();
+}
+
+// --- multi-step flow coordination -----------------------------------------------------
+let multiStepActive = false;
+let multiStepFlowId: string | null = null;
+let multiStepAvailable = false;
+let stepWatcherStop: (() => void) | null = null;
+let stepWatcherCheck: (() => void) | null = null;
+
+function syncMultiStepUi(): void {
+  panelH?.setMultiStep({ available: multiStepAvailable, running: multiStepActive });
+}
+
+function stopStepWatcher(): void {
+  stepWatcherStop?.();
+  stepWatcherStop = null;
+  stepWatcherCheck = null;
+}
+
+function evaluateCurrentStep() {
+  const scanned = scanForm(document);
+  const audit = auditForm(scanned.refs);
+  const portal = detectPortal(document);
+  return evaluatePageStep(document, scanned.refs, audit, location.href, portal.stepInfo);
+}
+
+function startStepTransitionWatcher(flowId: string, baselineSignature: string, timeoutMs: number): void {
+  stopStepWatcher();
+  let done = false;
+  let observer: MutationObserver | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+
+  const cleanup = (): void => {
+    if (done) return;
+    done = true;
+    observer?.disconnect();
+    if (pollTimer !== undefined) clearInterval(pollTimer);
+    if (debounceTimer !== undefined) clearTimeout(debounceTimer);
+    if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+    stepWatcherStop = null;
+    stepWatcherCheck = null;
+  };
+
+  const checkNow = (): void => {
+    if (done) return;
+    const ev = evaluateCurrentStep();
+    if (ev.stepSignature && ev.stepSignature !== baselineSignature) {
+      cleanup();
+      void send({ type: "flowStepChanged", flowId, stepSignature: ev.stepSignature }).catch(() => undefined);
+    }
+  };
+
+  const scheduleCheck = (): void => {
+    if (done || debounceTimer !== undefined) return;
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      checkNow();
+    }, 120);
+  };
+
+  const root = document.documentElement ?? document.body;
+  if (typeof MutationObserver === "function" && root) {
+    try {
+      observer = new MutationObserver(scheduleCheck);
+      observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ["aria-current", "class", "hidden", "aria-hidden", "disabled"] });
+    } catch { observer = undefined; }
+  }
+  pollTimer = setInterval(checkNow, 250);
+  timeoutTimer = setTimeout(cleanup, Math.max(250, Math.min(timeoutMs, 30_000)));
+  stepWatcherStop = cleanup;
+  stepWatcherCheck = checkNow;
+}
+
+async function startMultiStepFlow(): Promise<void> {
+  if (multiStepActive) return;
+  const portal = lastPortal ?? detectPortal(document);
+  multiStepActive = true;
+  syncMultiStepUi();
+  toast("Starting Fill & Continue...");
+  const r = await send<{ ok?: boolean; flow?: MultiStepFlowRecord; error?: string }>({
+    type: "flowStart",
+    portalId: portal.id,
+  }).catch((e: unknown) => ({ ok: false, error: e instanceof Error ? e.message : String(e) }));
+  if (!r || r.ok !== true) {
+    multiStepActive = false;
+    multiStepFlowId = null;
+    syncMultiStepUi();
+    toast(r?.error ? `Could not start flow: ${r.error}` : "Could not start multi-step flow.");
+    return;
+  }
+  multiStepFlowId = "flow" in r ? (r.flow?.flowId ?? null) : null;
+}
+
+async function stopMultiStepFlow(): Promise<void> {
+  const id = multiStepFlowId;
+  stopStepWatcher();
+  multiStepActive = false;
+  multiStepFlowId = null;
+  syncMultiStepUi();
+  toast("Multi-step flow stopped.");
+  await send({ type: "flowStop", ...(id ? { flowId: id } : {}) }).catch(() => undefined);
+}
+
+function advanceCurrentStep(msg: Extract<ToContent, { type: "flowAdvance" }>): { clicked: boolean; label?: string; reason?: string; detail?: string } {
+  stopStepWatcher();
+  const scan = scanAdvanceControls(document);
+  if (scan.hasFinalSubmit) {
+    return { clicked: false, reason: "final_submit", detail: flowHaltMessage("final_submit") };
+  }
+  if (scan.advanceControls.length === 0) {
+    return { clicked: false, reason: "no_advance_button", detail: flowHaltMessage("no_advance_button") };
+  }
+  if (scan.advanceControls.length > 1) {
+    return { clicked: false, reason: "ambiguous_advance_buttons", detail: flowHaltMessage("ambiguous_advance_buttons") };
+  }
+  const target = scan.advanceControls[0]!;
+  if (appliedFinal(target.label)) {
+    return { clicked: false, reason: "final_submit", detail: flowHaltMessage("final_submit") };
+  }
+  const baseline = msg.lastSignature || evaluateCurrentStep().stepSignature;
+  startStepTransitionWatcher(msg.flowId, baseline, msg.timeoutMs ?? DEFAULT_STEP_WAIT_MS);
+  realClick(target.el);
+  return { clicked: true, label: target.label };
+}
+
+function applyFlowSync(msg: Extract<ToContent, { type: "flowSync" }>): void {
+  if (msg.active) {
+    multiStepActive = true;
+    multiStepFlowId = msg.flowId ?? multiStepFlowId;
+    ensurePanel();
+    syncMultiStepUi();
+    const stepNum = (msg.stepCount ?? 0) + 1;
+    const text = msg.state === "waiting_transition"
+      ? `Step ${stepNum}: advancing...`
+      : `Step ${stepNum}: filling...`;
+    toast(text);
+    return;
+  }
+  stopStepWatcher();
+  multiStepActive = false;
+  multiStepFlowId = null;
+  syncMultiStepUi();
+  if (msg.reason) {
+    const text = msg.detail || flowHaltMessage(msg.reason);
+    toast(text);
+    if (msg.reason === "missed_fields" || msg.reason === "file_missing" || msg.reason === "validation_error") {
+      void scheduleScan();
+    }
+  }
 }
 
 /** The cards that hold an offer, a note or a result, stacked above the dock; each key keeps one card. */
@@ -1656,7 +1890,7 @@ async function reviewAll(): Promise<void> {
   const b = await bank();
   if (!b) { toast("Review needs your saved answers, and they could not be read."); return; }
   if (disabledHere(b)) { toast("Vani is turned off on this site."); return; }
-  const refs = scanForm(document).refs;
+  const refs = scanDoc().refs;
   const page = applicationKey(location.href);
   reviewing = true;
   if (button) button.disabled = true;
@@ -2443,6 +2677,99 @@ function showRelevance(rel: RelevanceResult | undefined): void {
   }
 }
 
+let signInPillH: SignInPillHandle | null = null;
+let signInPillState: SignInPillState | null = null;
+let signInDismissedHref: string | null = null;
+let signInCheckSeq = 0;
+
+function removeSignInPill(): void {
+  const had = signInPillH !== null;
+  if (signInPillH) {
+    signInPillH.el.remove();
+    signInPillH = null;
+  }
+  signInPillState = null;
+  if (had) destroyIdleUi();
+}
+
+async function runSignInAction(): Promise<void> {
+  if (!signInPillH || !signInPillState) return;
+  if (signInPillState.kind === "locked") {
+    signInPillH.setNote("Open the Vani popup to unlock sign-in credentials.");
+    return;
+  }
+  const match = detectLoginForm(document, location.href);
+  if (!match) {
+    removeSignInPill();
+    return;
+  }
+  signInPillH.setBusy(true);
+  try {
+    const r = await send<{ state?: string; username?: string; password?: string; error?: string }>({ type: "signInFill" });
+    if (!signInPillH) return;
+    if (r?.state === "locked") {
+      signInPillState = { kind: "locked" };
+      signInPillH.setState(signInPillState);
+      signInPillH.setNote("Open the Vani popup to unlock sign-in credentials.");
+      return;
+    }
+    if (r?.state === "ready" && typeof r.username === "string" && typeof r.password === "string") {
+      const filled = fillLoginForm(match, { username: r.username, password: r.password });
+      signInPillH.setNote(filled.filledCount > 0 ? "Filled sign-in fields. Review and sign in." : "Could not write to sign-in fields.");
+      return;
+    }
+    signInPillH.setNote(r?.error ? r.error : "No saved sign-in credential for this site.");
+  } catch {
+    signInPillH?.setNote("Could not reach Vani background worker.");
+  } finally {
+    signInPillH?.setBusy(false);
+  }
+}
+
+async function syncSignInPill(disabled: boolean): Promise<void> {
+  const href = location.href;
+  if (disabled || signInDismissedHref === href) {
+    removeSignInPill();
+    return;
+  }
+  const match = detectLoginForm(document, href);
+  if (!match) {
+    removeSignInPill();
+    return;
+  }
+  const seq = ++signInCheckSeq;
+  let r: { state?: string; username?: string } | undefined;
+  try {
+    r = await send<{ state?: string; username?: string }>({ type: "signInStatus" });
+  } catch {
+    return;
+  }
+  if (seq !== signInCheckSeq || location.href !== href || signInDismissedHref === href) return;
+  let next: SignInPillState | null = null;
+  if (r?.state === "ready" && typeof r.username === "string") next = { kind: "ready", username: r.username };
+  else if (r?.state === "locked") next = { kind: "locked" };
+  if (!next) {
+    removeSignInPill();
+    return;
+  }
+  signInPillState = next;
+  if (signInPillH?.el.isConnected) {
+    signInPillH.setState(next);
+    return;
+  }
+  const u = getUi();
+  const h = signInPill(document, {
+    state: next,
+    onAction: () => { void runSignInAction(); },
+    onClose: () => {
+      signInDismissedHref = location.href;
+      removeSignInPill();
+    },
+  });
+  signInPillH = h;
+  u.dock.append(h.el);
+}
+
 /** Retries of a scan left for after a fill, and the wait between them: a fill that never settles must not leave a timer running for ever. */
 let scanRetries = 0;
 let scanDeferred: ReturnType<typeof setTimeout> | undefined;
@@ -2460,6 +2787,7 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   }
   scanRetries = 0;
   const { reply: s, bankUnreadable } = await scanRead(true, opts);
+  void syncSignInPill(s.disabled);
   const c = s.coverage;
   // relevance is present only for a posting read from this page (scan()); the score bar is home.ts's looksLikeJob's.
   const isJobPage = s.portal?.isJobBoard || (s.relevance !== undefined && s.relevance.score > 0);
@@ -2493,6 +2821,9 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
   if (s.audit && s.audit.missedCount > 0) renderMissed(s.audit);
   else clearMissed();
 
+  multiStepAvailable = Boolean(s.portal?.isMultiStep || hasDeterministicAdvanceControl(document));
+  syncMultiStepUi();
+
   // The board card (Scrape, and Stop while a crawl runs) is there on a job board or a page with job listings.
   if (h.board) {
     const isBoard = s.portal?.isJobBoard || document.querySelectorAll(
@@ -2501,8 +2832,19 @@ async function scheduleScan(opts?: { liveInput?: boolean }): Promise<void> {
     setHidden(h.board.el, !(isBoard && !unreadSite(location.hostname)));
   }
 
+  // Show the explicit Next step action only on non-final steps with one unambiguous advance control
+  // and no auth/CAPTCHA gate. Final Submit pages never offer Next step.
+  const scanRoots = lastRefs.length > 0
+    ? Array.from(new Set([document as ParentNode, ...lastRefs.map(r => r.els[0]?.ownerDocument).filter((d): d is Document => !!d)]))
+    : [document as ParentNode];
+  const authGate = hasAuthOrCaptchaGate(scanRoots);
+  const finals = finalLabels(scanRoots);
+  const advances = finals.length === 0 && !authGate ? advanceLabels(scanRoots) : [];
+  h.setAdvance(!authGate && finals.length === 0 && advances.length === 1);
+
   if (Date.now() >= heldUntil && !statusMain.startsWith("Filled") && !statusMain.startsWith("Saved")) {
-    if (bankUnreadable) setStatus(BANK_UNREADABLE);
+    if (authGate) setStatus("Sign-in or verification required. Complete it manually.");
+    else if (bankUnreadable) setStatus(BANK_UNREADABLE);
     else if (c && c.found >= MIN_FORM_FIELDS) setStatus(coverageLine(c));
     else if (isJobPage) setStatus(s.relevance ? s.relevance.fitLabel : "Job page");
   }
@@ -2524,7 +2866,6 @@ function showRepeat(note: { text: string } | undefined, page: string): void {
 // Posting text goes into the bar as text, never as markup.
 
 let applied: AppliedFlow | null = null;
-let appliedHide: ReturnType<typeof setTimeout> | undefined;
 
 function offerText(o: Parameters<typeof offerSubject>[0]): string {
   return "Did your application go through? Mark " + offerSubject(o) + " as applied in Vani?";
@@ -2533,7 +2874,6 @@ function offerText(o: Parameters<typeof offerSubject>[0]): string {
 /** The offer is a notice card: it works with no panel, and each state replaces the card. */
 const appliedUi: AppliedUi = {
   offer(o) {
-    clearTimeout(appliedHide);
     putNotice("applied", noticeCard(offerText(o), [
       { label: "Mark applied", primary: true, onClick: () => { void applied?.accept(); } },
       { label: "Not now", onClick: () => { void applied?.dismiss(); } },
@@ -2543,9 +2883,9 @@ const appliedUi: AppliedUi = {
     if (notices.has("applied")) putNotice("applied", noticeCard("Marking as applied..."));
   },
   done(o) {
-    putNotice("applied", noticeCard("Marked " + offerSubject(o) + " as applied."));
-    clearTimeout(appliedHide);
-    appliedHide = setTimeout(() => appliedUi.hide(), 4000);
+    putNotice("applied", noticeCard("Marked " + offerSubject(o) + " as applied.", [
+      { label: "Dismiss", onClick: () => appliedUi.hide() },
+    ]));
   },
   failed(_o, message) {
     putNotice("applied", noticeCard("Could not mark it applied: " + preview(message, 160), [
@@ -2554,7 +2894,6 @@ const appliedUi: AppliedUi = {
     ]));
   },
   hide() {
-    clearTimeout(appliedHide);
     putNotice("applied", null);
   },
 };
@@ -2567,6 +2906,57 @@ let tipTarget: HTMLElement | null = null;
 let tipHovered = false;
 let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
 let tipDismissedTarget: HTMLElement | null = null;
+let fieldDescEl: HTMLElement | null = null;
+let fieldDescDoc: Document | null = null;
+let describedTarget: HTMLElement | null = null;
+
+function linkFieldDescription(target: HTMLElement, text: string): void {
+  if (describedTarget && describedTarget !== target) {
+    stripFieldDescToken(describedTarget);
+  }
+  const doc = target.ownerDocument ?? document;
+  if (fieldDescEl && fieldDescDoc !== doc) {
+    fieldDescEl.remove();
+    fieldDescEl = null;
+    fieldDescDoc = null;
+  }
+  if (!fieldDescEl || !fieldDescEl.isConnected) {
+    const existing = doc.getElementById?.(FIELD_DESC_ID);
+    if (existing) {
+      fieldDescEl = existing;
+    } else {
+      const span = doc.createElement("span");
+      span.setAttribute("id", FIELD_DESC_ID);
+      span.setAttribute("hidden", "");
+      (doc.body ?? doc.documentElement).append(span);
+      fieldDescEl = span;
+    }
+    fieldDescDoc = doc;
+  }
+  fieldDescEl.textContent = clip(text);
+  const existing = target.getAttribute("aria-describedby") ?? "";
+  const tokens = existing.trim() ? existing.trim().split(/\s+/) : [];
+  if (!tokens.includes(FIELD_DESC_ID)) {
+    tokens.push(FIELD_DESC_ID);
+    target.setAttribute("aria-describedby", tokens.join(" "));
+  }
+  describedTarget = target;
+}
+
+function clearFieldDescription(): void {
+  if (describedTarget) {
+    stripFieldDescToken(describedTarget);
+    describedTarget = null;
+  }
+  if (fieldDescEl) fieldDescEl.textContent = "";
+}
+
+function removeFieldDescription(): void {
+  clearFieldDescription();
+  fieldDescEl?.remove();
+  fieldDescEl = null;
+  fieldDescDoc = null;
+}
 
 function cancelHideTooltip(): void {
   if (tipHideTimer !== undefined) {
@@ -2588,12 +2978,15 @@ function announceFieldStatus(target: HTMLElement): void {
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
   const label = fillType === "ok" ? "Confident" : "Review";
-  getUi().announce(label + ": " + why);
+  const text = label + ": " + why;
+  getUi().announce(text);
+  linkFieldDescription(target, text);
   fieldAnnounced = true;
 }
 
 function clearFieldAnnouncement(): void {
   fieldAnnounced = false;
+  clearFieldDescription();
   ui?.announce("");
   destroyIdleUi();
 }
@@ -2674,7 +3067,11 @@ function wireTooltips(doc: Document): void {
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (!target) return;
+    if (!target) {
+      if (tipTarget && e.target === tipTarget && !tipHovered) hideFieldTooltip();
+      if (describedTarget && e.target === describedTarget) clearFieldAnnouncement();
+      return;
+    }
     const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (related === target) return;
     if (tipDismissedTarget === target) tipDismissedTarget = null;
@@ -2742,7 +3139,6 @@ function wireDocuments(roots: readonly ParentNode[]): void {
 // offer to build one (the agent runs `vani resume`) or choose a PDF. Only on a click; the
 // PDF is then bound to the job and attached, outlined yellow. Text goes in as text.
 
-let resumeHide: ReturnType<typeof setTimeout> | undefined;
 /** The actions the offer last asked with, so a busy offer keeps its buttons (disabled) while it works. */
 let resumeActions: readonly OfferAction[] = [];
 
@@ -2773,7 +3169,6 @@ let lastResumeBusy = "";
 
 const resumeUi: OfferUi = {
   ask(text, actions, recentLabel) {
-    clearTimeout(resumeHide);
     lastResumeBusy = "";
     resumeActions = actions;
     if (recentLabel) resumeRecentLabel = recentLabel;
@@ -2790,26 +3185,24 @@ const resumeUi: OfferUi = {
   },
   done(text) {
     lastResumeBusy = "";
-    putNotice("resume", noticeCard(text));
+    putNotice("resume", noticeCard(text, [
+      { label: "Dismiss", onClick: () => resumeUi.hide() },
+    ]));
     getUi().announce(text);
-    clearTimeout(resumeHide);
-    resumeHide = setTimeout(() => resumeUi.hide(), 8000);
   },
   hide() {
     lastResumeBusy = "";
-    clearTimeout(resumeHide);
     putNotice("resume", null);
   },
 };
 
 let resumeView: { back: HTMLDialogElement; url: string; modal: ModalController } | null = null;
-let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
 function showResumeNote(name: string): void {
-  clearTimeout(resumeNoteTimer);
-  putNotice("resumeNote", noticeCard("Opened " + name + " in Preview", [{ label: "Dismiss", onClick: () => { clearTimeout(resumeNoteTimer); putNotice("resumeNote", null); } }]));
-  resumeNoteTimer = setTimeout(() => putNotice("resumeNote", null), 6000);
+  putNotice("resumeNote", noticeCard("Opened " + name + " in Preview", [
+    { label: "Dismiss", onClick: () => putNotice("resumeNote", null) },
+  ]));
 }
 
 function closeResumeOverlay(): void {
@@ -2956,7 +3349,7 @@ const resumeOffer = createResumeOffer({
     { close: closeResumeOverlay, show: showResumeOverlay },
   ),
   attach: async (r): Promise<AttachResumeReply> => {
-    const localRefs = scanForm(document).refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
+    const localRefs = scanDoc().refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
     if (localRefs.length > 0) {
       return { outcomes: await fillAll(localRefs, emptyBank(), location.hostname, { resume: async () => r, overwrite: true }) };
     }
@@ -2992,6 +3385,7 @@ let submitUnconfirmed = false;
 let submitUnconfirmedUrl: string | null = null;
 let submitUnconfirmedExpires = 0;
 let submitInFlight = false;
+let advanceInFlight = false;
 
 function setSubmitUnconfirmed(url: string, expires?: number): void {
   const maxExpires = Date.now() + SUBMIT_PENDING_TTL_MS;
@@ -3013,13 +3407,95 @@ function controlText(el: Element): string {
   return (el.textContent || input.value || el.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim().slice(0, 80);
 }
 
-function finalLabels(roots: readonly ParentNode[]): string[] {
+function isUsableControl(el: Element): boolean {
+  if (ui?.host && (el === ui.host || ui.host.contains(el))) return false;
+  if (typeof el.hasAttribute === "function" && el.hasAttribute("disabled")) return false;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") return false;
+  if (isHiddenStatic(el)) return false;
+  return true;
+}
+
+function navContextFor(el: Element, portal: PortalInfo | null, hasForm: boolean): NavButtonContext {
+  return {
+    type: el.getAttribute?.("type") ?? "",
+    automationId: el.getAttribute?.("data-automation-id") ?? "",
+    stepInfo: portal?.stepInfo,
+    isMultiStep: portal?.isMultiStep,
+    isATS: portal ? portal.isATS && !portal.isJobBoard : undefined,
+    hasForm: hasForm || Boolean(el.closest?.("form")),
+  };
+}
+
+function isFinalSubmitControl(label: string, el: Element, portal: PortalInfo | null, hasForm: boolean): boolean {
+  return classifyNavButton(label, navContextFor(el, portal, hasForm)) === "final_submit";
+}
+
+function finalLabels(roots: readonly ParentNode[], portal: PortalInfo | null = null, hasForm = true): string[] {
   const out: string[] = [];
   for (const el of collectSubmitControls(roots)) {
+    if (!isUsableControl(el)) continue;
     const label = controlText(el);
-    if (appliedFinal(label)) out.push(label);
+    if (isFinalSubmitControl(label, el, portal, hasForm)) out.push(label);
   }
   return out;
+}
+
+function advanceLabels(roots: readonly ParentNode[]): string[] {
+  const out: string[] = [];
+  for (const el of collectSubmitControls(roots)) {
+    if (!isUsableControl(el)) continue;
+    const label = controlText(el);
+    if (isNotASubmit(label) && !appliedFinal(label)) out.push(label);
+  }
+  return out;
+}
+
+/**
+ * Explicit user-triggered single-step non-submit advance action.
+ * Strictly separate from fill() and submitThisPage(): clicks at most one verified non-submit
+ * control per explicit user click, never chains, and never clicks any final Submit control.
+ */
+async function advanceStep(): Promise<{ advanced: boolean; code?: string; detail?: string; label?: string }> {
+  if (advanceInFlight || submitInFlight) {
+    return { advanced: false, code: "busy", detail: "An action is already in progress." };
+  }
+  advanceInFlight = true;
+  try {
+    const scan = scanForm(document);
+    const refs = scan.refs;
+    const audit = auditForm(refs);
+    const authOrCaptcha = hasAuthOrCaptchaGate(scan.roots);
+    const finals = finalLabels(scan.roots);
+    const advances = advanceLabels(scan.roots);
+    const decision = decideAdvance({
+      missed: audit.missedCount,
+      advances,
+      finals,
+      writes: writesOf(refs),
+      authOrCaptcha,
+    });
+    if (!decision.click) {
+      toast(decision.detail);
+      return { advanced: false, code: decision.code, detail: decision.detail };
+    }
+    const target = findSubmitTarget(
+      scan.roots,
+      decision.label,
+      t => isNotASubmit(t) && !appliedFinal(t),
+      el => (isUsableControl(el) ? controlText(el) : ""),
+    );
+    if (!target || !isUsableControl(target) || appliedFinal(controlText(target))) {
+      const detail = "The step-advance control is no longer available.";
+      toast(detail);
+      return { advanced: false, code: "controls", detail };
+    }
+    target.click();
+    // Re-check immediately in case the click synchronously swapped a same-URL SPA step.
+    tracker?.checkStep();
+    return { advanced: true, label: decision.label };
+  } finally {
+    advanceInFlight = false;
+  }
 }
 
 function writesOf(refs: FieldRef[]): { label: string; held: boolean }[] {
@@ -3038,8 +3514,9 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
   const heldByFill = (ref: FieldRef): boolean => {
     try { return writeStatus(ref.els[0], readRefValue(ref)) === "held"; } catch { return false; }
   };
+  const matchByFill = (ref: FieldRef): FillMatch | undefined => fillMatch(ref.els[0]);
   const auditRowsFor = (refs: readonly FieldRef[], audit: FormAuditReport): FillReportRow[] =>
-    rowsFromAudit(refs, audit, personalNow(), { held: heldByFill });
+    rowsFromAudit(refs, audit, personalNow(), { held: heldByFill, match: matchByFill });
   const reportSubmit = (
     submit: SubmitReport,
     opts: { exit?: Exit; scan?: ScanStats; rows?: readonly FillReportRow[]; error?: FillReport["error"] } = {},
@@ -3059,6 +3536,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
     reportSubmit({ outcome: "blocked", gate: "pending" }, { exit: "busy" });
     return { sent: false, code: "pending", detail: "A submit is already in progress." };
   }
+  stopPostFillGuard();
   submitInFlight = true;
   let observer: ReturnType<typeof observeSubmitConfirmation> | undefined;
   try {
@@ -3069,15 +3547,19 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       clearSubmitUnconfirmed();
     }
     const startHref = location.href;
-    const scan = scanForm(document);
+    const scan = scanDoc();
     const scanStats = statsOf(scan);
     const refs = scan.refs;
-    const audit = auditForm(refs);
+    const audit = auditForm(refs, scan.roots);
     const cover = await coverGate(refs);
-    const finals = finalLabels(scan.roots);
+    const portal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
+    const hasForm = refs.length > 0 || Boolean(document.querySelector?.("form"));
+    const finals = finalLabels(scan.roots, portal, hasForm);
+    const isFinalEl = (text: string, el: Element): boolean => isFinalSubmitControl(text, el, portal, hasForm);
     const decision = decideSubmit({
       armed: true,
       missed: audit.missedCount,
+      errorBanners: audit.errorBanners,
       finals,
       writes: writesOf(refs),
       cover,
@@ -3096,7 +3578,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       );
       return { sent: false, code: decision.code, detail: decision.detail, ...(decision.code === "controls" ? { noAttempt: true } : {}) };
     }
-    const target = findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText);
+    const target = findSubmitTarget(scan.roots, decision.label, isFinalEl, controlText);
     if (!target) {
       reportSubmit({ outcome: "blocked", gate: "controls", controls: 0 }, { scan: scanStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page.", noAttempt: true };
@@ -3134,13 +3616,17 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       reportSubmit({ outcome: "aborted", gate: "controls", controls: 0 }, { scan: scanStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
-    const freshScan = scanForm(document);
+    const freshScan = scanDoc();
     const freshStats = statsOf(freshScan);
-    const freshAudit = auditForm(freshScan.refs);
-    const freshFinals = finalLabels(freshScan.roots);
+    const freshAudit = auditForm(freshScan.refs, freshScan.roots);
+    const freshPortal = (() => { try { return detectPortal(document, location.href); } catch { return null; } })();
+    const freshHasForm = freshScan.refs.length > 0 || Boolean(document.querySelector?.("form"));
+    const freshFinals = finalLabels(freshScan.roots, freshPortal, freshHasForm);
+    const isFreshFinalEl = (text: string, el: Element): boolean => isFinalSubmitControl(text, el, freshPortal, freshHasForm);
     const freshDecision = decideSubmit({
       armed: true,
       missed: freshAudit.missedCount,
+      errorBanners: freshAudit.errorBanners,
       finals: freshFinals,
       writes: writesOf(freshScan.refs),
       cover,
@@ -3155,12 +3641,16 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       );
       return { sent: false, code: freshDecision.code, detail: freshDecision.detail };
     }
-    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, appliedFinal, controlText);
+    const freshTarget = findSubmitTarget(freshScan.roots, freshDecision.label, isFreshFinalEl, controlText);
     if (!freshTarget || !freshTarget.isConnected) {
       await releasePending();
       reportSubmit({ outcome: "aborted", gate: "controls", controls: 0 }, { scan: freshStats });
       return { sent: false, code: "controls", detail: "The submit control is no longer on the page." };
     }
+
+    const preBanners = new Set((freshAudit.errorBanners ?? []).map(b => b.toLowerCase()));
+    const preMissed = freshAudit.missedCount;
+    const preStep = detectPortal(document, startHref).stepInfo;
 
     // Attach the observers before the click so only post-click mutation deltas on the clicked control's document
     // and its same-origin ancestors (plus SPA route transitions) count, bounded by CONFIRM_WAIT_MS.
@@ -3199,8 +3689,19 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       return { sent: true };
     }
     setSubmitUnconfirmed(location.href);
-    const postScan = scanForm(document);
-    const postAudit = auditForm(postScan.refs);
+    const postScan = scanDoc({ fresh: true });
+    const postAudit = auditForm(postScan.refs, postScan.roots);
+    const postStep = detectPortal(document, location.href).stepInfo;
+    const postBanners = postAudit.errorBanners ?? [];
+    const newBanners = postBanners.filter(b => !preBanners.has(b.toLowerCase()));
+    const missedIncreased = postAudit.missedCount > preMissed;
+    const stepStalled = Boolean(
+      preStep && postStep &&
+      preStep.currentStep === postStep.currentStep &&
+      preStep.totalSteps === postStep.totalSteps &&
+      location.href === startHref,
+    );
+    const validationStall = newBanners.length > 0 || missedIncreased || stepStalled;
     reportSubmit(
       { outcome: "unconfirmed", controls: freshFinals.length, confirmVia: "none", confirmMs, postClickMissed: postAudit.missedCount },
       { exit: "timeout", scan: statsOf(postScan), rows: auditRowsFor(postScan.refs, postAudit) },
@@ -3209,6 +3710,14 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
       type: "submitUnconfirmed",
       ...(attemptId ? { attemptId } : {}),
     }).catch(() => undefined);
+    if (validationStall) {
+      const detail = newBanners.length > 0
+        ? `Validation stall: ${newBanners.length} new validation error banner${newBanners.length === 1 ? "" : "s"} appeared after clicking.`
+        : missedIncreased
+          ? `Validation stall: ${postAudit.missedCount} required field${postAudit.missedCount === 1 ? " is" : "s are"} now flagged after clicking.`
+          : `Validation stall: step ${postStep!.currentStep} of ${postStep!.totalSteps} did not advance.`;
+      return { sent: false, code: "validation_stall", detail };
+    }
     return { sent: false, code: "unconfirmed", detail: "No confirmation is visible, so this page is not marked sent and will not be submitted again." };
   } catch (e) {
     reportSubmit(
@@ -3224,6 +3733,7 @@ async function submitThisPage(): Promise<{ sent: boolean; code?: string; detail?
 
 if (!window.__vaniApply && !coveredByParent()) {
   window.__vaniApply = true;
+  getScanCoordinator(document).acquire();
   tracker = createTracker({
     doc: document,
     host: location.hostname,
@@ -3239,24 +3749,53 @@ if (!window.__vaniApply && !coveredByParent()) {
     onDom: () => { void scheduleScan(); },
     onRoot: root => { if (root.nodeType === 9) wireDocument(root as Document); },
     onResult: r => announce(r),
-    onSubmit: () => { void applied?.submitted(); reportStep("submit"); },
+    onSubmit: () => { stopPostFillGuard(); void applied?.submitted(); reportStep("submit"); },
     onStep: reason => {
-      if (reason === "route change") {
-        panelDismissed = false; // a new page: a panel the owner closed may come back
+      const isConfirmedTransition = reason === "route change" || reason === "step change";
+      if (isConfirmedTransition) {
+        stopPostFillGuard();
+        panelDismissed = false; // a new page or step: a panel the owner closed may come back
+        statusMain = "";
+        heldUntil = 0;
+        panelH?.setStatus("");
+        lastFillReasons = new Map();
         if (submitUnconfirmed) void send({ type: "submitClear" }).catch(() => undefined);
         clearSubmitUnconfirmed();
-        resetUploadedFields();
+        if (reason === "route change") {
+          resetUploadedFields();
+          setUploadStep(tracker.stepSignature());
+        } else {
+          onStepUploadTransition(tracker.stepSignature());
+        }
         resumeOffer.resetForRoute(location.href);
+        void scheduleScan();
       } else if (reason === "hash change") {
+        stopPostFillGuard();
         pruneUploadedFields();
       }
-      reportStep("step", reason === "route change");
+      stepWatcherCheck?.();
+      reportStep("step", isConfirmedTransition);
     },
     onCorrection: noteCorrection,
     onLearned: fields => reportLearned(fields.map(info => ({ info }))),
   });
+  setUploadStep(tracker.stepSignature());
   applied = createAppliedFlow({ send, ui: appliedUi, href: () => location.href });
-  if (window.top === window) void applied.resume();
+  if (window.top === window) {
+    void applied.resume();
+    void send<{ flow?: MultiStepFlowRecord | null }>({ type: "flowStatus" }).then(r => {
+      if (r?.flow) {
+        applyFlowSync({
+          type: "flowSync",
+          active: true,
+          flowId: r.flow.flowId,
+          state: r.flow.state,
+          stepCount: r.flow.stepCount,
+          maxSteps: r.flow.maxSteps,
+        });
+      }
+    }).catch(() => undefined);
+  }
   // Every frame running this answers every message, an empty result included: the
   // popup asks each frame on its own and adds the answers up (frames.ts).
   const flow = applied;
@@ -3283,6 +3822,9 @@ if (!window.__vaniApply && !coveredByParent()) {
       toast(stillFillingNow());
       return true;
     },
+    flowEvaluate: () => evaluateCurrentStep(),
+    flowAdvance: msg => advanceCurrentStep(msg),
+    flowSync: msg => applyFlowSync(msg),
     capture: () => capture("saved"),
     clearMarks: () => clearMarks(document),
     appliedShow: window.top === window ? () => flow.resume() : null,
@@ -3342,7 +3884,7 @@ if (!window.__vaniApply && !coveredByParent()) {
       const file = checkResumeFile(name, pdf);
       if ("error" in file) return { error: file.error };
       const bytes = file.bytes;
-      const refs = scanForm(document).refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
+      const refs = scanDoc().refs.filter(x => x.info.kind === "file" && isResumeField(x.info));
       if (refs.length === 0) return { outcomes: [] };
       const outcomes = await fillAll(refs, emptyBank(), location.hostname, {
         resume: async () => ({ ok: true, name: file.name, bytes, pickedAt }),
@@ -3359,4 +3901,12 @@ if (!window.__vaniApply && !coveredByParent()) {
   void scheduleScan();
 }
 
-export const __tooltipTest = { wireTooltips, getUi: () => ui, putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card) };
+export const __tooltipTest = {
+  wireTooltips,
+  getUi: () => ui,
+  putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card),
+  appliedUi,
+  resumeUi,
+  showResumeNote,
+  destroyIdleUi,
+};

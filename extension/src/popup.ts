@@ -3,7 +3,7 @@ import { type Answer, type Bank, type FieldInfo, TYPEAHEAD_KEY, TYPE_CITY_KEY, o
 import { BANK_FULL, MAX_BANK_BYTES, answerKey, bankBytes, exportBank, hostDisabled, withHostDisabled } from "./bank";
 import { ANSWER_KEY_BY_JARVIS, CONTACT_BY_ID, type ContactGet, NOT_RUN_NOTE, contactEdits, contactFallback, contactItems, mergeContactsForExport, noJarvisHere, omitContactAnswers, putStored, readGet, readImport } from "./contacts";
 import type { CaptureReply, ExtensionToBackground, FillReply, ScanReply, ToContent } from "./messages";
-import { type FanOut, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
+import { type FanOut, aggregateTabAudit, sumCaptures, mergeFill, notAnswered, toFrames } from "./frames";
 import { type Coverage, type FrameAnswer, type PageQuestion, type TabCoverage, coverageLine, noteLines, questionRows, tabCoverage } from "./coverage";
 import { type Offer, offerSubject } from "./applied";
 import { BASICS, BASICS_HOST, basicsFields, basicsSaveOutcome, basicsValues } from "./basics";
@@ -15,6 +15,14 @@ import { sendScrape } from "./crawler";
 import { type CrawlSendStatus, isCrawlSendOk, sendCrawlUrlChunks } from "./crawlrun";
 import { type RelevanceResult, targetProfileFromBank } from "./relevance";
 import { JOB_SITES, isUnsupportedSaveHost, searchDefaults, searchUrl } from "./jobsites";
+import {
+  type CustomOriginInfo,
+  hasCustomOriginPermission,
+  isCustomOriginEligible,
+  listGrantedCustomOrigins,
+  requestAndRegisterCustomOrigin,
+  revokeCustomOrigin,
+} from "./customhosts";
 import { isLinkedInHost, mergeScrapedDescriptions } from "./linkedin-host";
 import { scoreWord } from "./jobrow";
 import { deduplicatedSourceNotes, renderSourceAttributionElement, renderSourceAttributionFooter, sourceNoteOf } from "./attribution";
@@ -31,6 +39,7 @@ import { isHttpUrl, openButton, titleElement } from "./joblink";
 import { type JobFilter, actionTitle, companyLine, copyActionTitle, countLabel, filtering, jobsToActOn, saveLabel, saveSendNote, scopeNote, scorePillText, scoreTone, selectJobs, workplaceLabel } from "./joblist";
 import { PROVIDERS, PROVIDER_KEY, PROVIDER_OPTIONS, parseProvider } from "./autofilljob";
 import type { VaultStatus } from "./store";
+import type { SignInStoreStatus } from "./signin-store";
 import { vaultView } from "./vaultview";
 import { type FriendlyError, type HomeView, bankSummary, basicsCompleteness, compactCount, friendlyError, homeHeadline, homeState, meterModel, nextStep, ratedFrame, viewSections } from "./home";
 import { type MutationResult, runMutation } from "./mutation";
@@ -38,6 +47,7 @@ import { createModalController } from "./modal";
 import { addDescribedBy, clearFieldError, clearOnInput, removeDescribedBy, setFieldError, validateFields } from "./formvalidation";
 import { handoffFocus, hasFocusWithin, observeOverflowTabindex, type OverflowTabindexController } from "./reconcile";
 import { SUPPORT_URLS, formatExtensionDiagnostics } from "./support";
+import { announce } from "./announce";
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector(sel) as T;
 
@@ -75,17 +85,18 @@ async function scanTabExtended(): Promise<TabScanExtended> {
   ];
   const cov = tabCoverage(answers);
 
-  // Pick portal: prefer an explicit ATS/Job board over general
-  const portalReply =
-    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
-    r.answered.find(a => a.frameId === 0)?.reply ??
-    r.answered[0]?.reply;
-  const portal = portalReply?.portal;
+  const tabAudit = aggregateTabAudit(r);
+  const portal = tabAudit.portal;
 
   const relReply = ratedFrame(r.answered)?.reply;
   const relevance = relReply?.relevance;
 
   // Pick job description info
+  const portalReply =
+    r.answered.find(a => a.reply.portal?.stepInfo)?.reply ??
+    r.answered.find(a => a.reply.portal && a.reply.portal.id !== "general")?.reply ??
+    r.answered.find(a => a.frameId === 0)?.reply ??
+    r.answered[0]?.reply;
   const jobReply =
     relReply ??
     r.answered.find(a => a.reply.job && a.reply.job.description)?.reply ??
@@ -94,32 +105,7 @@ async function scanTabExtended(): Promise<TabScanExtended> {
     r.answered[0]?.reply;
   const job = jobReply?.job;
 
-  // Aggregate form audit across all frames
-  let totalFields = 0;
-  let missedCount = 0;
-  let fileMissing = false;
-  let isReadyToSubmit = true;
-  const missed: Array<FormAuditReport["missed"][number] & { frameId?: number }> = [];
-
-  for (const a of r.answered) {
-    if (a.reply.audit) {
-      totalFields += a.reply.audit.totalFields;
-      missedCount += a.reply.audit.missedCount;
-      fileMissing = fileMissing || a.reply.audit.fileMissing;
-      isReadyToSubmit = isReadyToSubmit && a.reply.audit.isReadyToSubmit;
-      for (const m of a.reply.audit.missed) {
-        missed.push({ ...m, frameId: a.frameId });
-      }
-    }
-  }
-
-  const audit: FormAuditReport = {
-    totalFields,
-    missedCount,
-    missed,
-    fileMissing,
-    isReadyToSubmit: missedCount === 0,
-  };
+  const audit = tabAudit.audit;
 
   const primary = r.answered.find(a => a.frameId === 0)?.reply ?? r.answered[0]?.reply;
 
@@ -153,6 +139,7 @@ let activeJob: JobInfo | undefined;
 let host = "";
 let mode: "mac-app" | "browser" = "browser";
 let note: string | null = null;
+let lastNativeBannerAnnouncement = "";
 let activeFilter = "all";
 let activeSort = "recent";
 
@@ -393,6 +380,15 @@ function updateMeter(c: Coverage): void {
   $("#stat-ok").textContent = m.ok;
   $("#stat-rev").textContent = m.review;
   $("#stat-unk").textContent = m.fresh;
+  const meterTrack = document.querySelector<HTMLElement>(".meter-bar-track");
+  if (meterTrack) {
+    meterTrack.setAttribute(
+      "aria-label",
+      c.found > 0
+        ? `Form readiness: ${m.badge} ready (${m.ok} ready, ${m.review} to review, ${m.fresh} new)`
+        : "Form readiness: no form fields detected",
+    );
+  }
   formFound = c.found > 0;
   const fillBtn = $("#fill") as HTMLButtonElement;
   fillBtn.disabled = !formFound || !bankReady || working.has(fillBtn);
@@ -582,11 +578,22 @@ function render(): void {
   $("#storage").textContent = (mode === "mac-app" ? "Stored by the Vani Apply Mac app." : "Stored in this browser only.") + (note ? ` ${note}` : "");
   const browserOnly = mode === "browser";
   const nativeBanner = $("#native-host-banner");
+  const wasHidden = nativeBanner?.hidden ?? true;
   if (nativeBanner) nativeBanner.hidden = !browserOnly;
   const nativeNote = $("#native-host-note");
+  const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
+  const fullNote = note ? `${baseNote} ${note}` : baseNote;
   if (nativeNote) {
-    const baseNote = "Answers are saved in this browser only. Open Vani Apply or follow the setup guide to sync your answer bank, tracked jobs, and tailored review.";
-    nativeNote.textContent = note ? `${baseNote} ${note}` : baseNote;
+    nativeNote.textContent = fullNote;
+  }
+  if (browserOnly) {
+    const bannerAnnouncement = `Not connected to Vani Apply Mac app. ${fullNote}`;
+    if (wasHidden || bannerAnnouncement !== lastNativeBannerAnnouncement) {
+      lastNativeBannerAnnouncement = bannerAnnouncement;
+      announce(bannerAnnouncement);
+    }
+  } else {
+    lastNativeBannerAnnouncement = "";
   }
   const storageActions = $("#storage-connect-actions");
   if (storageActions) storageActions.hidden = !browserOnly;
@@ -1842,6 +1849,11 @@ function renderRelevance(rel?: RelevanceResult): void {
   scoreBadge.textContent = `${rel.score}% ${scoreWord(rel).toLowerCase()}`;
   scoreBadge.className = `badge ${rel.score >= 80 ? "badge-ok" : rel.score >= 60 ? "badge-rev" : "badge-muted"}`;
 
+  const clampedScore = Math.min(100, Math.max(0, Math.round(rel.score)));
+  const scoreTrack = document.querySelector<HTMLElement>(".rel-score-bar-track");
+  if (scoreTrack) {
+    scoreTrack.setAttribute("aria-valuenow", String(clampedScore));
+  }
   const scoreBar = $("#rel-score-bar-fill");
   if (scoreBar) {
     scoreBar.style.width = `${Math.min(100, Math.max(0, rel.score))}%`;
@@ -1926,19 +1938,55 @@ function syncSubmit(): void {
 }
 
 function renderMissedChecklist(audit?: FormAuditReport): void {
-  submitReady = !!audit && audit.missedCount === 0;
+  const bannerCount = audit?.errorBanners?.length ?? 0;
+  const failedFrames = audit?.failedFrames ?? 0;
+  submitReady = Boolean(audit && audit.isReadyToSubmit && audit.missedCount === 0 && bannerCount === 0 && failedFrames === 0);
   syncSubmit();
   const card = $("#missed-card");
   if (!card) return;
-  if (!audit || audit.missedCount === 0) {
+  const issueCount = (audit?.missedCount ?? 0) + bannerCount + (failedFrames > 0 ? 1 : 0);
+  if (!audit || issueCount === 0) {
     card.style.display = "none";
     return;
   }
   card.style.display = "block";
-  $("#missed-count-badge").textContent = `${audit.missedCount} Missed`;
+  const badgeParts: string[] = [];
+  if (audit.missedCount > 0) badgeParts.push(`${audit.missedCount} Missed`);
+  if (bannerCount > 0) badgeParts.push(`${bannerCount} Error${bannerCount === 1 ? "" : "s"}`);
+  if (failedFrames > 0) badgeParts.push(`${failedFrames} Unchecked Frame${failedFrames === 1 ? "" : "s"}`);
+  $("#missed-count-badge").textContent = badgeParts.join(" · ");
 
   const list = $("#missed-list");
   list.textContent = "";
+  if (failedFrames > 0) {
+    const li = document.createElement("li");
+    const descWrap = document.createElement("div");
+    descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
+    const icon = iconSpan("⚠️");
+    icon.style.cssText = "font-size:12px;flex-shrink:0;";
+    const msg = `${failedFrames} frame${failedFrames === 1 ? "" : "s"} did not answer; readiness is incomplete.`;
+    const desc = document.createElement("span");
+    desc.textContent = msg;
+    desc.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+    desc.title = msg;
+    descWrap.append(icon, desc);
+    li.append(descWrap);
+    list.append(li);
+  }
+  for (const b of audit.errorBanners ?? []) {
+    const li = document.createElement("li");
+    const descWrap = document.createElement("div");
+    descWrap.style.cssText = "display:flex;align-items:center;gap:6px;flex:1;overflow:hidden;";
+    const icon = iconSpan("❌");
+    icon.style.cssText = "font-size:12px;flex-shrink:0;";
+    const desc = document.createElement("span");
+    desc.textContent = b;
+    desc.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11.5px;";
+    desc.title = b;
+    descWrap.append(icon, desc);
+    li.append(descWrap);
+    list.append(li);
+  }
   for (const m of audit.missed) {
     const li = document.createElement("li");
 
@@ -2534,6 +2582,7 @@ async function rescanTab(notify = false): Promise<void> {
     host = tab?.url ? new URL(tab.url).hostname : "";
     const hostEl = $("#host");
     if (hostEl) hostEl.textContent = host || "(no page)";
+    void refreshCustomHostBanner(tab?.url, seq);
     if (scrapedJobs.length === 0) {
       const saveSearchBox = $("#scraper-save-search") as HTMLInputElement | null;
       if (saveSearchBox) saveSearchBox.checked = !isUnsupportedSaveHost(host);
@@ -2909,6 +2958,7 @@ $("#export").onclick = async () => {
   if (warning && warnEl) {
     warnEl.textContent = warning;
     warnEl.hidden = false;
+    announce(warning);
   }
   const url = URL.createObjectURL(new Blob([body], { type: "application/json" }));
   const a = document.createElement("a");
@@ -3213,8 +3263,354 @@ function wireVaultControls(): void {
   };
 }
 
+// --- Isolated encrypted local sign-in credential store ------------------------------------
+
+function setSignInError(msg: string | FriendlyError | null, target?: HTMLInputElement | null): void {
+  const box = $("#signin-error") as HTMLElement | null;
+  const text = $("#signin-error-text") as HTMLElement | null;
+  if (!box || !text) return;
+  if (!msg) {
+    clearFieldError(target ?? null, box, { textEl: text });
+    return;
+  }
+  const line = typeof msg === "string" ? msg : msg.line;
+  const detail = typeof msg === "string" ? "" : msg.detail;
+  if (target && !target.hidden) {
+    setFieldError(target, box, line, { textEl: text, detail, focus: true });
+  } else {
+    text.textContent = line;
+    box.title = detail;
+    box.hidden = false;
+  }
+}
+
+function renderSignInStore(state: SignInStoreStatus): void {
+  const card = $("#signin-card") as HTMLElement | null;
+  if (!card) return;
+  const badgeEl = $("#signin-status-badge") as HTMLElement | null;
+  if (badgeEl) {
+    badgeEl.textContent = !state.enabled ? "Off" : state.locked ? "Locked" : `Unlocked (${state.count})`;
+  }
+  const passRow = $("#signin-passphrase-row") as HTMLElement | null;
+  if (passRow) passRow.hidden = state.enabled && !state.locked;
+  const enableBtn = $("#signin-enable") as HTMLButtonElement | null;
+  const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
+  const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
+  const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
+  const manager = $("#signin-manager") as HTMLElement | null;
+  if (enableBtn) enableBtn.hidden = state.enabled;
+  if (unlockBtn) unlockBtn.hidden = !(state.enabled && state.locked);
+  if (lockBtn) lockBtn.hidden = !(state.enabled && !state.locked);
+  if (resetBtn) resetBtn.hidden = !state.enabled;
+  if (manager) manager.hidden = !(state.enabled && !state.locked);
+
+  const list = $("#signin-list") as HTMLElement | null;
+  if (!list) return;
+  list.replaceChildren();
+  if (!state.enabled || state.locked) return;
+  if (state.origins.length === 0) {
+    const empty = document.createElement("li");
+    empty.className = "muted";
+    empty.textContent = "No saved portal credentials yet.";
+    list.append(empty);
+    return;
+  }
+  for (const item of state.origins) {
+    const li = document.createElement("li");
+    li.className = "row-between";
+    li.style.gap = "6px";
+    const info = document.createElement("div");
+    info.style.minWidth = "0";
+    info.style.flex = "1";
+    const orig = document.createElement("div");
+    orig.className = "setting-title";
+    orig.textContent = item.origin;
+    const user = document.createElement("div");
+    user.className = "muted";
+    user.textContent = item.username;
+    info.append(orig, user);
+
+    const actions = document.createElement("div");
+    actions.className = "row";
+    actions.style.gap = "4px";
+    const editBtn = document.createElement("button");
+    editBtn.type = "button";
+    editBtn.className = "sm";
+    editBtn.textContent = "Edit";
+    editBtn.onclick = () => {
+      const originIn = $("#signin-origin") as HTMLInputElement | null;
+      const userIn = $("#signin-username") as HTMLInputElement | null;
+      const passIn = $("#signin-password") as HTMLInputElement | null;
+      const cancelBtn = $("#signin-cancel-edit") as HTMLButtonElement | null;
+      if (originIn) originIn.value = item.origin;
+      if (userIn) userIn.value = item.username;
+      if (passIn) { passIn.value = ""; passIn.focus(); }
+      if (cancelBtn) cancelBtn.hidden = false;
+    };
+    const delBtn = document.createElement("button");
+    delBtn.type = "button";
+    delBtn.className = "sm danger";
+    delBtn.textContent = "Delete";
+    delBtn.onclick = () => {
+      void (async () => {
+        setSignInError(null);
+        const res = await bgMutate<{ signIn?: SignInStoreStatus }>({ type: "signInCredDelete", origin: item.origin }, "Could not delete credential.");
+        if (!res.ok) { setSignInError(res.error); return; }
+        if (res.data?.signIn) renderSignInStore(res.data.signIn);
+        toast("Credential deleted.");
+      })();
+    };
+    actions.append(editBtn, delBtn);
+    li.append(info, actions);
+    list.append(li);
+  }
+}
+
+// --- Custom site permissions (opt-in dynamic host registration) ----------------------------
+
+let activeCustomOrigin: CustomOriginInfo | null = null;
+let customOriginSeq = 0;
+
+function hideCustomHostBanner(): void {
+  activeCustomOrigin = null;
+  const banner = $("#custom-host-banner");
+  if (banner) banner.hidden = true;
+}
+
+async function refreshCustomHostBanner(tabUrl: string | undefined, seq: number): Promise<void> {
+  const banner = $("#custom-host-banner");
+  if (!banner) return;
+  const info = tabUrl ? isCustomOriginEligible(tabUrl) : null;
+  if (!info || typeof chrome === "undefined" || typeof chrome.permissions?.request !== "function") {
+    hideCustomHostBanner();
+    return;
+  }
+  const granted = await hasCustomOriginPermission(info.pattern).catch(() => false);
+  if (closed || seq !== rescanSeq) return;
+  if (granted) {
+    hideCustomHostBanner();
+    return;
+  }
+  activeCustomOrigin = info;
+  const title = $("#custom-host-title");
+  if (title) title.textContent = `Auto-attach on ${info.host}`;
+  banner.hidden = false;
+}
+
+function setCustomOriginsError(msg: string | null): void {
+  const box = $("#custom-origins-error");
+  const text = $("#custom-origins-error-text");
+  if (!box || !text) return;
+  if (!msg) {
+    box.hidden = true;
+    text.textContent = "";
+    return;
+  }
+  text.textContent = msg;
+  box.hidden = false;
+}
+
+async function refreshCustomOrigins(): Promise<void> {
+  const list = $("#custom-origins-list");
+  const empty = $("#custom-origins-empty");
+  if (!list || !empty) return;
+  const mySeq = ++customOriginSeq;
+  setCustomOriginsError(null);
+  let patterns: string[];
+  try {
+    patterns = await listGrantedCustomOrigins();
+  } catch (e) {
+    if (closed || mySeq !== customOriginSeq) return;
+    setCustomOriginsError(friendlyError(e, "Could not load custom site permissions.").line);
+    return;
+  }
+  if (closed || mySeq !== customOriginSeq) return;
+  list.textContent = "";
+  empty.hidden = patterns.length > 0;
+  for (const pattern of patterns) {
+    const displayOrigin = pattern.endsWith("/*") ? pattern.slice(0, -2) : pattern;
+    const li = document.createElement("li");
+    const label = document.createElement("span");
+    label.className = "custom-origin-label";
+    label.textContent = displayOrigin;
+    label.title = displayOrigin;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "sm danger";
+    btn.textContent = "Revoke";
+    btn.setAttribute("aria-label", `Revoke access for ${displayOrigin}`);
+    btn.onclick = async () => {
+      btn.disabled = true;
+      setCustomOriginsError(null);
+      try {
+        await revokeCustomOrigin(pattern);
+        toast(`Revoked access for ${displayOrigin}.`);
+        await refreshCustomOrigins();
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+        await refreshCustomHostBanner(tab?.url, rescanSeq);
+      } catch (e) {
+        btn.disabled = false;
+        setCustomOriginsError(friendlyError(e, "Could not revoke site permission.").line);
+      }
+    };
+    li.append(label, btn);
+    list.append(li);
+  }
+}
+
+async function refreshSignInStore(): Promise<void> {
+  try {
+    const r = await bg<{ signIn?: SignInStoreStatus }>({ type: "signInStoreStatus" });
+    if (r?.signIn) renderSignInStore(r.signIn);
+  } catch (e) {
+    setSignInError(`Could not read sign-in store state: ${e instanceof Error ? e.message : String(e)}`);
+  }
+}
+
+function wireSignInControls(): void {
+  const pass = $("#signin-passphrase") as HTMLInputElement | null;
+  if (!pass) return;
+  const errBox = $("#signin-error") as HTMLElement | null;
+  const errText = $("#signin-error-text") as HTMLElement | null;
+  clearOnInput(pass, errBox, { textEl: errText });
+  const originIn = $("#signin-origin") as HTMLInputElement | null;
+  const userIn = $("#signin-username") as HTMLInputElement | null;
+  const credPassIn = $("#signin-password") as HTMLInputElement | null;
+  const cancelBtn = $("#signin-cancel-edit") as HTMLButtonElement | null;
+
+  const takePass = (): string => { const v = pass.value; pass.value = ""; return v; };
+  const clearForm = (): void => {
+    if (originIn) originIn.value = "";
+    if (userIn) userIn.value = "";
+    if (credPassIn) credPassIn.value = "";
+    if (cancelBtn) cancelBtn.hidden = true;
+  };
+
+  let seq = 0;
+  const run = async (msg: ExtensionToBackground, fallback: string, done: string, target?: HTMLInputElement | null): Promise<boolean> => {
+    const mine = ++seq;
+    setSignInError(null, target);
+    const res = await bgMutate<{ signIn?: SignInStoreStatus }>(msg, fallback);
+    if (!res.ok) {
+      await refreshSignInStore();
+      if (mine === seq) setSignInError(res.error, target);
+      return false;
+    }
+    if (res.data?.signIn) renderSignInStore(res.data.signIn);
+    toast(done);
+    return true;
+  };
+
+  const enableBtn = $("#signin-enable") as HTMLButtonElement | null;
+  if (enableBtn) {
+    enableBtn.onclick = () => {
+      if (pass.value.length < 8) {
+        setSignInError("The passphrase needs at least 8 characters.", pass);
+        return;
+      }
+      void run({ type: "signInStoreEnable", passphrase: takePass() }, "Could not enable sign-in store.", "Sign-in store enabled.", pass);
+    };
+  }
+  const unlockBtn = $("#signin-unlock") as HTMLButtonElement | null;
+  if (unlockBtn) {
+    unlockBtn.onclick = () => {
+      if (!pass.value) {
+        setSignInError("Enter your sign-in store passphrase.", pass);
+        return;
+      }
+      void run({ type: "signInStoreUnlock", passphrase: takePass() }, "Wrong passphrase.", "Sign-in store unlocked.", pass);
+    };
+  }
+  const lockBtn = $("#signin-lock") as HTMLButtonElement | null;
+  if (lockBtn) {
+    lockBtn.onclick = () => {
+      clearForm();
+      void run({ type: "signInStoreLock" }, "Could not lock sign-in store.", "Sign-in store locked.");
+    };
+  }
+  const resetBtn = $("#signin-reset") as HTMLButtonElement | null;
+  if (resetBtn) {
+    resetBtn.onclick = async () => {
+      const ok = await openConfirmModal({
+        title: "Reset sign-in credential store?",
+        message: "There is no way to recover a forgotten passphrase. Reset deletes all encrypted sign-in credentials saved in this browser.",
+        confirmLabel: "Delete sign-in credentials",
+        destructive: true,
+        trigger: resetBtn,
+      });
+      if (ok) {
+        clearForm();
+        await run({ type: "signInStoreReset" }, "Could not reset sign-in store.", "Sign-in store reset.");
+      }
+    };
+  }
+  const useTabBtn = $("#signin-use-tab") as HTMLButtonElement | null;
+  if (useTabBtn) {
+    useTabBtn.onclick = async () => {
+      try {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        if (tab?.url && originIn) {
+          const u = new URL(tab.url);
+          if (u.protocol === "http:" || u.protocol === "https:") originIn.value = u.origin;
+        }
+      } catch { /* ignore */ }
+    };
+  }
+  const saveBtn = $("#signin-save") as HTMLButtonElement | null;
+  if (saveBtn) {
+    saveBtn.onclick = async () => {
+      const origin = originIn?.value.trim() ?? "";
+      const username = userIn?.value.trim() ?? "";
+      const password = credPassIn?.value ?? "";
+      if (!origin) { setSignInError("Enter a portal origin (for example https://company.myworkdayjobs.com).", originIn); return; }
+      if (!username) { setSignInError("Enter an email or username.", userIn); return; }
+      if (!password) { setSignInError("Enter a password.", credPassIn); return; }
+      const ok = await run({ type: "signInCredPut", origin, username, password }, "Could not save credential.", "Sign-in credential saved.", originIn);
+      if (ok) clearForm();
+    };
+  }
+  if (cancelBtn) {
+    cancelBtn.onclick = () => {
+      clearForm();
+      setSignInError(null);
+    };
+  }
+}
+
+function wireCustomHostControls(): void {
+  const enableBtn = $("#custom-host-enable") as HTMLButtonElement | null;
+  if (!enableBtn) return;
+  enableBtn.onclick = () => {
+    const info = activeCustomOrigin;
+    if (!info || enableBtn.disabled) return;
+    enableBtn.disabled = true;
+    // Call chrome.permissions.request synchronously inside the click handler to preserve the user gesture.
+    void requestAndRegisterCustomOrigin(info.pattern).then(
+      async res => {
+        enableBtn.disabled = false;
+        if (!res.granted) {
+          toast("Permission not granted; Vani still works on demand when you open the popup.");
+          return;
+        }
+        hideCustomHostBanner();
+        toast(`Auto-attach enabled for ${info.host}.`);
+        await refreshCustomOrigins();
+        await rescanTab(false);
+      },
+      e => {
+        enableBtn.disabled = false;
+        statusError(e, "Could not enable auto-attach");
+      },
+    );
+  };
+}
+
 buildBasics();
 wireVaultControls();
+wireSignInControls();
+wireCustomHostControls();
 syncBankControls();
 void init();
 void refreshVault();
+void refreshSignInStore();
+void refreshCustomOrigins();

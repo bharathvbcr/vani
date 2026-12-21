@@ -4,6 +4,8 @@
 // through textContent. No inline style attributes (hidden uses the [hidden] attribute, positions are rules in a
 // <style> inside the shadow root), no web-accessible resources, and no non-ASCII characters in this file.
 
+import { isControlInteractive } from "./iframes";
+import { classifyNavButton, isNonAppSubmit } from "./navbutton";
 import { renderTokenCss } from "./tokens";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -19,7 +21,7 @@ export const PAGE_CSS = [
   "[hidden] { display: none !important; }",
   ".stack { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; display: flex; flex-direction: column;",
   "  align-items: flex-end; gap: var(--s2); width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 32px);",
-  "  overflow-y: auto; overscroll-behavior: contain;",
+  "  overflow-y: auto; overscroll-behavior: contain; container-type: inline-size;",
   "  font: 13px/1.5 -apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, system-ui, sans-serif; letter-spacing: -0.005em;",
   "  color: var(--text); pointer-events: none; }",
   ".stack > * { pointer-events: auto; width: 100%; flex-shrink: 0; }",
@@ -30,6 +32,11 @@ export const PAGE_CSS = [
   ".stack[data-side=\"left\"] .dock { align-items: flex-start; }",
   ".dock > * { width: 100%; }",
   ".dock > .panel[data-min], .stack[data-yield] .dock > .panel { width: auto; max-width: 100%; }",
+  ".dock > .signin-pill { width: auto; max-width: 100%; display: flex; flex-direction: column; gap: var(--s1); padding: var(--s2) var(--s3); }",
+  ".signin-row { display: flex; align-items: center; gap: var(--s2); }",
+  ".signin-meta { display: flex; flex-direction: column; min-width: 0; }",
+  ".signin-sub { font-size: 11px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 180px; }",
+  ".signin-note { margin: 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }",
   ".stack[data-yield] .extra, .stack[data-yield] .panel .body { display: none; }",
   ".stack[data-yield] .panel .card-head { margin-bottom: 0; }",
   ".notices { display: flex; flex-direction: column; gap: var(--s2); }",
@@ -100,7 +107,6 @@ export const PAGE_CSS = [
   ".tip { position: fixed; max-width: min(320px, calc(100vw - 16px)); background: var(--surface-card); border: 1px solid var(--border); border-radius: var(--radius);",
   "  padding: var(--s2) var(--s3); box-shadow: var(--shadow-lg); display: flex; flex-direction: column; gap: var(--s1); align-items: flex-start; }",
   ".tip p { margin: 0; font-size: 12px; overflow-wrap: anywhere; }",
-  "@media (prefers-reduced-motion: reduce) { button, details.card > summary::after, .stack { transition: none; } }",
   // Rules for the rows the panel's lists hold (questions, drafts, review, scraped jobs) and the overlay.
   ".extra { display: flex; flex-direction: column; gap: var(--s2); margin-top: var(--s2); }",
   ".extra > :empty { display: none; }",
@@ -136,7 +142,17 @@ export const PAGE_CSS = [
   "dialog.rv-back::backdrop { background: var(--scrim); }",
   ".rv-box { display: flex; flex-direction: column; gap: var(--s2); width: min(920px, calc(100% - 48px)); height: min(90vh, calc(100% - 48px)); overflow: hidden; }",
   ".rv-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }",
-  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }"
+  ".rv-pdf { flex: 1; width: 100%; border: 0; background: var(--pdf-bg); }",
+  "@container (max-width: 340px) {",
+  "  .card, .panel { padding: var(--s2); }",
+  "  .card-head { flex-wrap: wrap; }",
+  "  .row { flex-direction: column; align-items: stretch; }",
+  "  .row > button { width: 100%; }",
+  "  .card-actions { flex-direction: column; align-items: stretch; }",
+  "  .card-actions > button { width: 100%; }",
+  "  .sjob { flex-direction: column; align-items: stretch; }",
+  "  .stitle, .ssub { white-space: normal; overflow-wrap: anywhere; }",
+  "}"
 ].join("\n");
 
 /** Text from the page or a model, bounded and stripped of control characters. */
@@ -403,10 +419,13 @@ export function decideDock(input: AvoidInput): AvoidDecision {
 
 /** Whether a control's label reads as the one that moves the application on. */
 export function isPrimaryLabel(label: string, type = "", automationId = ""): boolean {
+  const t = label.replace(/\s+/g, " ").trim().slice(0, 60);
+  const cls = classifyNavButton(t);
+  if (cls === "next_step" || cls === "final_submit") return true;
+  if (cls === "save_exit" || isNonAppSubmit(t)) return false;
   if (type.toLowerCase() === "submit") return true;
   if (/bottom-navigation|pagefooter/i.test(automationId.slice(0, 120))) return true;
-  const t = label.replace(/\s+/g, " ").trim().slice(0, 60);
-  return /^(next|continue|save( and| &| \/)? ?(continue|next|submit)?|submit|review|apply|finish|done|send|proceed|complete)\b/i.test(t);
+  return t.length > 0 && t.length <= 40 && /^(?:finish|done|proceed)\b/i.test(t);
 }
 
 // ---- mount ----
@@ -591,6 +610,7 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
     }
   }
   let secondaryReads = 0;
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
   const pass = (list: ArrayLike<Element>, base: number, wordedOnly: boolean, readCap: number, shared: boolean): void => {
     let onScreen = 0;
     let passReads = 0;
@@ -600,6 +620,10 @@ export function scanControls(doc: Document, view: { innerWidth: number; innerHei
       if (seen.has(el) || el === host || host.contains(el)) continue;
       const primary = primaryOf(el);
       if (wordedOnly && !primary) continue;
+      if (primary && !isControlInteractive(el, styleCache)) {
+        seen.add(el);
+        continue;
+      }
       const r = el.getBoundingClientRect();
       if (shared) secondaryReads++; else passReads++;
       seen.add(el);
@@ -674,12 +698,18 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
-  const liveRegion = make(doc, "div", "sr-only");
-  liveRegion.setAttribute("role", "status");
-  liveRegion.setAttribute("aria-live", "polite");
-  liveRegion.setAttribute("aria-atomic", "true");
+  const makeLiveSlot = (): HTMLElement => {
+    const slot = make(doc, "div", "sr-only");
+    slot.setAttribute("role", "status");
+    slot.setAttribute("aria-live", "polite");
+    slot.setAttribute("aria-atomic", "true");
+    return slot;
+  };
+  const liveRegions: readonly [HTMLElement, HTMLElement] = [makeLiveSlot(), makeLiveSlot()];
+  let activeLive: 0 | 1 = 0;
+  let announced = false;
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay, liveRegion);
+  root.append(css, rules, stack, overlay, liveRegions[0], liveRegions[1]);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -1026,8 +1056,26 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
 
   const ui: Ui = {
-    host, root, dock, notices, overlay, live: liveRegion,
-    announce(text) { liveRegion.textContent = clip(text); },
+    host, root, dock, notices, overlay,
+    get live() { return liveRegions[activeLive]; },
+    announce(text) {
+      const next = clip(text);
+      if (!next) {
+        liveRegions[0].textContent = "";
+        liveRegions[1].textContent = "";
+        return;
+      }
+      if (!announced) {
+        announced = true;
+        liveRegions[1].textContent = "";
+        liveRegions[0].textContent = next;
+        activeLive = 0;
+        return;
+      }
+      liveRegions[activeLive].textContent = "";
+      activeLive = activeLive === 0 ? 1 : 0;
+      liveRegions[activeLive].textContent = next;
+    },
     drag(handle, moveBtn) {
       let start = { x: 0, y: 0, right: pos.right, bottom: pos.bottom };
       let moved = false;
@@ -1203,7 +1251,10 @@ export interface PanelOptions {
   onClear: () => void;
   onSuggest: () => void;
   onReview: () => void;
+  onAdvance?: () => void;
   onUndo: () => void;
+  onFillContinue?: () => void;
+  onStopFlow?: () => void;
   onMinimize?: (minimized: boolean) => void;
   onClose: () => void;
   board?: BoardOptions;
@@ -1230,6 +1281,9 @@ export interface PanelHandle {
   clear: HTMLButtonElement;
   suggest: HTMLButtonElement;
   review: HTMLButtonElement;
+  advance: HTMLButtonElement;
+  fillContinue: HTMLButtonElement;
+  stopFlow: HTMLButtonElement;
   undo: HTMLButtonElement;
   minimize: HTMLButtonElement;
   close: HTMLButtonElement;
@@ -1237,8 +1291,10 @@ export interface PanelHandle {
   /** Two lines, in the role=status region; the title never carries status. */
   setStatus(main: string, sub?: string): void;
   setUndo(visible: boolean): void;
+  setAdvance(visible: boolean, label?: string): void;
   setMinimized(min: boolean): void;
   setBusy(busy: boolean): void;
+  setMultiStep(state: { available: boolean; running: boolean }): void;
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
 }
 
@@ -1315,15 +1371,28 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   row1.append(fill, save, clear);
   const suggest = button(doc, "sm accent", "Suggest", o.onSuggest);
   const review = button(doc, "sm", "Review", o.onReview);
+  const advance = button(doc, "sm", "Next step", o.onAdvance ?? (() => {}), trusted);
+  advance.setAttribute("title", "Advance to the next application step (never clicks final Submit)");
+  setHidden(advance, true);
   const row2 = make(doc, "div", "row");
-  row2.append(suggest, review);
-  body.append(status, row1, row2);
+  row2.append(suggest, review, advance);
+  const fillContinue = button(doc, "sm primary", "Fill & Continue", o.onFillContinue ?? (() => {}), trusted);
+  fillContinue.setAttribute("title", "Fill this step and advance automatically until a halt condition or final Submit");
+  const stopFlow = button(doc, "sm danger", "Stop", o.onStopFlow ?? (() => {}), trusted);
+  stopFlow.setAttribute("title", "Stop the active multi-step flow immediately");
+  setHidden(fillContinue, true);
+  setHidden(stopFlow, true);
+  const flowRow = make(doc, "div", "row");
+  flowRow.append(fillContinue, stopFlow);
+  setHidden(flowRow, true);
+  body.append(status, row1, flowRow, row2);
 
   const board = o.board ? boardCard(doc, o.board) : null;
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, quickFill, save, clear, suggest, review];
+  // stopFlow is intentionally omitted from actionButtons so the user can always cancel while busy.
+  const actionButtons = [fill, quickFill, fillContinue, save, clear, suggest, review, advance];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;
@@ -1358,18 +1427,29 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, advance, fillContinue, stopFlow, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
     },
     setUndo(visible) { setHidden(undo, !visible); },
+    setAdvance(visible, label) {
+      if (label) advance.textContent = clip(label, 32);
+      setHidden(advance, !visible);
+    },
     setMinimized,
     setBusy(busy) {
       for (const b of actionButtons) {
         if (busy) b.setAttribute("disabled", "");
         else b.removeAttribute("disabled");
       }
+    },
+    setMultiStep(state) {
+      const showFillContinue = state.available && !state.running;
+      const showStop = state.running;
+      setHidden(fillContinue, !showFillContinue);
+      setHidden(stopFlow, !showStop);
+      setHidden(flowRow, !showFillContinue && !showStop);
     },
     setPortal(p) {
       portalSlot.textContent = "";
@@ -1472,4 +1552,83 @@ export function tooltip(doc: Document, badgeText: string, text: string, tone: Ba
   el.setAttribute("role", "tooltip");
   el.append(badge(doc, badgeText, tone), make(doc, "p", "", text));
   return el;
+}
+
+export type SignInPillState = { kind: "ready"; username: string } | { kind: "locked" };
+
+export interface SignInPillOptions {
+  state: SignInPillState;
+  onAction: () => void;
+  onClose: () => void;
+  isTrusted?: (ev: Event) => boolean;
+}
+
+export interface SignInPillHandle {
+  el: HTMLElement;
+  action: HTMLButtonElement;
+  close: HTMLButtonElement;
+  setState(state: SignInPillState): void;
+  setNote(text: string): void;
+  setBusy(busy: boolean): void;
+}
+
+/**
+ * Compact sign-in action pill mounted inside the closed shadow root on detected login forms.
+ * Action clicks require a trusted user event; password material is never rendered in the DOM.
+ */
+export function signInPill(doc: Document, o: SignInPillOptions): SignInPillHandle {
+  const el = make(doc, "div", "card signin-pill");
+  el.setAttribute("role", "region");
+  el.setAttribute("aria-label", "Vani sign-in");
+
+  const row = make(doc, "div", "signin-row");
+  const meta = make(doc, "div", "signin-meta");
+  const title = make(doc, "span", "card-title", "Vani sign-in");
+  const sub = make(doc, "span", "signin-sub", "");
+  meta.append(title, sub);
+
+  const trusted = o.isTrusted ?? ((ev: Event) => ev.isTrusted === true);
+  const action = button(doc, "sm primary", "Fill sign-in", o.onAction, trusted);
+  const close = iconButton(doc, "Close sign-in pill", CLOSE_PATH, o.onClose);
+  row.append(meta, action, close);
+
+  const note = make(doc, "p", "signin-note", "");
+  note.setAttribute("role", "status");
+  note.setAttribute("aria-live", "polite");
+  setHidden(note, true);
+
+  el.append(row, note);
+
+  const setState = (state: SignInPillState): void => {
+    if (state.kind === "ready") {
+      title.textContent = "Vani sign-in";
+      sub.textContent = clip(state.username, 64);
+      setHidden(sub, false);
+      action.textContent = "Fill sign-in";
+      action.className = "sm primary";
+    } else {
+      title.textContent = "Sign-in locked";
+      sub.textContent = "Unlock in Vani popup";
+      setHidden(sub, false);
+      action.textContent = "Unlock";
+      action.className = "sm";
+    }
+  };
+
+  setState(o.state);
+
+  return {
+    el,
+    action,
+    close,
+    setState,
+    setNote(text: string) {
+      const clipped = clip(text, 200);
+      note.textContent = clipped;
+      setHidden(note, clipped === "");
+    },
+    setBusy(busy: boolean) {
+      action.disabled = busy;
+    },
+  };
 }

@@ -198,9 +198,18 @@ export class FElement extends FNode {
   hasAttribute(n: string): boolean { return this.attrs.has(n); }
   removeAttribute(n: string): void { this.attrs.delete(n); }
   append(...kids: Array<FNode | string>): void {
-    for (const k of kids) { const n = typeof k === "string" ? new FText(this.ownerDocument, k) : k; n.parentNode = this; this.childNodes.push(n); }
+    const added: FNode[] = [];
+    for (const k of kids) { const n = typeof k === "string" ? new FText(this.ownerDocument, k) : k; n.parentNode = this; this.childNodes.push(n); added.push(n); }
+    if (added.length > 0) recordWddomMutation(this.ownerDocument, { type: "childList", target: this, addedNodes: added, removedNodes: [] });
   }
-  remove(): void { const p = this.parentNode; if (p instanceof FElement) p.childNodes = p.childNodes.filter(c => c !== this); this.parentNode = null; }
+  remove(): void {
+    const p = this.parentNode;
+    if (p instanceof FElement) {
+      p.childNodes = p.childNodes.filter(c => c !== this);
+      recordWddomMutation(this.ownerDocument, { type: "childList", target: p, addedNodes: [], removedNodes: [this] });
+    }
+    this.parentNode = null;
+  }
   contains(o: FNode | null): boolean { for (let n: FNode | null = o; n; n = n.parentNode instanceof FDocument ? null : n.parentNode) if (n === this) return true; return false; }
   matches(sel: string): boolean { return parse(sel).some(cx => matchComplex(this, cx, null)); }
   closest(sel: string): FElement | null { const cxs = parse(sel); for (let n: FElement | null = this; n; n = n.parentElement) if (cxs.some(cx => matchComplex(n!, cx, null))) return n; return null; }
@@ -365,6 +374,14 @@ export class FDocument extends Listeners {
 const GLOBAL_KEYS = ["Node", "NodeFilter", "MutationObserver"] as const;
 let savedGlobals: Record<string, unknown> | null = null;
 
+const wddomObservers = new Set<{ target: unknown; pending: unknown[] }>();
+
+function recordWddomMutation(doc: FDocument, rec: unknown): void {
+  for (const obs of wddomObservers) {
+    if (obs.target === doc || obs.target === doc.body || obs.target === doc.documentElement) obs.pending.push(rec);
+  }
+}
+
 /**
  * The globals extract.ts reads (Node.ELEMENT_NODE, NodeFilter) and the tracker's MutationObserver. A test file that installs them
  * puts the previous ones back with restoreGlobals() in afterAll: bun runs every file in one process, and a plain-object Node left
@@ -378,7 +395,23 @@ export function installGlobals(): void {
   Object.assign(globalThis, {
     Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 },
     NodeFilter: { SHOW_ELEMENT: 1, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3 },
-    MutationObserver: class { observe(): void {} disconnect(): void {} },
+    MutationObserver: class {
+      private entry: { target: unknown; pending: unknown[] } | null = null;
+      observe(target: unknown): void {
+        if (this.entry) wddomObservers.delete(this.entry);
+        this.entry = { target, pending: [] };
+        wddomObservers.add(this.entry);
+      }
+      disconnect(): void {
+        if (this.entry) { wddomObservers.delete(this.entry); this.entry = null; }
+      }
+      takeRecords(): unknown[] {
+        if (!this.entry || this.entry.pending.length === 0) return [];
+        const out = this.entry.pending;
+        this.entry.pending = [];
+        return out;
+      }
+    },
   });
 }
 

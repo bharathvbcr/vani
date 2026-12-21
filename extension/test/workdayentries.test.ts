@@ -851,9 +851,18 @@ describe("A6: Undo fails closed", () => {
 });
 
 describe("A7: Add and Delete are pressed on Workday hosts only", () => {
-  test("isWorkdayHost: Workday's domains and their subdomains, not look-alikes", () => {
-    for (const h of ["acme.wd5.myworkdayjobs.com", "wd5.myworkdaysite.com", "www.workday.com", "WD1.MyWorkdayJobs.com", "myworkdayjobs.com.", "workday.com"]) expect(isWorkdayHost(h)).toBe(true);
-    for (const h of ["", "127.0.0.1", "example.com", "myworkdayjobs.com.example.net", "notworkday.com", "evilmyworkdayjobs.com", "workday.com.evil.example", "careers.example.com"]) expect(isWorkdayHost(h)).toBe(false);
+  test("isWorkdayHost: Workday's domains and their subdomains (including myworkday.com), not look-alikes", () => {
+    for (const h of ["acme.wd5.myworkdayjobs.com", "wd5.myworkdaysite.com", "www.workday.com", "WD1.MyWorkdayJobs.com", "myworkdayjobs.com.", "workday.com", "tenant.myworkday.com", "myworkday.com"]) expect(isWorkdayHost(h)).toBe(true);
+    for (const h of ["", "127.0.0.1", "example.com", "myworkdayjobs.com.example.net", "myworkday.com.evil.example", "notworkday.com", "evilmyworkdayjobs.com", "workday.com.evil.example", "careers.example.com"]) expect(isWorkdayHost(h)).toBe(false);
+  });
+
+  test("tenant.myworkday.com expands repeating sections with the same behavior as myworkdayjobs.com", async () => {
+    const pg = newPage();
+    addSection(pg, WE, ["Job Title", "Company"]);
+    const r = await runEntries(depsFor(pg, bankOf(...jobs(1, 2)), { host: "tenant.myworkday.com" }), "fill");
+    expect(entryCount(pg, WE)).toBe(2);
+    expect(r.added).toBe(2);
+    expect(r.notes).toEqual([WE + ": added 2 entries"]);
   });
 
   test("a page with Workday's markers on another host is untouched", async () => {
