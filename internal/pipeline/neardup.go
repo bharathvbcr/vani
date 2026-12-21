@@ -534,7 +534,9 @@ type dupRec struct {
 	fullWords   int      // fullText: the whole text's length in words
 	fullDone    bool
 	body        []uint64 // bodyShingles: non-opening body shingles, sorted
-	bodyDone    bool
+	bodyDone       bool
+	agencyTail     []uint64 // agencyTailShingles: trailing-half shingles for long employer agency guards, sorted
+	agencyTailDone bool
 	relSkipped  bool // relatedMatches: the guard left some of the lookup out
 	relSqWide   bool // relatedScan: a crowded key passed over after a squash hit
 	cutOK       bool // markCutTitles: a cut title the cut-title rule may read as one
@@ -1909,6 +1911,14 @@ func (d *nearDup) decide(i int, newest bool) bool {
 					// window score (#396).
 					if fit == placeUnnamed || a.place().side.nothing() || b.place().side.nothing() {
 						continue
+					}
+					if m.score >= NearDupDuplicate {
+						score, ok := confirmFullText(a, b, m.score, NearDupDuplicate, stop)
+						if !ok {
+							d.cut = true
+							return false
+						}
+						m.score = score
 					}
 					if m.score < NearDupDuplicate {
 						if m.contain = containment(a, b); m.contain < NearDupDuplicate {
