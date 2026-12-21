@@ -38,8 +38,8 @@ describe("runRounds hooks", () => {
     expect(s.filled).toEqual([["a"], ["b"]]);
     expect(s.scanCalls).toBe(2); // the rescans after rounds 1 and 2; round 1 itself did not scan
     expect(s.stats).toEqual([
-      { round: 1, fillMs: 10, settleMs: 5, filled: 1 },
-      { round: 2, fillMs: 10, settleMs: 5, filled: 1, stop: "nothing_new" },
+      { round: 1, fillMs: 10, settleMs: 5, filled: 1, scanned: 1, untried: 1, mutated: false },
+      { round: 2, fillMs: 10, settleMs: 5, filled: 1, scanned: 2, untried: 1, mutated: false, stop: "nothing_new" },
     ]);
   });
 
@@ -53,7 +53,7 @@ describe("runRounds hooks", () => {
   test("a round that filled nothing stops as quiet, with no settle time", async () => {
     const { s, deps } = rig({ scans: [[refOf("a")]], fills: { 1: false } });
     await runRounds(deps);
-    expect(s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 0, filled: 0, stop: "quiet" }]);
+    expect(s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 0, filled: 0, scanned: 1, untried: 1, mutated: false, stop: "quiet" }]);
   });
 
   test("the round limit stops as max_rounds", async () => {
@@ -66,17 +66,17 @@ describe("runRounds hooks", () => {
   test("an exhausted budget stops as budget, before or after the settle", async () => {
     const before = rig({ scans: [[refOf("a")]], fillCost: 100 });
     await runRounds(before.deps, { budgetMs: 100 });
-    expect(before.s.stats).toEqual([{ round: 1, fillMs: 100, settleMs: 0, filled: 1, stop: "budget" }]);
+    expect(before.s.stats).toEqual([{ round: 1, fillMs: 100, settleMs: 0, filled: 1, scanned: 1, untried: 1, mutated: false, stop: "budget" }]);
     const after = rig({ scans: [[refOf("a")]], fillCost: 10, settleCost: 200 });
     await runRounds(after.deps, { budgetMs: 100 });
-    expect(after.s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 200, filled: 1, stop: "budget" }]);
+    expect(after.s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 200, filled: 1, scanned: 1, untried: 1, mutated: false, stop: "budget" }]);
   });
 
   test("an empty initial scan still reports one round", async () => {
     const { s, deps } = rig({ initial: [] });
     expect(await runRounds(deps)).toEqual([]);
     expect(s.scanCalls).toBe(0);
-    expect(s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 0, filled: 0, stop: "quiet" }]);
+    expect(s.stats).toEqual([{ round: 1, fillMs: 10, settleMs: 0, filled: 0, scanned: 0, untried: 0, mutated: false, stop: "quiet" }]);
   });
 });
 

@@ -92,6 +92,12 @@ export interface RoundStats {
   settleMs: number;
   /** How many of this round's fields were filled. */
   filled: number;
+  /** Total fields scanned going into this round. */
+  scanned?: number;
+  /** Untried fields handed to fill() in this round. */
+  untried?: number;
+  /** Whether any outcome reported page mutation in this round. */
+  mutated?: boolean;
   /** Set on the last round only. */
   stop?: RoundStop;
 }
@@ -126,7 +132,9 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const attempted = new WeakSet<Element>();
   const all: O[] = [];
   let todo = deps.initial ?? deps.scan();
+  let scanned = todo.length;
   for (let round = 1; ; round++) {
+    const untried = todo.length;
     const fillStart = deps.now();
     const outcomes = await deps.fill(todo, round);
     const fillMs = Math.max(0, deps.now() - fillStart);
@@ -135,7 +143,7 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     const filled = outcomes.filter(o => o.filled).length;
     const mutated = outcomes.some(o => o.mutated === true);
     let settleMs = 0;
-    const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, stop }); return all; };
+    const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, scanned, untried, mutated, stop }); return all; };
     // A round that neither filled anything nor mutated the page changed nothing, so nothing new can have appeared.
     if (round >= maxRounds) return end("max_rounds");
     if (filled === 0 && !mutated) return end("quiet");
@@ -145,9 +153,11 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     await deps.settle(Math.min(quietCapMs, left));
     settleMs = Math.max(0, deps.now() - settleStart);
     if (deps.now() - started >= budgetMs || deps.pastDeadline?.()) return end("budget");
-    todo = untriedRefs(attempted, deps.scan());
+    const rescanned = deps.scan();
+    todo = untriedRefs(attempted, rescanned);
     if (todo.length === 0) return end("nothing_new");
-    deps.onRound?.({ round, fillMs, settleMs, filled });
+    deps.onRound?.({ round, fillMs, settleMs, filled, scanned, untried, mutated });
+    scanned = rescanned.length;
   }
 }
 

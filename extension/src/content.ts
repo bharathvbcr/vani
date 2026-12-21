@@ -16,7 +16,7 @@ import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites
 import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
-import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
+import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, mergeContactTexts, personalValues, rowOf, rowsFromAudit } from "./fillreport";
 import type { Exit, FillReport, FillReportRow, SubmitGateCode, SubmitReport, Trigger } from "./fillreportwire";
 import { type Coverage, type PageQuestion, bucketOf, coverageLine, coverageOf, noteLines } from "./coverage";
 import { type FlushResult, MIN_FORM_FIELDS, type Tracker, createTracker, flushNotice } from "./tracker";
@@ -398,14 +398,24 @@ type ScanStats = { fields: number; capped: boolean; nodesCapped: boolean; unread
 const statsOf = (s: { refs: readonly unknown[]; capped: boolean; nodesCapped: boolean; unread: number }): ScanStats =>
   ({ fields: s.refs.length, capped: s.capped, nodesCapped: s.nodesCapped, unread: s.unread });
 let lastStats: ScanStats = { fields: 0, capped: false, nodesCapped: false, unread: 0 };
-/** The contact texts the last fill fetched, for scrubbing the labels of later reports. */
+/** The contact texts fetched across wizard steps on this origin, for scrubbing labels of later reports. */
 let lastContactTexts: string[] = [];
+let lastContactOrigin = typeof location !== "undefined" ? location.origin : "";
+
+function syncContactOrigin(): void {
+  const cur = typeof location !== "undefined" ? location.origin : "";
+  if (cur !== lastContactOrigin) {
+    lastContactTexts = [];
+    lastContactOrigin = cur;
+  }
+}
 
 function portalId(): string {
   try { return detectPortal(document, location.href).id; } catch { return "other"; }
 }
 
 function personalNow(): string[] {
+  syncContactOrigin();
   return personalValues({ bank: lastBank, contacts: lastContactTexts });
 }
 
@@ -738,13 +748,16 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
       similarLine(meaning) + entriesLine(entryResult, swept) + (cut ? ". Fill ran out of time: press Fill again" : "") +
       (resumeNote?.detail && !offered ? `. Resume not attached: ${resumeNote.detail}` : "") +
       (coverNote?.detail ? `. Cover letter not attached: ${coverNote.detail}` : "") + ". Check, then submit yourself.");
-    lastContactTexts = tel.contactTexts();
+    syncContactOrigin();
+    lastContactTexts = mergeContactTexts(lastContactTexts, tel.contactTexts());
     fillRan = true;
     stepsLeft = STEPS_PER_FILL;
+    const shadowRoots = first.roots.filter(r => r !== document).length;
     // A frame with no field sends no report: the background tells the top frame when no frame had one, and that frame reports it once (noFields).
     if (reply.exit === "done") sendReport(() => tel.toReport({
       trigger: "fill", exit: "done", portal: portalId(), scan: statsOf(first),
       meaning: { state: meaning.state, omitted: meaning.omitted }, personal: personalValues({ bank: bk, contacts: lastContactTexts }),
+      frameTopology: { frames: 1, crossOrigin: 0, shadowRoots },
     }));
     syncUndo();
     return reply;
@@ -752,10 +765,15 @@ async function performFill(overwrite = false, typeahead = false): Promise<FillRe
     await sweepEmptyEntries(entryOps(deadline.hard)).catch(() => undefined);
     toast("Fill failed.");
     const stats = scanned ? statsOf(scanned) : lastStats;
+    syncContactOrigin();
+    const contacts = mergeContactTexts(lastContactTexts, tel.contactTexts());
+    lastContactTexts = contacts;
+    const shadowRoots = scanned ? scanned.roots.filter(r => r !== document).length : 0;
     sendReport(() => tel.toReport({
       trigger: "fill", exit: "threw", portal: portalId(), scan: stats, meaning: { state: meaning.state, omitted: meaning.omitted },
-      personal: personalValues({ bank: b, contacts: tel.contactTexts() }), values: bankAnswerValues(b),
-      error: errorOf(e, [...bankAnswerValues(b), ...personalValues({ bank: b, contacts: tel.contactTexts() })]),
+      personal: personalValues({ bank: b, contacts }), values: bankAnswerValues(b),
+      frameTopology: { frames: 1, crossOrigin: 0, shadowRoots },
+      error: errorOf(e, [...bankAnswerValues(b), ...personalValues({ bank: b, contacts })]),
     }));
     throw e;
   } finally {

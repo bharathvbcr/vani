@@ -10,9 +10,9 @@ import type { FieldRef } from "./extract";
 import { KEPT_NOT, NO_COVER_CHOSEN, NO_PDF, NO_TEXT, PAGE_REFUSED_COVER, PAGE_REFUSED_FILE, TYPE_TO_SEARCH, type FillCalls, type FillOutcome } from "./fill";
 import type { FormAuditReport } from "./formaudit";
 import {
-  BANDS, MAX_BANK_CHUNKS, MAX_FRAMES, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
+  BANDS, FILL_REPORT_V, MAX_BANK_CHUNKS, MAX_FRAMES, MAX_IDENT, MAX_LABEL, MAX_MESSAGE, MAX_COUNT, MAX_MS, MAX_REPORT_BYTES, MAX_ROUNDS, MAX_ROWS, MAX_SLOW, WIDGETS,
   cleanIdent, cleanText, validateFillReport,
-  type Detail, type Exit, type FillReport, type FillReportRow, type RowReason, type SubmitReport, type Trigger, type WidgetName,
+  type Detail, type Exit, type FillReport, type FillReportRow, type FrameTopology, type RoundDetail, type RowReason, type SubmitReport, type Trigger, type WidgetName,
 } from "./fillreportwire";
 import type { RoundStats } from "./rounds";
 import type { Bank, FieldInfo, MatchVia } from "./types";
@@ -101,7 +101,7 @@ export function personalValues(input: { bank: Bank | null; contacts: readonly st
   return bankIdentifyingWords(input.bank, n > 0 ? contactMap : undefined);
 }
 
-export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; /** A Detail already named by the driver (a Workday prompt's), which the free text cannot be matched to. */ code?: Detail; /** How many options a combobox showed while it was filled (the page had none to scan). */ options?: number; round?: number; ms?: number }
+export interface RowExtra { label?: string; via?: MatchVia; score?: number; detail?: string; /** A Detail already named by the driver (a Workday prompt's), which the free text cannot be matched to. */ code?: Detail; /** How many options a combobox showed while it was filled (the page had none to scan). */ options?: number; round?: number; ms?: number; section?: string; entryIndex?: number; fieldIndex?: number }
 
 const bandOf = (score: number): typeof BANDS[number] => score >= 0.9 ? "high" : score >= 0.7 ? "mid" : "low";
 const clampInt = (x: unknown, min: number, max: number): number => {
@@ -134,14 +134,17 @@ function personalSignal(text: string, idents: readonly string[]): boolean {
   return personalWording(text) || residenceWording(text) || personalShape(text) || holdsIdentifying(text, idents);
 }
 
-/** One row for a field Fill, the audit or a later step could not finish. Never a value; label, name, automationId and autocomplete are withheld on any non-standard or personal signal. */
-export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
+/** One row for a field Fill, the audit or a later step touched. Never a value; label, name, automationId, autocomplete and section are withheld on any non-standard or personal signal. */
+export function rowOf(ref: { info: FieldInfo; widget?: string; entry?: { section: string; n: number } } | undefined, reason: RowReason, extra: RowExtra, personal: readonly string[]): FillReportRow {
   const info = ref?.info;
   const kindRaw = typeof info?.kind === "string" ? info.kind : "";
   const labelRaw = typeof (info ? info.label : extra.label) === "string" ? (info ? info.label : extra.label) as string : "";
   const name = typeof info?.name === "string" ? info.name : "";
   const automationIdRaw = typeof info?.automationId === "string" ? info.automationId : "";
   const autocomplete = typeof info?.autocomplete === "string" ? info.autocomplete : "";
+  const sectionRaw = typeof extra.section === "string" ? extra.section
+    : typeof ref?.entry?.section === "string" ? ref.entry.section
+      : typeof info?.sectionPrefix === "string" ? info.sectionPrefix : "";
   const cls = classify({ kind: (kindRaw || "other") as NonNullable<typeof info>["kind"], label: labelRaw, name, autocomplete });
   const widget: WidgetName = ref?.widget !== undefined && (WIDGETS as readonly string[]).includes(ref.widget) ? ref.widget as WidgetName : "";
   const idents = identWordsFor(personal);
@@ -155,6 +158,7 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
     || personalSignal(camelWords(automationIdRaw), idents)
     || personalSignal(autocomplete, idents)
     || personalSignal(camelWords(autocomplete), idents)
+    || personalSignal(sectionRaw, idents)
     || (acMeaning !== "" && personalSignal(acMeaning, idents));
   const label = withheld
     ? ""
@@ -177,24 +181,34 @@ export function rowOf(ref: { info: FieldInfo; widget?: string } | undefined, rea
   if (d !== undefined) out.detail = d;
   if (extra.round !== undefined) out.round = clampInt(extra.round, 1, MAX_ROUNDS);
   if (extra.ms !== undefined) out.ms = clampInt(extra.ms, 0, MAX_MS);
+  if (!withheld && sectionRaw !== "") {
+    const sec = cleanText(scrubPersonal(cleanText(sectionRaw, SCRUB_INPUT), personal), MAX_IDENT);
+    if (sec !== "") out.section = sec;
+  }
+  const entryIdx = extra.entryIndex ?? ref?.entry?.n;
+  if (entryIdx !== undefined) out.entryIndex = clampInt(entryIdx, 0, MAX_COUNT);
+  if (extra.fieldIndex !== undefined) out.fieldIndex = clampInt(extra.fieldIndex, 0, MAX_COUNT);
   return out;
 }
 
-export interface FillPair { ref: FieldRef; outcome: FillOutcome; round: number; ms: number }
+export interface FillPair { ref: FieldRef; outcome: FillOutcome; round: number; ms: number; fieldIndex?: number }
 
-const reasonOf = (o: FillOutcome): RowReason | "has_value" => o.reason ?? "no_match";
+const reasonOf = (o: FillOutcome): RowReason => o.reason ?? "no_match";
 
-/** A row for every outcome that was not filled (except has_value), and a "check" row for every filled one the driver doubts. */
+/** Complete redacted field inventory from Fill: filled, check, has_value, and every failure reason. */
 export function rowsFromFill(pairs: readonly FillPair[], personal: readonly string[]): FillReportRow[] {
   const rows: FillReportRow[] = [];
-  for (const { ref, outcome, round, ms } of pairs) {
-    const extra: RowExtra = { round, ms, ...(outcome.via ? { via: outcome.via } : {}), ...(outcome.score !== undefined ? { score: outcome.score } : {}), ...(outcome.detail ? { detail: outcome.detail } : {}), ...(outcome.code ? { code: outcome.code } : {}), ...(outcome.options !== undefined ? { options: outcome.options } : {}) };
-    if (outcome.filled) {
-      if (outcome.check === true) rows.push(rowOf(ref, "check", extra, personal));
-      continue;
-    }
-    const reason = reasonOf(outcome);
-    if (reason === "has_value") continue;
+  for (let i = 0; i < pairs.length; i++) {
+    const { ref, outcome, round, ms, fieldIndex } = pairs[i]!;
+    const extra: RowExtra = {
+      round, ms, ...(fieldIndex !== undefined ? { fieldIndex } : {}),
+      ...(outcome.via ? { via: outcome.via } : {}),
+      ...(outcome.score !== undefined ? { score: outcome.score } : {}),
+      ...(outcome.detail ? { detail: outcome.detail } : {}),
+      ...(outcome.code ? { code: outcome.code } : {}),
+      ...(outcome.options !== undefined ? { options: outcome.options } : {}),
+    };
+    const reason: RowReason = outcome.filled ? (outcome.check === true ? "check" : "filled") : reasonOf(outcome);
     rows.push(rowOf(ref, reason, extra, personal));
   }
   return rows;
@@ -268,17 +282,21 @@ export interface BuildInput {
   slow?: FillReport["slow"];
   error?: FillReport["error"];
   submit?: SubmitReport;
+  attemptId?: string;
+  roundsDetail?: readonly RoundDetail[];
+  frameTopology?: FrameTopology;
 }
 
 const PORTAL = /^[a-z0-9_-]{1,32}$/;
 const count = (x: unknown): number => clampInt(x, 0, MAX_COUNT);
 const dur = (x: unknown): number => clampInt(x, 0, MAX_MS);
+const isInventoryRow = (r: FillReportRow): boolean => r.reason === "filled" || r.reason === "has_value";
 
 function dedupe(rows: readonly FillReportRow[]): FillReportRow[] {
   const seen = new Set<string>();
   const out: FillReportRow[] = [];
   for (const r of rows) {
-    const k = JSON.stringify([r.reason, r.label, r.name, r.automationId, r.widget]);
+    const k = JSON.stringify([r.reason, r.label, r.name, r.automationId, r.widget, r.round ?? 0, r.section ?? "", r.entryIndex ?? -1, r.fieldIndex ?? -1]);
     if (seen.has(k)) continue;
     seen.add(k);
     out.push(r);
@@ -286,10 +304,23 @@ function dedupe(rows: readonly FillReportRow[]): FillReportRow[] {
   return out;
 }
 
+/** Priority truncation: keep failure and check rows before filled/has_value inventory rows, preserving relative order. */
+function pickRows(all: readonly FillReportRow[], limit: number): FillReportRow[] {
+  if (all.length <= limit) return [...all];
+  let invBudget = Math.max(0, limit - all.filter(r => !isInventoryRow(r)).length);
+  const kept: FillReportRow[] = [];
+  for (const r of all) {
+    if (kept.length >= limit) break;
+    if (!isInventoryRow(r)) kept.push(r);
+    else if (invBudget > 0) { invBudget--; kept.push(r); }
+  }
+  return kept;
+}
+
 /**
  * The report for one trigger, or null when it does not validate (the caller then sends nothing). Rows past MAX_ROWS,
- * or past what fits MAX_REPORT_BYTES, are counted in rowsDropped; duplicates (same reason, label, name, automation id
- * and widget) keep the first. Counts and times are rounded and clamped into the contract's bounds. Never throws.
+ * or past what fits MAX_REPORT_BYTES, are truncated by priority (failures & check before filled/has_value) and counted
+ * in rowsDropped. Counts and times are rounded and clamped into the contract's bounds. Never throws.
  */
 export function buildFillReport(input: BuildInput): FillReport | null {
   try {
@@ -297,14 +328,14 @@ export function buildFillReport(input: BuildInput): FillReport | null {
     let keep = Math.min(unique.length, MAX_ROWS);
     const make = (n: number): FillReport => {
       const report: FillReport = {
-        v: 1,
+        v: FILL_REPORT_V,
         trigger: input.trigger,
         exit: input.exit,
         portal: PORTAL.test(input.portal) ? input.portal : "other",
         scan: { fields: count(input.scan.fields), capped: input.scan.capped === true, nodesCapped: input.scan.nodesCapped === true, unread: count(input.scan.unread) },
         filled: count(input.filled),
         rowsDropped: unique.length - n,
-        rows: unique.slice(0, n),
+        rows: pickRows(unique, n),
       };
       if (input.meaning) report.meaning = { state: input.meaning.state, omitted: count(input.meaning.omitted) };
       if (input.ms) {
@@ -332,10 +363,25 @@ export function buildFillReport(input: BuildInput): FillReport | null {
           ...(s.postClickMissed !== undefined ? { postClickMissed: count(s.postClickMissed) } : {}),
         };
       }
+      if (input.attemptId) report.attemptId = input.attemptId;
+      if (input.roundsDetail && input.roundsDetail.length > 0) {
+        report.roundsDetail = input.roundsDetail.slice(0, MAX_ROUNDS).map(r => ({
+          scanned: count(r.scanned), untried: count(r.untried), filled: count(r.filled),
+          mutated: r.mutated === true, ...(r.stop ? { stop: r.stop } : {}),
+          fillMs: dur(r.fillMs), settleMs: dur(r.settleMs),
+        }));
+      }
+      if (input.frameTopology) {
+        report.frameTopology = {
+          frames: count(input.frameTopology.frames),
+          crossOrigin: count(input.frameTopology.crossOrigin),
+          shadowRoots: count(input.frameTopology.shadowRoots),
+        };
+      }
       return report;
     };
     let report = make(keep);
-    // Too big for the wire: drop rows from the end (counted) until it fits; the loop is bounded by the row count.
+    // Too big for the wire: shed lowest-priority rows (counted) until it fits; the loop is bounded by the row count.
     while (keep > 0 && new TextEncoder().encode(JSON.stringify(report)).length > MAX_REPORT_BYTES) {
       keep = Math.floor(keep / 2);
       report = make(keep);
@@ -358,10 +404,31 @@ export interface TelemetryReportInput {
   /** Saved answer values (bankAnswerValues): scrubbed from the error's message, with the personal ones. */
   values?: readonly string[];
   error?: FillReport["error"];
+  frameTopology?: FrameTopology;
+  attemptId?: string;
 }
 
-/** Contact texts kept for the scrub, at most this many per fill. */
-const MAX_CONTACT_TEXTS = 64;
+/** Contact texts kept for the scrub, at most this many per fill/wizard session. */
+export const MAX_CONTACT_TEXTS = 64;
+
+/** Merge and deduplicate contact strings across wizard steps (newest first so recent contacts survive caps). */
+export function mergeContactTexts(prev: readonly string[], next: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of [next, prev]) {
+    for (const s of list) {
+      if (typeof s !== "string") continue;
+      const t = s.trim();
+      if (t === "") continue;
+      const k = t.toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(t);
+      if (out.length >= MAX_CONTACT_TEXTS) return out;
+    }
+  }
+  return out;
+}
 
 /**
  * What one Fill learns about itself while it runs: phase times, the rounds, the first write, each field's outcome with its
@@ -372,12 +439,14 @@ export function createFillTelemetry(now: () => number) {
   const t0 = now();
   const phase: Record<Phase, number> = { bank: 0, scan: 0, meaning: 0 };
   const rounds: { fill: number; settle: number }[] = [];
+  const roundsDetail: RoundDetail[] = [];
   const pairs: FillPair[] = [];
   const texts: string[] = [];
   const calls: FillCalls = { get: 0, getMs: 0, choose: 0, chooseMs: 0 };
   let similar = 0;
   let bankNative: { ms: number; chunks: number } | undefined;
   let round = 1;
+  let fieldIdx = 0;
   let firstWrite: number | null = null;
   return {
     /** The FillCalls object to pass to fillAll: it fills it in. */
@@ -392,16 +461,23 @@ export function createFillTelemetry(now: () => number) {
     /** One similar request was made. */
     countSimilar(): void { similar++; },
     /** The round the next onField calls belong to. */
-    setRound(n: number): void { round = n; },
+    setRound(n: number): void { round = n; fieldIdx = 0; },
     onRound(s: RoundStats): void {
-      if (rounds.length < MAX_ROUNDS) rounds.push({ fill: s.fillMs, settle: s.settleMs });
+      if (rounds.length < MAX_ROUNDS) {
+        rounds.push({ fill: s.fillMs, settle: s.settleMs });
+        roundsDetail.push({
+          scanned: s.scanned ?? 0, untried: s.untried ?? 0, filled: s.filled,
+          mutated: s.mutated === true, ...(s.stop ? { stop: s.stop } : {}),
+          fillMs: s.fillMs, settleMs: s.settleMs,
+        });
+      }
     },
     /** The first field of a pass was written (fillAll's onWritten): the clock is read now, not when the pass reports its fields. */
     onWritten(): void {
       if (firstWrite === null) firstWrite = Math.max(0, now() - t0);
     },
     onField(ref: FieldRef, outcome: FillOutcome, ms: number): void {
-      pairs.push({ ref, outcome, round, ms });
+      pairs.push({ ref, outcome, round, ms, fieldIndex: fieldIdx++ });
     },
     /** A contact text contacts.get returned during this fill. */
     contactText(text: string): void {
@@ -425,6 +501,9 @@ export function createFillTelemetry(now: () => number) {
         },
         calls: { contacts: calls.get, choose: calls.choose, similar },
         slow: slowest(pairs),
+        ...(roundsDetail.length > 0 ? { roundsDetail } : {}),
+        ...(input.frameTopology ? { frameTopology: input.frameTopology } : {}),
+        ...(input.attemptId ? { attemptId: input.attemptId } : {}),
         ...(input.error ? { error: { ...input.error, message: cleanText(scrubValues(input.error.message, [...(input.values ?? []), ...input.personal], "[value]", MAX_ANSWER_VALUES), MAX_MESSAGE) } } : {}),
       });
     },

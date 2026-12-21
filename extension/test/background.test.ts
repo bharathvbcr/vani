@@ -341,7 +341,7 @@ describe("sender policy", () => {
   };
   /** One valid message per type, so a refusal can only be the sender's. */
   const valid: { [K in keyof typeof TO_BACKGROUND]: Record<string, unknown> } = {
-    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, 
+    getBank: {}, capture: { host: "vani-basics", fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, exportFillReports: {},
     setSettings: { settings: { captureSelfId: true } }, deleteAnswer: { key: "k" }, editAnswer: { key: "k", value: ["v"] },
     replaceBank: { json: bankJson }, clearBank: {}, clearLocal: {}, resetHome: {}, draft: { question: "Why?" },
     contacts: { op: "list" }, contactsCopied: {},

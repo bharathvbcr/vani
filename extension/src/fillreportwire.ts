@@ -10,11 +10,14 @@
 // together with the Mac app's copy (macos/Sources/VaniApplyKit/FillReports.swift).
 import type { MatchVia } from "./types";
 
-export const FILL_REPORT_V = 1;
-/** Rows per report; a builder that has more sends the first MAX_ROWS and counts the rest in rowsDropped. */
-export const MAX_ROWS = 80;
-/** The report as JSON, in UTF-8 bytes. */
-export const MAX_REPORT_BYTES = 32 * 1024;
+export const FILL_REPORT_V = 2;
+export const MAX_ROWS_V1 = 80;
+/** Rows per v2 report; a builder that has more keeps priority rows up to MAX_ROWS and counts the rest in rowsDropped. */
+export const MAX_ROWS = 250;
+export const MAX_REPORT_BYTES_V1 = 32 * 1024;
+/** The v2 report as JSON, in UTF-8 bytes. */
+export const MAX_REPORT_BYTES = 64 * 1024;
+export const maxReportBytesFor = (v: number): number => (v === 1 ? MAX_REPORT_BYTES_V1 : MAX_REPORT_BYTES);
 /** Any one string as sent, in UTF-16 units, before cleaning: a longer one is refused, not clipped. */
 export const MAX_RAW_CHARS = 8000;
 export const MAX_LABEL = 200;
@@ -53,8 +56,8 @@ export interface SimilarCall {
 
 export const TRIGGERS = ["fill", "step", "submit", "review", "apply", "suggest", "correction", "undo", "frames", "capture"] as const;
 export const EXITS = ["done", "no_bank", "busy", "threw", "no_fields", "timeout"] as const;
-export const ROW_REASONS = [
-  // Fill's own reasons (fill.ts FillOutcome.reason, has_value excepted: a field that already held a value is not an issue)
+export const ROW_REASONS_V1 = [
+  // Fill's own reasons (fill.ts FillOutcome.reason, has_value excepted in v1)
   "no_match", "no_option", "untouchable", "manual", "detached", "not_run", "no_resume", "resume_unavailable", "refused",
   "no_cover", "cover_unavailable", "too_long",
   // filled, but the driver doubts it (FillOutcome.check)
@@ -73,6 +76,8 @@ export const ROW_REASONS = [
   // a frame that did not answer the Fill fan-out
   "frame_no_answer",
 ] as const;
+export const ROW_REASONS = [...ROW_REASONS_V1, "filled", "has_value"] as const;
+export const ROUND_STOPS = ["max_rounds", "budget", "quiet", "nothing_new"] as const;
 export const DETAILS = [
   "kept_not", "type_to_search", "not_run", "none_chosen", "no_pdf", "no_text", "page_refused",
   // a Workday prompt left undone (fill.ts PROMPT_CODE): the search found no choice that reads like the answer, or only categories;
@@ -101,6 +106,23 @@ export type FieldClass = typeof CLASSES[number];
 export type SubmitOutcome = typeof SUBMIT_OUTCOMES[number];
 export type SubmitGateCode = typeof SUBMIT_GATES[number];
 export type ConfirmVia = typeof CONFIRM_VIAS[number];
+export type RoundStopReason = typeof ROUND_STOPS[number];
+
+export interface RoundDetail {
+  scanned: number;
+  untried: number;
+  filled: number;
+  mutated: boolean;
+  stop?: RoundStopReason;
+  fillMs: number;
+  settleMs: number;
+}
+
+export interface FrameTopology {
+  frames: number;
+  crossOrigin: number;
+  shadowRoots: number;
+}
 
 export interface SubmitReport {
   outcome: SubmitOutcome;
@@ -132,10 +154,16 @@ export interface FillReportRow {
   round?: number;
   /** How long this field took to fill, in ms. */
   ms?: number;
+  /** v2: repeating section label/id (withheld for non-standard classes). */
+  section?: string;
+  /** v2: 1-based entry index within a repeating section. */
+  entryIndex?: number;
+  /** v2: 0-based field position within the round scan. */
+  fieldIndex?: number;
 }
 
 export interface FillReport {
-  v: 1;
+  v: 1 | 2;
   trigger: Trigger;
   exit: Exit;
   /** portal.ts PortalId, or "other". */
@@ -160,6 +188,12 @@ export interface FillReport {
   slow?: { widget: WidgetName; kind: string; ms: number; reason: RowReason | "filled" }[];
   error?: { name: string; message: string; at: string[] };
   submit?: SubmitReport;
+  /** v2: opaque correlation id issued by background on fillRun. */
+  attemptId?: string;
+  /** v2: bounded per-round scan and mutation transitions. */
+  roundsDetail?: RoundDetail[];
+  /** v2: frame and shadow root topology for the fill. */
+  frameTopology?: FrameTopology;
 }
 
 /** What the background adds from the browser's sender and its own manifest; the page never names it. */
@@ -215,16 +249,19 @@ const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 const onlyKeys = (o: Record<string, unknown>, allowed: readonly string[]): boolean => Object.keys(o).every(k => allowed.includes(k));
 const rawString = (x: unknown): string | null => typeof x === "string" && x.length <= MAX_RAW_CHARS ? x : null;
 
-const ROW_KEYS = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"] as const;
-const REPORT_KEYS = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"] as const;
+const ROW_KEYS_V1 = ["reason", "kind", "widget", "cls", "label", "name", "automationId", "autocomplete", "required", "options", "via", "band", "detail", "round", "ms"] as const;
+const ROW_KEYS_V2 = [...ROW_KEYS_V1, "section", "entryIndex", "fieldIndex"] as const;
+const REPORT_KEYS_V1 = ["v", "trigger", "exit", "portal", "scan", "filled", "rowsDropped", "rows", "meaning", "ms", "calls", "slow", "error", "submit"] as const;
+const REPORT_KEYS_V2 = [...REPORT_KEYS_V1, "attemptId", "roundsDetail", "frameTopology"] as const;
 const KIND = /^[a-z-]{0,32}$/;
 const PORTAL = /^[a-z0-9_-]{1,32}$/;
 const FRAME = /^[A-Za-z0-9_.-]{1,80}:[0-9]{1,7}:[0-9]{1,7}$/;
 const ERROR_NAME = /^[A-Za-z]{1,40}$/;
+const ATTEMPT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
-function row(x: unknown): FillReportRow | null {
-  if (!isRecord(x) || !onlyKeys(x, ROW_KEYS)) return null;
-  const reason = oneOf(ROW_REASONS, x.reason);
+function row(x: unknown, v: 1 | 2): FillReportRow | null {
+  if (!isRecord(x) || !onlyKeys(x, v === 2 ? ROW_KEYS_V2 : ROW_KEYS_V1)) return null;
+  const reason = oneOf(v === 2 ? ROW_REASONS : ROW_REASONS_V1, x.reason);
   const widget = oneOf(WIDGETS, x.widget);
   const cls = oneOf(CLASSES, x.cls);
   const kind = typeof x.kind === "string" && KIND.test(x.kind) ? x.kind : null;
@@ -239,12 +276,23 @@ function row(x: unknown): FillReportRow | null {
   };
   // A withheld row stays withheld: a self-ID or secret field's text and attributes are never kept.
   if (cls !== "standard" && (out.label !== "" || out.name !== "" || out.automationId !== "" || out.autocomplete !== "")) return null;
-  if (x.via !== undefined) { const v = oneOf(VIAS, x.via); if (v === null) return null; out.via = v; }
-  if (x.band !== undefined) { const v = oneOf(BANDS, x.band); if (v === null) return null; out.band = v; }
+  if (x.via !== undefined) { const val = oneOf(VIAS, x.via); if (val === null) return null; out.via = val; }
+  if (x.band !== undefined) { const val = oneOf(BANDS, x.band); if (val === null) return null; out.band = val; }
   // A detail this reader does not know (a newer build's) costs the row its detail, not the row or the report.
-  if (x.detail !== undefined) { const v = oneOf(DETAILS, x.detail); if (v !== null) out.detail = v; }
-  if (x.round !== undefined) { const v = strictInt(x.round, MAX_ROUNDS); if (v === null || v === 0) return null; out.round = v; }
-  if (x.ms !== undefined) { const v = strictInt(x.ms, MAX_MS); if (v === null) return null; out.ms = v; }
+  if (x.detail !== undefined) { const val = oneOf(DETAILS, x.detail); if (val !== null) out.detail = val; }
+  if (x.round !== undefined) { const val = strictInt(x.round, MAX_ROUNDS); if (val === null || val === 0) return null; out.round = val; }
+  if (x.ms !== undefined) { const val = strictInt(x.ms, MAX_MS); if (val === null) return null; out.ms = val; }
+  if (v === 2) {
+    if (x.section !== undefined) {
+      const sec = rawString(x.section);
+      if (sec === null) return null;
+      const cleaned = cleanText(sec, MAX_IDENT);
+      if (cls !== "standard" && cleaned !== "") return null;
+      out.section = cleaned;
+    }
+    if (x.entryIndex !== undefined) { const val = strictInt(x.entryIndex, MAX_COUNT); if (val === null) return null; out.entryIndex = val; }
+    if (x.fieldIndex !== undefined) { const val = strictInt(x.fieldIndex, MAX_COUNT); if (val === null) return null; out.fieldIndex = val; }
+  }
   return out;
 }
 
@@ -316,16 +364,39 @@ function submitBlock(x: unknown): SubmitReport | null {
   return out as unknown as SubmitReport;
 }
 
+function roundDetailBlock(x: unknown): RoundDetail[] | null {
+  if (!Array.isArray(x) || x.length > MAX_ROUNDS) return null;
+  const out: RoundDetail[] = [];
+  for (const item of x) {
+    if (!isRecord(item) || !onlyKeys(item, ["scanned", "untried", "filled", "mutated", "stop", "fillMs", "settleMs"])) return null;
+    const scanned = strictInt(item.scanned, MAX_COUNT), untried = strictInt(item.untried, MAX_COUNT);
+    const filled = strictInt(item.filled, MAX_COUNT), fillMs = strictInt(item.fillMs, MAX_MS), settleMs = strictInt(item.settleMs, MAX_MS);
+    if (scanned === null || untried === null || filled === null || typeof item.mutated !== "boolean" || fillMs === null || settleMs === null) return null;
+    const rd: RoundDetail = { scanned, untried, filled, mutated: item.mutated, fillMs, settleMs };
+    if (item.stop !== undefined) { const st = oneOf(ROUND_STOPS, item.stop); if (st === null) return null; rd.stop = st; }
+    out.push(rd);
+  }
+  return out;
+}
+
+function frameTopologyBlock(x: unknown): FrameTopology | null {
+  if (!isRecord(x) || !onlyKeys(x, ["frames", "crossOrigin", "shadowRoots"])) return null;
+  const frames = strictInt(x.frames, MAX_COUNT), crossOrigin = strictInt(x.crossOrigin, MAX_COUNT), shadowRoots = strictInt(x.shadowRoots, MAX_COUNT);
+  return frames !== null && crossOrigin !== null && shadowRoots !== null ? { frames, crossOrigin, shadowRoots } : null;
+}
+
 /**
  * The report as kept, or null when anything in it is not what a builder sends: an unknown key at any level, a value
- * outside its set or bounds, a string over MAX_RAW_CHARS, more than MAX_ROWS rows, a withheld label that is not
- * empty, or JSON over MAX_REPORT_BYTES. One bad row refuses the whole report, never a silent skip.
+ * outside its set or bounds, a string over MAX_RAW_CHARS, more than the version's max rows, a withheld label that is not
+ * empty, or JSON over the version's byte cap. One bad row refuses the whole report, never a silent skip.
  */
 export function validateFillReport(raw: unknown): FillReport | null {
-  if (!isRecord(raw) || !onlyKeys(raw, REPORT_KEYS) || raw.v !== FILL_REPORT_V) return null;
+  if (!isRecord(raw) || (raw.v !== 1 && raw.v !== 2)) return null;
+  const v: 1 | 2 = raw.v;
+  if (!onlyKeys(raw, v === 2 ? REPORT_KEYS_V2 : REPORT_KEYS_V1)) return null;
   let json: string;
   try { json = JSON.stringify(raw); } catch { return null; }
-  if (utf8Bytes(json) > MAX_REPORT_BYTES) return null;
+  if (utf8Bytes(json) > maxReportBytesFor(v)) return null;
   const trigger = oneOf(TRIGGERS, raw.trigger);
   const exit = oneOf(EXITS, raw.exit);
   const portal = typeof raw.portal === "string" && PORTAL.test(raw.portal) ? raw.portal : null;
@@ -336,10 +407,10 @@ export function validateFillReport(raw: unknown): FillReport | null {
   if (!isRecord(s) || !onlyKeys(s, ["fields", "capped", "nodesCapped", "unread"])) return null;
   const fields = strictInt(s.fields, MAX_COUNT), unread = strictInt(s.unread, MAX_COUNT);
   if (fields === null || unread === null || typeof s.capped !== "boolean" || typeof s.nodesCapped !== "boolean") return null;
-  if (!Array.isArray(raw.rows) || raw.rows.length > MAX_ROWS) return null;
+  if (!Array.isArray(raw.rows) || raw.rows.length > (v === 2 ? MAX_ROWS : MAX_ROWS_V1)) return null;
   const rows: FillReportRow[] = [];
-  for (const r of raw.rows) { const v = row(r); if (v === null) return null; rows.push(v); }
-  const out: FillReport = { v: 1, trigger, exit, portal, scan: { fields, capped: s.capped, nodesCapped: s.nodesCapped, unread }, filled, rowsDropped, rows };
+  for (const r of raw.rows) { const checked = row(r, v); if (checked === null) return null; rows.push(checked); }
+  const out: FillReport = { v, trigger, exit, portal, scan: { fields, capped: s.capped, nodesCapped: s.nodesCapped, unread }, filled, rowsDropped, rows };
   if (raw.meaning !== undefined) {
     const m = raw.meaning;
     if (!isRecord(m) || !onlyKeys(m, ["state", "omitted"])) return null;
@@ -362,7 +433,7 @@ export function validateFillReport(raw: unknown): FillReport | null {
       if (!isRecord(x) || !onlyKeys(x, ["widget", "kind", "ms", "reason"])) return null;
       const widget = oneOf(WIDGETS, x.widget), ms = strictInt(x.ms, MAX_MS);
       const kind = typeof x.kind === "string" && KIND.test(x.kind) ? x.kind : null;
-      const reason = x.reason === "filled" ? "filled" as const : oneOf(ROW_REASONS, x.reason);
+      const reason = x.reason === "filled" ? "filled" as const : oneOf(v === 2 ? ROW_REASONS : ROW_REASONS_V1, x.reason);
       if (widget === null || ms === null || kind === null || reason === null) return null;
       slow.push({ widget, kind, ms, reason });
     }
@@ -376,7 +447,15 @@ export function validateFillReport(raw: unknown): FillReport | null {
     const name = typeof e.name === "string" && ERROR_NAME.test(e.name) ? e.name : "Error";
     out.error = { name, message: cleanText(message, MAX_MESSAGE), at: (e.at as string[]).filter(a => FRAME.test(a)).slice(0, MAX_FRAMES) };
   }
-  if (raw.submit !== undefined) { const s = submitBlock(raw.submit); if (s === null) return null; out.submit = s; }
+  if (raw.submit !== undefined) { const sub = submitBlock(raw.submit); if (sub === null) return null; out.submit = sub; }
+  if (v === 2) {
+    if (raw.attemptId !== undefined) {
+      if (typeof raw.attemptId !== "string" || !ATTEMPT_ID.test(raw.attemptId)) return null;
+      out.attemptId = raw.attemptId;
+    }
+    if (raw.roundsDetail !== undefined) { const rd = roundDetailBlock(raw.roundsDetail); if (rd === null) return null; out.roundsDetail = rd; }
+    if (raw.frameTopology !== undefined) { const ft = frameTopologyBlock(raw.frameTopology); if (ft === null) return null; out.frameTopology = ft; }
+  }
   return out;
 }
 
