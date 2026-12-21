@@ -88,53 +88,11 @@ jobs:
       - call-macos-swift-ci
       - call-security
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - name: Evaluate CI gate results
         env:
-          CHANGES_RESULT: ${{ needs.changes.result }}
-          EXTENSION_CI_RESULT: ${{ needs.call-extension-ci.result }}
-          FRESH_INSTALL_RESULT: ${{ needs.call-fresh-install.result }}
-          GO_QUALITY_RESULT: ${{ needs.call-go-quality.result }}
-          MACOS_SWIFT_CI_RESULT: ${{ needs.call-macos-swift-ci.result }}
-          SECURITY_RESULT: ${{ needs.call-security.result }}
-        run: |
-          set -euo pipefail
-          {
-            echo "## CI Gate Summary"
-            echo ""
-            echo "| Check | Result |"
-            echo "| --- | --- |"
-            echo "| changes | \`${CHANGES_RESULT}\` |"
-            echo "| extension-ci | \`${EXTENSION_CI_RESULT}\` |"
-            echo "| fresh-install | \`${FRESH_INSTALL_RESULT}\` |"
-            echo "| go-quality | \`${GO_QUALITY_RESULT}\` |"
-            echo "| macos-swift-ci | \`${MACOS_SWIFT_CI_RESULT}\` |"
-            echo "| security | \`${SECURITY_RESULT}\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          failed=0
-          if [ "$CHANGES_RESULT" != "success" ]; then
-            echo "ci-gate FAILED: changes job result is '${CHANGES_RESULT}'" >&2
-            failed=1
-          fi
-
-          for pair in \
-            "extension-ci:${EXTENSION_CI_RESULT}" \
-            "fresh-install:${FRESH_INSTALL_RESULT}" \
-            "go-quality:${GO_QUALITY_RESULT}" \
-            "macos-swift-ci:${MACOS_SWIFT_CI_RESULT}" \
-            "security:${SECURITY_RESULT}"; do
-            name="${pair%%:*}"
-            result="${pair#*:}"
-            case "$result" in
-              success|skipped) ;;
-              *)
-                echo "ci-gate FAILED: ${name} result is '${result}'" >&2
-                failed=1
-                ;;
-            esac
-          done
-
-          if [ "$failed" -ne 0 ]; then
-            exit 1
-          fi
-          echo "ci-gate: ok"
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/ci-gate-verdict.mjs

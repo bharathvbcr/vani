@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, test } from "node:test";
 import { evaluateChangedPaths, PATHS_FILE, REPO_ROOT, WORKFLOW_TARGETS } from "./ci-gate-paths.mjs";
+import { callerJob } from "./ci-gate-verdict.mjs";
 
 describe("ci-gate-paths evaluator", () => {
   test("Linux-only Go change runs fresh_install, go_quality, and extension_ci (internal/**), and skips macos_swift_ci", () => {
@@ -158,5 +160,83 @@ describe("CI workflow guardrails", () => {
     assert.match(yaml, /^  pull_request:/m);
     assert.match(yaml, /^  ci-gate:\n    name: ci-gate/m);
     assert.match(yaml, /if: always\(\)/);
+  });
+});
+
+describe("ci-gate verdict", () => {
+  const all = value => Object.fromEntries(WORKFLOW_TARGETS.map(t => [t.key, value]));
+  // toJSON(needs) as ci-gate receives it: go_quality must run and succeeded, the rest must not and were skipped.
+  const needs = () => ({
+    changes: { result: "success", outputs: { ...all("false"), go_quality: "true" } },
+    ...Object.fromEntries(WORKFLOW_TARGETS.map(t => [callerJob(t), { result: t.key === "go_quality" ? "success" : "skipped", outputs: {} }])),
+  });
+  const run = input =>
+    spawnSync(process.execPath, [join(REPO_ROOT, "scripts/ci-gate-verdict.mjs")], {
+      encoding: "utf8",
+      timeout: 10_000,
+      env: { PATH: process.env.PATH, NEEDS_JSON: typeof input === "string" ? input : JSON.stringify(input) },
+    });
+  const fails = (mutate, message) => {
+    const input = needs();
+    mutate(input);
+    const res = run(input);
+    assert.equal(res.status, 1, `expected failure: ${message}`);
+    assert.match(res.stderr, message);
+  };
+
+  test("passes when required children succeeded and the others were skipped", () => {
+    const res = run(needs());
+    assert.equal(res.status, 0, res.stderr);
+    assert.match(res.stdout, /ci-gate: ok/);
+  });
+
+  test("a skipped child that should have run fails", () => {
+    fails(n => (n["call-go-quality"].result = "skipped"), /call-go-quality: must be 'success'/);
+  });
+
+  test("a failed, cancelled, unknown or missing child fails", () => {
+    for (const result of ["failure", "cancelled", "neutral", "", undefined]) {
+      fails(n => (n["call-go-quality"].result = result), /call-go-quality: must be 'success'/);
+      fails(n => (n["call-security"].result = result), /call-security: must be 'skipped'/);
+    }
+    fails(n => delete n["call-security"], /call-security: must be 'skipped'.*'missing'/);
+  });
+
+  test("a child that ran although the filter said no fails", () => {
+    fails(n => (n["call-security"].result = "success"), /call-security: must be 'skipped'/);
+  });
+
+  test("a failed filter fails even though every child was skipped", () => {
+    fails(n => {
+      n.changes = { result: "failure", outputs: {} };
+      for (const t of WORKFLOW_TARGETS) n[callerJob(t)].result = "skipped";
+    }, /changes job result is 'failure'/);
+    fails(n => delete n.changes, /changes job result is 'missing'/);
+  });
+
+  test("a missing or unexpected filter value fails", () => {
+    for (const value of [undefined, "", "True", "yes"]) {
+      fails(n => (n.changes.outputs.security = value), /security is '.*', not true or false/);
+    }
+  });
+
+  test("a needed job without a rule fails, and unreadable input fails", () => {
+    fails(n => (n["call-new"] = { result: "failure" }), /call-new: needed by ci-gate but has no rule/);
+    for (const input of ["", "not json", "null"]) assert.notEqual(run(input).status, 0, JSON.stringify(input));
+  });
+
+  test("ci-gate.yml feeds the verdict every needed job, even after a failure", () => {
+    const yaml = readFileSync(join(REPO_ROOT, ".github/workflows/ci-gate.yml"), "utf8");
+    const gate = yaml.slice(yaml.indexOf("\n  ci-gate:\n"));
+    assert.match(gate, /^    if: always\(\)$/m);
+    assert.match(gate, /NEEDS_JSON: \$\{\{ toJSON\(needs\) \}\}\n        run: node scripts\/ci-gate-verdict\.mjs\n/);
+    for (const target of WORKFLOW_TARGETS) {
+      const job = callerJob(target);
+      assert.ok(
+        yaml.includes(`\n  ${job}:\n    needs: changes\n    if: needs.changes.outputs.${target.key} == 'true'\n    uses: ./${target.workflow}\n`),
+        `${job} is not conditioned on its own filter output`,
+      );
+      assert.ok(yaml.includes(`      ${target.key}: \${{ steps.filter.outputs.${target.key} }}\n`), `${target.key} output missing`);
+    }
   });
 });
