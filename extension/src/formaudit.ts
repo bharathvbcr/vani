@@ -402,10 +402,16 @@ function prefersReducedMotion(el: HTMLElement): boolean {
   }
 }
 
+const JUMP_FOCUS_FALLBACK_MS = 450;
+let cancelPendingJumpFocus: (() => void) | null = null;
+
 /** Smoothly scroll to a field and apply a temporary visual pulse to locate it. */
 export function jumpToField(ref: FieldRef): void {
   const el = ref.els[0];
   if (!el) return;
+
+  cancelPendingJumpFocus?.();
+  cancelPendingJumpFocus = null;
 
   // If input element is invisible or 0x0 (e.g. styled file upload or hidden select), target its visible wrapper
   const isZeroSize = ("offsetWidth" in el && el.offsetWidth === 0 && el.offsetHeight === 0);
@@ -414,16 +420,53 @@ export function jumpToField(ref: FieldRef): void {
     : el;
 
   const reducedMotion = prefersReducedMotion(target);
-
-  try {
-    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+  const focusTarget = (): void => {
     if ("focus" in target && typeof target.focus === "function") {
       target.focus({ preventScroll: true });
     } else if ("focus" in el && typeof el.focus === "function") {
       el.focus({ preventScroll: true });
     }
+  };
+  const scheduleFocusAfterScroll = (): void => {
+    const doc = target.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const win = doc?.defaultView ?? (typeof window !== "undefined" ? window : null);
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      if (done) return;
+      done = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      doc?.removeEventListener?.("scrollend", onScrollEnd, true);
+      win?.removeEventListener?.("scrollend", onScrollEnd);
+      if (cancelPendingJumpFocus === cleanup) cancelPendingJumpFocus = null;
+    };
+
+    const onScrollEnd = (): void => {
+      if (done) return;
+      cleanup();
+      try { focusTarget(); } catch { /* ignore */ }
+    };
+
+    cancelPendingJumpFocus = cleanup;
+    doc?.addEventListener?.("scrollend", onScrollEnd, { capture: true, once: true });
+    win?.addEventListener?.("scrollend", onScrollEnd, { once: true });
+    timer = setTimeout(onScrollEnd, JUMP_FOCUS_FALLBACK_MS);
+  };
+
+  try {
+    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    if (reducedMotion) {
+      focusTarget();
+    } else {
+      scheduleFocusAfterScroll();
+    }
   } catch {
     target.scrollIntoView();
+    focusTarget();
   }
 
   // Visual pulse highlight with state tracking to avoid stuck outline on rapid clicks

@@ -215,8 +215,9 @@ describe("form audit & missed fillings", () => {
     el.remove();
   });
 
-  test("jumpToField honors prefers-reduced-motion: reduce by disabling smooth scroll and transitions", () => {
+  test("jumpToField honors prefers-reduced-motion: reduce by disabling smooth scroll and transitions and focusing synchronously", () => {
     const scrollCalls: unknown[] = [];
+    const focusCalls: unknown[] = [];
     const el = document.createElement("input");
     el.ownerDocument = {
       defaultView: {
@@ -224,13 +225,123 @@ describe("form audit & missed fillings", () => {
       },
     };
     el.scrollIntoView = (arg: unknown) => { scrollCalls.push(arg); };
+    el.focus = (arg: unknown) => { focusCalls.push(arg); };
     const ref = mockRef({ label: "Reduced Motion Field" }, el);
 
     jumpToField(ref);
     expect(scrollCalls).toEqual([{ behavior: "auto", block: "center" }]);
+    expect(focusCalls).toEqual([{ preventScroll: true }]);
     expect(el.style.transition).toBe("none");
     expect(el.style.outline).toBe("3px solid #d97706");
     expect(el.style.boxShadow).toBe("0 0 0 2px #ffffff, 0 0 16px rgba(245, 158, 11, 0.6)");
+  });
+
+  test("jumpToField waits for scrollend before focusing under normal motion and avoids double focus", async () => {
+    const scrollCalls: unknown[] = [];
+    const focusCalls: unknown[] = [];
+    const winListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const fakeWin = {
+      matchMedia: () => ({ matches: false }),
+      addEventListener: (t: string, fn: () => void) => {
+        if (!winListeners.has(t)) winListeners.set(t, new Set());
+        winListeners.get(t)!.add(fn);
+      },
+      removeEventListener: (t: string, fn: () => void) => { winListeners.get(t)?.delete(fn); },
+    };
+    const fakeDoc = {
+      defaultView: fakeWin,
+      addEventListener: (t: string, fn: () => void) => {
+        if (!docListeners.has(t)) docListeners.set(t, new Set());
+        docListeners.get(t)!.add(fn);
+      },
+      removeEventListener: (t: string, fn: () => void) => { docListeners.get(t)?.delete(fn); },
+    };
+
+    const el = document.createElement("input");
+    el.ownerDocument = fakeDoc;
+    el.scrollIntoView = (arg: unknown) => { scrollCalls.push(arg); };
+    el.focus = (arg: unknown) => { focusCalls.push(arg); };
+
+    jumpToField(mockRef({ label: "Smooth Field" }, el));
+    expect(scrollCalls).toEqual([{ behavior: "smooth", block: "center" }]);
+    // Must not focus synchronously before smooth scroll finishes
+    expect(focusCalls).toEqual([]);
+
+    // Fire scrollend on window -> focuses once and cleans up listeners
+    for (const fn of [...(winListeners.get("scrollend") ?? [])]) fn();
+    expect(focusCalls).toEqual([{ preventScroll: true }]);
+    expect(winListeners.get("scrollend")?.size ?? 0).toBe(0);
+    expect(docListeners.get("scrollend")?.size ?? 0).toBe(0);
+
+    // Waiting past 450 ms fallback must not double-focus
+    await new Promise(r => setTimeout(r, 480));
+    expect(focusCalls).toEqual([{ preventScroll: true }]);
+  });
+
+  test("jumpToField falls back to focusing after 450 ms when scrollend does not fire", async () => {
+    const focusCalls: unknown[] = [];
+    const el = document.createElement("input");
+    el.ownerDocument = {
+      defaultView: {
+        matchMedia: () => ({ matches: false }),
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    el.scrollIntoView = () => {};
+    el.focus = (arg: unknown) => { focusCalls.push(arg); };
+
+    jumpToField(mockRef({ label: "Fallback Field" }, el));
+    expect(focusCalls).toEqual([]);
+
+    await new Promise(r => setTimeout(r, 480));
+    expect(focusCalls).toEqual([{ preventScroll: true }]);
+  });
+
+  test("jumpToField cancels superseded focus timers and listeners on rapid clicks", async () => {
+    const focusA: unknown[] = [];
+    const focusB: unknown[] = [];
+    const winListeners = new Map<string, Set<() => void>>();
+    const fakeWin = {
+      matchMedia: () => ({ matches: false }),
+      addEventListener: (t: string, fn: () => void) => {
+        if (!winListeners.has(t)) winListeners.set(t, new Set());
+        winListeners.get(t)!.add(fn);
+      },
+      removeEventListener: (t: string, fn: () => void) => { winListeners.get(t)?.delete(fn); },
+    };
+    const fakeDoc = {
+      defaultView: fakeWin,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+
+    const elA = document.createElement("input");
+    elA.ownerDocument = fakeDoc;
+    elA.scrollIntoView = () => {};
+    elA.focus = (arg: unknown) => { focusA.push(arg); };
+
+    const elB = document.createElement("input");
+    elB.ownerDocument = fakeDoc;
+    elB.scrollIntoView = () => {};
+    elB.focus = (arg: unknown) => { focusB.push(arg); };
+
+    jumpToField(mockRef({ label: "Field A" }, elA));
+    jumpToField(mockRef({ label: "Field B" }, elB));
+
+    // Only one scrollend listener should remain (for Field B)
+    expect(winListeners.get("scrollend")?.size ?? 0).toBe(1);
+    for (const fn of [...(winListeners.get("scrollend") ?? [])]) fn();
+    expect(focusA).toEqual([]);
+    expect(focusB).toEqual([{ preventScroll: true }]);
+
+    // Even after 450 ms, cancelled Field A timer must never fire
+    await new Promise(r => setTimeout(r, 480));
+    expect(focusA).toEqual([]);
+    expect(focusB).toEqual([{ preventScroll: true }]);
   });
 
   test("characterization: a long value in a field with no limit is not a finding", () => {

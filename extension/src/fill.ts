@@ -1933,6 +1933,20 @@ function mark(ref: FieldRef, review: boolean, title: string): void {
   marked.add(target);
 }
 
+export const FIELD_DESC_ID = "vani-field-desc";
+
+/** Remove Vani's field-description token from `aria-describedby` while preserving any pre-existing tokens. */
+export function stripFieldDescToken(el: HTMLElement): boolean {
+  const cur = el.getAttribute?.("aria-describedby");
+  if (!cur) return false;
+  const tokens = cur.trim().split(/\s+/).filter(Boolean);
+  if (!tokens.includes(FIELD_DESC_ID)) return false;
+  const rest = tokens.filter(t => t !== FIELD_DESC_ID);
+  if (rest.length > 0) el.setAttribute?.("aria-describedby", rest.join(" "));
+  else el.removeAttribute?.("aria-describedby");
+  return true;
+}
+
 function unmark(el: HTMLElement): void {
   if (el.style) {
     el.style.outline = "";
@@ -1940,6 +1954,10 @@ function unmark(el: HTMLElement): void {
   }
   el.removeAttribute?.("data-vani-fill");
   el.removeAttribute?.("data-vani-why");
+  if (stripFieldDescToken(el)) {
+    const desc = el.ownerDocument?.getElementById?.(FIELD_DESC_ID);
+    if (desc) desc.textContent = "";
+  }
 }
 
 /**

@@ -13,7 +13,7 @@
 import type { Bank, FieldInfo } from "./types";
 import { AI_ATTR, ANSWER_OF_ATTR, type FieldRef, type FillMatch, fillActing, fillMatch, fillWriting, filledBy, forgetFill, readRefValue, scanForm, withReviewTags, writeStatus } from "./extract";
 import { DRAFT_VALUE_ATTR, clearDraftUserEdit, evaluateCoverGate, evaluateWrites, noteDraftUserEdit, requiredCoverRefs } from "./readback";
-import { type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, undoCount, undoFill } from "./fill";
+import { FIELD_DESC_ID, type ChooseBudget, type FillOutcome, beginFill, clearMarks, createEmptyListCollector, fillAll, fillRef, insertDraft, filledElements, newFillDeadline, newPromptBudget, peekLazyOptions, realClick, stripFieldDescToken, undoCount, undoFill } from "./fill";
 import { type EntryOps, type Swept, entriesCount, entriesLine, runEntries, sweepEmptyEntries, undoEntries } from "./entries";
 import { MAX_CONTACT_ASKS, NOT_RUN_NOTE, createFillContacts, jarvisKeyOf, loadReviewContacts, readGet } from "./contacts";
 import { bankAnswerValues, buildFillReport, createFillTelemetry, errorOf, initialIfFresh, learnableSubmit, personalValues, rowOf, rowsFromAudit } from "./fillreport";
@@ -863,6 +863,7 @@ function destroyIdleUi(): void {
   if (!ui) return;
   if (ui.dock.children.length > 0 || ui.notices.children.length > 0 || ui.overlay.children.length > 0 || fieldAnnounced) return;
   disconnectRelOverflow();
+  removeFieldDescription();
   ui.destroy();
   ui = null;
 }
@@ -2526,7 +2527,6 @@ function showRepeat(note: { text: string } | undefined, page: string): void {
 // Posting text goes into the bar as text, never as markup.
 
 let applied: AppliedFlow | null = null;
-let appliedHide: ReturnType<typeof setTimeout> | undefined;
 
 function offerText(o: Parameters<typeof offerSubject>[0]): string {
   return "Did your application go through? Mark " + offerSubject(o) + " as applied in Vani?";
@@ -2535,7 +2535,6 @@ function offerText(o: Parameters<typeof offerSubject>[0]): string {
 /** The offer is a notice card: it works with no panel, and each state replaces the card. */
 const appliedUi: AppliedUi = {
   offer(o) {
-    clearTimeout(appliedHide);
     putNotice("applied", noticeCard(offerText(o), [
       { label: "Mark applied", primary: true, onClick: () => { void applied?.accept(); } },
       { label: "Not now", onClick: () => { void applied?.dismiss(); } },
@@ -2545,9 +2544,9 @@ const appliedUi: AppliedUi = {
     if (notices.has("applied")) putNotice("applied", noticeCard("Marking as applied..."));
   },
   done(o) {
-    putNotice("applied", noticeCard("Marked " + offerSubject(o) + " as applied."));
-    clearTimeout(appliedHide);
-    appliedHide = setTimeout(() => appliedUi.hide(), 4000);
+    putNotice("applied", noticeCard("Marked " + offerSubject(o) + " as applied.", [
+      { label: "Dismiss", onClick: () => appliedUi.hide() },
+    ]));
   },
   failed(_o, message) {
     putNotice("applied", noticeCard("Could not mark it applied: " + preview(message, 160), [
@@ -2556,7 +2555,6 @@ const appliedUi: AppliedUi = {
     ]));
   },
   hide() {
-    clearTimeout(appliedHide);
     putNotice("applied", null);
   },
 };
@@ -2569,6 +2567,57 @@ let tipTarget: HTMLElement | null = null;
 let tipHovered = false;
 let tipHideTimer: ReturnType<typeof setTimeout> | undefined;
 let tipDismissedTarget: HTMLElement | null = null;
+let fieldDescEl: HTMLElement | null = null;
+let fieldDescDoc: Document | null = null;
+let describedTarget: HTMLElement | null = null;
+
+function linkFieldDescription(target: HTMLElement, text: string): void {
+  if (describedTarget && describedTarget !== target) {
+    stripFieldDescToken(describedTarget);
+  }
+  const doc = target.ownerDocument ?? document;
+  if (fieldDescEl && fieldDescDoc !== doc) {
+    fieldDescEl.remove();
+    fieldDescEl = null;
+    fieldDescDoc = null;
+  }
+  if (!fieldDescEl || !fieldDescEl.isConnected) {
+    const existing = doc.getElementById?.(FIELD_DESC_ID);
+    if (existing) {
+      fieldDescEl = existing;
+    } else {
+      const span = doc.createElement("span");
+      span.setAttribute("id", FIELD_DESC_ID);
+      span.setAttribute("hidden", "");
+      (doc.body ?? doc.documentElement).append(span);
+      fieldDescEl = span;
+    }
+    fieldDescDoc = doc;
+  }
+  fieldDescEl.textContent = clip(text);
+  const existing = target.getAttribute("aria-describedby") ?? "";
+  const tokens = existing.trim() ? existing.trim().split(/\s+/) : [];
+  if (!tokens.includes(FIELD_DESC_ID)) {
+    tokens.push(FIELD_DESC_ID);
+    target.setAttribute("aria-describedby", tokens.join(" "));
+  }
+  describedTarget = target;
+}
+
+function clearFieldDescription(): void {
+  if (describedTarget) {
+    stripFieldDescToken(describedTarget);
+    describedTarget = null;
+  }
+  if (fieldDescEl) fieldDescEl.textContent = "";
+}
+
+function removeFieldDescription(): void {
+  clearFieldDescription();
+  fieldDescEl?.remove();
+  fieldDescEl = null;
+  fieldDescDoc = null;
+}
 
 function cancelHideTooltip(): void {
   if (tipHideTimer !== undefined) {
@@ -2590,12 +2639,15 @@ function announceFieldStatus(target: HTMLElement): void {
   const why = target.getAttribute("data-vani-why");
   if (!fillType || !why) return;
   const label = fillType === "ok" ? "Confident" : "Review";
-  getUi().announce(label + ": " + why);
+  const text = label + ": " + why;
+  getUi().announce(text);
+  linkFieldDescription(target, text);
   fieldAnnounced = true;
 }
 
 function clearFieldAnnouncement(): void {
   fieldAnnounced = false;
+  clearFieldDescription();
   ui?.announce("");
   destroyIdleUi();
 }
@@ -2676,7 +2728,11 @@ function wireTooltips(doc: Document): void {
   }, true);
   doc.addEventListener("focusout", (e: FocusEvent) => {
     const target = (e.target as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
-    if (!target) return;
+    if (!target) {
+      if (tipTarget && e.target === tipTarget && !tipHovered) hideFieldTooltip();
+      if (describedTarget && e.target === describedTarget) clearFieldAnnouncement();
+      return;
+    }
     const related = (e.relatedTarget as HTMLElement | null)?.closest?.("[data-vani-fill]") as HTMLElement | null;
     if (related === target) return;
     if (tipDismissedTarget === target) tipDismissedTarget = null;
@@ -2744,7 +2800,6 @@ function wireDocuments(roots: readonly ParentNode[]): void {
 // offer to build one (the agent runs `vani resume`) or choose a PDF. Only on a click; the
 // PDF is then bound to the job and attached, outlined yellow. Text goes in as text.
 
-let resumeHide: ReturnType<typeof setTimeout> | undefined;
 /** The actions the offer last asked with, so a busy offer keeps its buttons (disabled) while it works. */
 let resumeActions: readonly OfferAction[] = [];
 
@@ -2775,7 +2830,6 @@ let lastResumeBusy = "";
 
 const resumeUi: OfferUi = {
   ask(text, actions, recentLabel) {
-    clearTimeout(resumeHide);
     lastResumeBusy = "";
     resumeActions = actions;
     if (recentLabel) resumeRecentLabel = recentLabel;
@@ -2792,26 +2846,24 @@ const resumeUi: OfferUi = {
   },
   done(text) {
     lastResumeBusy = "";
-    putNotice("resume", noticeCard(text));
+    putNotice("resume", noticeCard(text, [
+      { label: "Dismiss", onClick: () => resumeUi.hide() },
+    ]));
     getUi().announce(text);
-    clearTimeout(resumeHide);
-    resumeHide = setTimeout(() => resumeUi.hide(), 8000);
   },
   hide() {
     lastResumeBusy = "";
-    clearTimeout(resumeHide);
     putNotice("resume", null);
   },
 };
 
 let resumeView: { back: HTMLDialogElement; url: string; modal: ModalController } | null = null;
-let resumeNoteTimer: ReturnType<typeof setTimeout> | undefined;
 
 /** Preview opened. The popup closes when Preview takes focus, so the confirmation stays on the page. The name is text, in a closed shadow the page cannot read. No page URL. */
 function showResumeNote(name: string): void {
-  clearTimeout(resumeNoteTimer);
-  putNotice("resumeNote", noticeCard("Opened " + name + " in Preview", [{ label: "Dismiss", onClick: () => { clearTimeout(resumeNoteTimer); putNotice("resumeNote", null); } }]));
-  resumeNoteTimer = setTimeout(() => putNotice("resumeNote", null), 6000);
+  putNotice("resumeNote", noticeCard("Opened " + name + " in Preview", [
+    { label: "Dismiss", onClick: () => putNotice("resumeNote", null) },
+  ]));
 }
 
 function closeResumeOverlay(): void {
@@ -3362,4 +3414,12 @@ if (!window.__vaniApply && !coveredByParent()) {
   void scheduleScan();
 }
 
-export const __tooltipTest = { wireTooltips, getUi: () => ui, putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card) };
+export const __tooltipTest = {
+  wireTooltips,
+  getUi: () => ui,
+  putNotice: (key: string, card: HTMLElement | null) => notices.put(key, card),
+  appliedUi,
+  resumeUi,
+  showResumeNote,
+  destroyIdleUi,
+};

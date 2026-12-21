@@ -1590,6 +1590,46 @@ describe("accessible tooltips and closed shadow live region", () => {
     ui.destroy();
   });
 
+  test("mountUi creates two .sr-only polite live regions and alternates slots on consecutive identical announcements", () => {
+    const { doc } = fakeDoc();
+    const ui = mountUi(doc);
+    const slots = asNode(ui.root).children.filter(
+      c => c.getAttribute("class") === "sr-only" && c.getAttribute("role") === "status"
+    );
+    expect(slots).toHaveLength(2);
+    for (const slot of slots) {
+      expect(slot.getAttribute("aria-live")).toBe("polite");
+      expect(slot.getAttribute("aria-atomic")).toBe("true");
+      expect(slot.html()).not.toContain("style=");
+    }
+
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("Confident: Matched email");
+    expect(slots[1]!.textContent).toBe("");
+    expect(asNode(ui.live)).toBe(slots[0]!);
+
+    // Consecutive identical announcement clears slot 0 and writes synchronously to slot 1.
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("Confident: Matched email");
+    expect(asNode(ui.live)).toBe(slots[1]!);
+
+    // Third identical announcement alternates back to slot 0 and clears slot 1.
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("Confident: Matched email");
+    expect(slots[1]!.textContent).toBe("");
+    expect(asNode(ui.live)).toBe(slots[0]!);
+
+    // Empty announcement clears both slots; next non-empty announcement mutates the alternate slot.
+    ui.announce("");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("");
+    ui.announce("Confident: Matched email");
+    expect(slots[0]!.textContent).toBe("");
+    expect(slots[1]!.textContent).toBe("Confident: Matched email");
+    ui.destroy();
+  });
+
   test("notice and noticeCard never set role=status on interactive cards", () => {
     const { doc } = fakeDoc();
     const n1 = asNode(notice(doc, "Applied?", { label: "Yes", onClick: noop }, { label: "No", onClick: noop }));

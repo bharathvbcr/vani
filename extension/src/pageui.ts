@@ -674,12 +674,18 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   const notices = make(doc, "div", "notices");
   const dock = make(doc, "div", "dock");
   const overlay = make(doc, "div", "overlay");
-  const liveRegion = make(doc, "div", "sr-only");
-  liveRegion.setAttribute("role", "status");
-  liveRegion.setAttribute("aria-live", "polite");
-  liveRegion.setAttribute("aria-atomic", "true");
+  const makeLiveSlot = (): HTMLElement => {
+    const slot = make(doc, "div", "sr-only");
+    slot.setAttribute("role", "status");
+    slot.setAttribute("aria-live", "polite");
+    slot.setAttribute("aria-atomic", "true");
+    return slot;
+  };
+  const liveRegions: readonly [HTMLElement, HTMLElement] = [makeLiveSlot(), makeLiveSlot()];
+  let activeLive: 0 | 1 = 0;
+  let announced = false;
   stack.append(notices, dock);
-  root.append(css, rules, stack, overlay, liveRegion);
+  root.append(css, rules, stack, overlay, liveRegions[0], liveRegions[1]);
 
   /** The insets the stack is at now: the remembered or dragged spot, or the corner the kit chose. */
   let pos: Pos = { right: 16, bottom: 16 };
@@ -1026,8 +1032,26 @@ export function mountUi(doc: Document, opts: MountOptions = {}): Ui {
   };
 
   const ui: Ui = {
-    host, root, dock, notices, overlay, live: liveRegion,
-    announce(text) { liveRegion.textContent = clip(text); },
+    host, root, dock, notices, overlay,
+    get live() { return liveRegions[activeLive]; },
+    announce(text) {
+      const next = clip(text);
+      if (!next) {
+        liveRegions[0].textContent = "";
+        liveRegions[1].textContent = "";
+        return;
+      }
+      if (!announced) {
+        announced = true;
+        liveRegions[1].textContent = "";
+        liveRegions[0].textContent = next;
+        activeLive = 0;
+        return;
+      }
+      liveRegions[activeLive].textContent = "";
+      activeLive = activeLive === 0 ? 1 : 0;
+      liveRegions[activeLive].textContent = next;
+    },
     drag(handle, moveBtn) {
       let start = { x: 0, y: 0, right: pos.right, bottom: pos.bottom };
       let moved = false;
