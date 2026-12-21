@@ -15,7 +15,8 @@ import { classify } from "./classify";
 import { type FieldRef, type FormScan, WD_DATE_WRAPPER, fillActing, fillTouched, fillWriting, filledBy, inWorkdayDate, onFillPassEnd, onPutBack, partDisplay, readRefValue, scanForm, shownDigits, withReviewTags, workdayDate, writeStatus } from "./extract";
 import { fieldDigest, pendingDiff } from "./capture";
 import type { CaptureReply } from "./messages";
-import { isFinalSubmit } from "./applied";
+import { classifyNavButton, needsPortalContext, type NavButtonContext } from "./navbutton";
+import { detectPortal, type PortalInfo } from "./portal";
 import { comboWrapperOf, composedContains } from "./domwidget";
 import { detectPortal } from "./portal";
 import { PROMPT_POPUP, isPromptInput, popupInput } from "./workdayprompt";
@@ -42,8 +43,6 @@ const TOUCH_DEPTH = 64;
 export const TRUST_WINDOW_MS = 1000;
 /** A target that can be a form control: only these cause a rescan when the last scan did not hold the target. */
 const FIELDISH = "input, select, textarea, [contenteditable], [role=combobox], [role=listbox], [role=radiogroup], [role=radio], [role=checkbox], [role=switch], [role=textbox], [role=spinbutton], [role=slider], [role=option], [aria-pressed]";
-const ADVANCE = /\b(submit|apply|send application|next|continue|save|review)\b/i;
-const ADVANCE_ID = /(next|continue|submit|save)/i;
 const ARIA_CHOICE_KEYS = new Set([" ", "Spacebar", "Enter", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"]);
 const ARIA_CHOICE_SELECTOR = "[role=radio], [role=checkbox], [role=switch], [aria-pressed], [role=radiogroup]";
 
@@ -268,11 +267,18 @@ function isFrameLoad(ev: Event): boolean {
   return t?.localName === "iframe" || t?.localName === "frame";
 }
 
-function isAdvance(t: Element): boolean {
-  const text = controlLabel(t);
-  if (text.length <= 40 && ADVANCE.test(text)) return true;
-  if (t.getAttribute("type") === "submit") return true;
-  return ADVANCE_ID.test(t.getAttribute("data-automation-id") ?? "");
+function isDisabledControl(t: Element): boolean {
+  if ((t as { disabled?: unknown }).disabled === true) return true;
+  if (typeof t.getAttribute !== "function") return false;
+  return t.getAttribute("disabled") !== null || (t.getAttribute("aria-disabled") ?? "").trim().toLowerCase() === "true";
+}
+
+function detectPortalSafe(doc: Document, href: string | undefined): PortalInfo | null {
+  try {
+    return detectPortal(doc, href);
+  } catch {
+    return null;
+  }
 }
 
 /** The recorded draft wording and local section prefix metadata stay on the page. A save sends the answer, not a second copy of it. */
@@ -990,13 +996,38 @@ export function createTracker(d: TrackerDeps): Tracker {
     const t = ev.composedPath()[0] as Element | undefined;
     if (!t?.closest) return;
     const adv = t.closest("button, input[type=submit], [role=button], a[role=button]");
-    if (adv && isAdvance(adv)) {
-      const final = isFinalSubmit(controlLabel(adv)) && adv.getAttribute("data-vani-suppress-applied") !== "1";
-      const label = (adv.textContent || "advance").trim().toLowerCase().slice(0, 40);
-      void flushByUser(label, final);
-      if (final) d.onSubmit?.();
-      else try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
-      return;
+    if (adv && !isDisabledControl(adv)) {
+      const rawLabel = controlLabel(adv);
+      const portal = needsPortalContext(rawLabel) ? detectPortalSafe(d.doc, win.location?.href) : null;
+      const ctx: NavButtonContext | undefined = portal ? {
+        type: adv.getAttribute("type") ?? "",
+        automationId: adv.getAttribute("data-automation-id") ?? "",
+        stepInfo: portal.stepInfo,
+        isMultiStep: portal.isMultiStep,
+        isATS: portal.isATS && !portal.isJobBoard,
+        hasForm: Boolean(adv.closest?.("form")),
+      } : {
+        type: adv.getAttribute("type") ?? "",
+        automationId: adv.getAttribute("data-automation-id") ?? "",
+        hasForm: Boolean(adv.closest?.("form")),
+      };
+      const cls = classifyNavButton(rawLabel, ctx);
+      const label = (rawLabel || (cls === "final_submit" ? "submit" : cls === "save_exit" ? "save" : "advance")).toLowerCase().slice(0, 40);
+      if (cls === "final_submit") {
+        const final = adv.getAttribute("data-vani-suppress-applied") !== "1";
+        void flushByUser(label, final);
+        if (final) d.onSubmit?.();
+        return;
+      }
+      if (cls === "next_step") {
+        void flushByUser(label, false);
+        try { d.onStep?.(label); } catch { /* a reporting failure must not stop the capture */ }
+        return;
+      }
+      if (cls === "save_exit" || classifyNavButton(rawLabel) === "next_step") {
+        void flushByUser(label, false);
+        return;
+      }
     }
     if (t.closest("[role=option], [role=radio], [role=checkbox], [role=switch], [aria-pressed], input[type=radio], input[type=checkbox], label")) commitSoon(150, true);
     // A date picked in a calendar popup outside its field (INFERRED for Workday's dateIcon popup, not read live): the click on the

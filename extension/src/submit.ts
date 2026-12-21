@@ -1,7 +1,8 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit, pageKey, postingKey } from "./applied";
+import { pageKey, postingKey } from "./applied";
+import { classifyNavButton, type NavButtonContext } from "./navbutton";
 import { MAX_JOB_URL } from "./messages";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
@@ -937,10 +938,9 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   });
 }
 
-/** Labels this action must not click. isFinalSubmit is false for all of them. */
-export function isNotASubmit(label: string): boolean {
-  const t = label.replace(/\s+/g, " ").trim();
-  return /^(next|continue|save|review)\b/i.test(t) && !isFinalSubmit(t);
+/** Labels that are strictly intermediate step transitions (next_step), never final submits or draft exits. */
+export function isNotASubmit(label: string, ctx?: NavButtonContext): boolean {
+  return classifyNavButton(label, ctx) === "next_step";
 }
 
 export interface AdvanceGate {

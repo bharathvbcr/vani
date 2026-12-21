@@ -148,6 +148,76 @@ describe("same-origin iframe submission and confirmation", () => {
     expect(clicked).toBe(1);
   });
 
+  test("collectSubmitControls and findSubmitTarget ignore hidden, ancestor-hidden, and disabled controls using each element's own defaultView", () => {
+    let iframeStyleChecks = 0;
+    const makeBtn = (
+      text: string,
+      opts: {
+        attrs?: Record<string, string>;
+        disabled?: boolean;
+        parent?: unknown;
+        view?: unknown;
+      } = {},
+    ) => ({
+      textContent: text,
+      disabled: opts.disabled ?? false,
+      parentElement: opts.parent ?? null,
+      ownerDocument: opts.view ? { defaultView: opts.view } : null,
+      getAttribute: (k: string) => opts.attrs?.[k] ?? null,
+      click: () => {},
+    });
+
+    const iframeView = {
+      getComputedStyle: (el: { _computed?: Record<string, string> }) => {
+        iframeStyleChecks++;
+        return el._computed ?? { display: "block", visibility: "visible", opacity: "1" };
+      },
+    };
+    const topView = {
+      getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    };
+
+    const hiddenAncestor = {
+      parentElement: null,
+      ownerDocument: { defaultView: topView },
+      getAttribute: (k: string) => (k === "style" ? "display: none" : null),
+    };
+    const computedHiddenBtn = Object.assign(makeBtn("Submit", { view: iframeView }), {
+      _computed: { display: "none", visibility: "visible", opacity: "1" },
+    });
+    const computedVisHiddenBtn = Object.assign(makeBtn("Submit", { view: iframeView }), {
+      _computed: { display: "block", visibility: "hidden", opacity: "1" },
+    });
+    const visibleTopBtn = makeBtn("Submit application", { view: topView });
+    const visibleIframeBtn = makeBtn("Complete Application", { view: iframeView });
+
+    const topDoc = fakeRoot([
+      makeBtn("Submit", { attrs: { hidden: "" }, view: topView }),
+      makeBtn("Submit", { attrs: { "aria-hidden": "true" }, view: topView }),
+      makeBtn("Submit", { attrs: { style: "display: none" }, view: topView }),
+      makeBtn("Submit", { attrs: { style: "visibility: hidden" }, view: topView }),
+      makeBtn("Submit", { parent: hiddenAncestor, view: topView }),
+      makeBtn("Submit", { disabled: true, view: topView }),
+      makeBtn("Submit", { attrs: { disabled: "" }, view: topView }),
+      makeBtn("Submit", { attrs: { "aria-disabled": "true" }, view: topView }),
+      visibleTopBtn,
+    ]);
+    const iframeDoc = fakeRoot([
+      computedHiddenBtn,
+      computedVisHiddenBtn,
+      makeBtn("Submit", { attrs: { "aria-disabled": "true" }, view: iframeView }),
+      visibleIframeBtn,
+    ]);
+
+    const controls = collectSubmitControls([topDoc, iframeDoc]);
+    expect(controls).toEqual([visibleTopBtn as unknown as Element, visibleIframeBtn as unknown as Element]);
+    expect(iframeStyleChecks).toBeGreaterThanOrEqual(3);
+
+    expect(findSubmitTarget([topDoc, iframeDoc], "Submit", isFinalSubmit, textOf)).toBeNull();
+    expect(findSubmitTarget([topDoc, iframeDoc], "Submit application", isFinalSubmit, textOf)).toBe(visibleTopBtn as unknown as HTMLElement);
+    expect(findSubmitTarget([topDoc, iframeDoc], "Complete Application", isFinalSubmit, textOf)).toBe(visibleIframeBtn as unknown as HTMLElement);
+  });
+
   test("confirmedInDocuments checks top-level and same-origin iframe bodies while ignoring cross-origin throws", () => {
     const crossOriginFrame = {
       get contentDocument() {
@@ -211,8 +281,8 @@ describe("content.ts same-origin iframe wiring pins", () => {
 
   test("uses frameRectInWindow in showFieldTooltip and realm-safe multi-root submit in submitThisPage", () => {
     expect(content).toContain("frameRectInWindow(target, window)");
-    expect(content).toContain("const finals = finalLabels(scan.roots)");
-    expect(content).toContain("findSubmitTarget(scan.roots, decision.label, appliedFinal, controlText)");
+    expect(content).toContain("const finals = finalLabels(scan.roots, portal, hasForm)");
+    expect(content).toContain("findSubmitTarget(scan.roots, decision.label, isFinalEl, controlText)");
     // The clicked control is the one re-found after submitBegin (#334), so the scope follows it.
     expect(content).toContain("scopedSubmitDocuments(document, freshTarget)");
     expect(content).toContain("observeSubmitConfirmation(");

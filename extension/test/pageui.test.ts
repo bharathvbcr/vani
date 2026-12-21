@@ -685,8 +685,10 @@ describe("keeping clear of the page's controls (decideDock)", () => {
   });
 
   test("the wording of a primary action", () => {
-    for (const t of ["Next", "Save and Continue", "Save & Continue", "Continue", "Submit Application", "Review", "Apply now", "Finish"]) expect(isPrimaryLabel(t)).toBe(true);
-    for (const t of ["Back", "Cancel", "Add another", "Upload", "Nextdoor", ""]) expect(isPrimaryLabel(t)).toBe(false);
+    for (const t of ["Next", "Save and Continue", "Save & Continue", "Continue", "Submit Application", "Review", "Apply now", "Finish", "Complete Application", "Finish & Submit", "Confirm & Submit"]) expect(isPrimaryLabel(t)).toBe(true);
+    for (const t of ["Back", "Cancel", "Add another", "Upload", "Nextdoor", "", "Save & Exit", "Save Draft", "Save for Later", "Exit", "Submit code", "Submit feedback", "Submit verification code"]) expect(isPrimaryLabel(t)).toBe(false);
+    expect(isPrimaryLabel("Submit code", "submit")).toBe(false);
+    expect(isPrimaryLabel("Save & Exit", "button", "bottom-navigation-save-exit")).toBe(false);
     expect(isPrimaryLabel("Go", "submit")).toBe(true);
     expect(isPrimaryLabel("Go", "button", "bottom-navigation-next-button")).toBe(true);
     expect(isPrimaryLabel("Go", "button", "pageFooter")).toBe(true);
