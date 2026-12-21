@@ -68,10 +68,14 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // detection, step-scoped upload resets, and cross-portal stepInfo extraction, dist-chrome and dist-safari identical:
   // content.js 464,193 B (453.3 KB), popup.js 192,795 B (188.3 KB), background.js 177,994 B (173.8 KB),
   // crawler.js 160,778 B (157.0 KB), total of the four 995,760 B (972.4 KB).
+  // Measured after unifying sign-in UI onto cred* (adding credCheckOrigin/credReset) and restoring the dropped flow*
+  // multi-step handlers in background.ts, dist-chrome and dist-safari identical: content.js 536,498 B (523.9 KB),
+  // popup.js 213,325 B (208.3 KB), background.js 219,784 B (214.6 KB), crawler.js 162,506 B (158.7 KB), total of the
+  // four 1,132,113 B (1,105.6 KB). Only background.js was over its ceiling, so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 536 * KB,
   "popup.js": 216 * KB,
-  "background.js": 212 * KB,
+  "background.js": 223 * KB,
   "crawler.js": 168 * KB,
 };
 const TOTAL_BUDGET_BYTES = 1132 * KB;

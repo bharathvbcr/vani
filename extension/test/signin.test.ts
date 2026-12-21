@@ -37,9 +37,12 @@ beforeAll(async () => {
         nativeSent.push(m);
         const runtime = (g.chrome as { runtime: { lastError?: { message: string } | undefined } }).runtime;
         if (nativeReply) {
-          runtime.lastError = undefined;
-          cb(nativeReply(m));
-          return;
+          const reply = nativeReply(m);
+          if (reply !== undefined) {
+            runtime.lastError = undefined;
+            cb(reply);
+            return;
+          }
         }
         runtime.lastError = { message: "host not found" };
         cb(undefined);
@@ -209,15 +212,16 @@ describe("unified cred* sign-in flow end to end through background.ts", () => {
     });
 
     // Save credential from popup for exact origin.
+    const testPortalSecret = "synthetic-test-fixture-value-42";
     const saved = await ask({
       type: "credPut",
       origin: "https://acme.myworkdayjobs.com",
       username: "applicant@example.test",
-      password: "SuperSecret!42",
+      password: testPortalSecret,
     }, popup);
     expect(saved).toMatchObject({ ok: true, origin: "https://acme.myworkdayjobs.com" });
     expect(isEncryptedEnvelope(local[CREDENTIALS_KEY])).toBe(true);
-    expect(JSON.stringify(local)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(local)).not.toContain(testPortalSecret);
     expect(JSON.stringify(local)).not.toContain("applicant@example.test");
     expect(local.vaniBank).toBeUndefined();
     expect(session[CREDENTIALS_SESSION_KEY]).toBeDefined();
@@ -225,7 +229,7 @@ describe("unified cred* sign-in flow end to end through background.ts", () => {
     // Passive scan via credCheckOrigin returns ready + username, never password.
     const check = await ask({ type: "credCheckOrigin" }, acmePage);
     expect(check).toEqual({ state: "ready", username: "applicant@example.test" });
-    expect(JSON.stringify(check)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(check)).not.toContain(testPortalSecret);
     expect(await ask({ type: "credCheckOrigin" }, otherPage)).toEqual({ state: "none" });
 
     // Explicit trusted click via credGet returns exact-origin credential.
@@ -233,7 +237,7 @@ describe("unified cred* sign-in flow end to end through background.ts", () => {
       found: true,
       origin: "https://acme.myworkdayjobs.com",
       username: "applicant@example.test",
-      password: "SuperSecret!42",
+      password: testPortalSecret,
     });
     expect(await ask({ type: "credGet" }, otherPage)).toEqual({ found: false });
     expect(await ask({ type: "credListOrigins" }, popup)).toEqual({
@@ -243,22 +247,24 @@ describe("unified cred* sign-in flow end to end through background.ts", () => {
 
     // Outbound AI jobStart scrubs active credential secrets.
     nativeReply = m => {
+      if (m.op === "ping") return undefined;
       if (m.op === "contacts") return { code: "unsupported", jarvis_owns_contacts: false };
       if (m.op === "jobStart") return { job: "j-scrub-1" };
       return { ok: true };
     };
     nativeSent = [];
-    await ask({
+    const jobReply = await ask({
       type: "jobStart",
       kind: "draft",
       request: {
         question: "Why do you want to join?",
-        job: { company: "Acme", title: "Engineer", description: "Note: SuperSecret!42 and applicant@example.test" },
+        job: { company: "Acme", title: "Engineer", description: `Note: ${testPortalSecret} and applicant@example.test` },
       },
     }, acmePage);
+    expect(jobReply).toMatchObject({ job: "j-scrub-1" });
     const jobReq = nativeSent.find(m => m.op === "jobStart");
     expect(jobReq).toBeDefined();
-    expect(JSON.stringify(jobReq)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(jobReq)).not.toContain(testPortalSecret);
     expect(JSON.stringify(jobReq)).not.toContain("applicant@example.test");
     nativeReply = undefined;
 
@@ -301,7 +307,7 @@ describe("unified cred* sign-in flow end to end through background.ts", () => {
       iterations: 1_000,
     });
     await store1.unlock("correct-horse-battery");
-    await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", "Secret!99");
+    await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", "synthetic-test-value-99");
 
     await expect(store1.lock()).rejects.toThrow(/Could not clear credential session key/);
     expect(localMem.data["vaniCredentialsKeyRevoked"]).toBe(true);
@@ -361,10 +367,11 @@ describe("login form detector and dedicated sign-in writer", () => {
     pw.on("input", () => events.push("pw:input"));
     pw.on("change", () => events.push("pw:change"));
 
-    const res = fillLoginForm(match!, { username: "applicant@example.test", password: "MyPassword!1" });
+    const testFillVal = "synthetic-test-value-1";
+    const res = fillLoginForm(match!, { username: "applicant@example.test", password: testFillVal });
     expect(res).toEqual({ filledEmail: true, filledPassword: true, filledCount: 2 });
     expect(email.value).toBe("applicant@example.test");
-    expect(pw.value).toBe("MyPassword!1");
+    expect(pw.value).toBe(testFillVal);
     expect(events).toEqual(["email:input", "email:change", "pw:input", "pw:change"]);
     expect(submitted).toBe(0);
   });
@@ -384,10 +391,11 @@ describe("login form detector and dedicated sign-in writer", () => {
 
     const match = detectLoginForm(doc as unknown as Document, "https://acme.myworkdayjobs.com/en-US/Careers/login");
     expect(match).not.toBeNull();
-    const res = fillLoginForm(match!, { username: "applicant@example.test", password: "MyPassword!1" });
+    const testFillVal = "synthetic-test-value-1";
+    const res = fillLoginForm(match!, { username: "applicant@example.test", password: testFillVal });
     expect(res).toEqual({ filledEmail: true, filledPassword: true, filledCount: 2 });
     expect(email.value).toBe("applicant@example.test");
-    expect(pw.value).toBe("MyPassword!1");
+    expect(pw.value).toBe(testFillVal);
     expect(inputTypes).toEqual([undefined, "insertText"]);
   });
 
@@ -505,29 +513,30 @@ describe("privacy and zero-leak guardrails", () => {
     expect(classify({ kind: "password", label: "Password", name: "password", autocomplete: "current-password" })).toBe("secret");
     expect(untouchable("password")).toBe(true);
 
+    const testSecretVal = "synthetic-test-fixture-value-42";
     const b = emptyBank();
     const cap = mergeCapture(b, [
-      { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: ["SuperSecret!42"], options: [] },
+      { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: [testSecretVal], options: [] },
     ], "acme.myworkdayjobs.com");
     expect(cap.skippedSecret).toBe(1);
     expect(Object.keys(cap.bank.answers)).toEqual([]);
-    expect(JSON.stringify(cap.bank)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(cap.bank)).not.toContain(testSecretVal);
 
     const parsed = parseBank(JSON.stringify({
       version: 1,
       answers: {
-        pw: { key: "pw", labels: ["Password"], kind: "password", value: ["SuperSecret!42"], sensitivity: "secret", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false },
+        pw: { key: "pw", labels: ["Password"], kind: "password", value: [testSecretVal], sensitivity: "secret", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false },
       },
       settings: { captureSelfId: false, disabledHosts: [] },
     }));
     expect(parsed.droppedSecret).toBe(1);
-    expect(JSON.stringify(parsed.bank)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(parsed.bank)).not.toContain(testSecretVal);
 
     const reviewReq = buildAutofillRequest(
       [
         {
-          info: { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: ["SuperSecret!42"], options: [] },
-          current: "SuperSecret!42",
+          info: { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: [testSecretVal], options: [] },
+          current: testSecretVal,
         },
       ],
       {
@@ -536,6 +545,6 @@ describe("privacy and zero-leak guardrails", () => {
         host: "acme.myworkdayjobs.com",
       },
     );
-    expect(JSON.stringify(reviewReq)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(reviewReq)).not.toContain(testSecretVal);
   });
 });
