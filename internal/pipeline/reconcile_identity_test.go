@@ -263,8 +263,18 @@ func TestURLThatIsAmbiguousOrNotAPostingIsNotIdentity(t *testing.T) {
 	t.Run("claimed by two records", func(t *testing.T) {
 		l := openLedger(t)
 		a := ghJob(t, "1", "Staff Engineer", "Remote", shared)
-		b := ghJob(t, "2", "Staff Designer", "Remote", shared) // same listing: neither sees the other
-		reconcileOne(t, l, board, t0, a, b)
+		b := ghJob(t, "2", "Staff Designer", "Remote", shared)
+		// Seed two open records claiming the same URL directly (e.g. from prior
+		// runs or manual state); within a single board listing, same-board URL
+		// twins now fold immediately.
+		for _, p := range []posting.Posting{a, b} {
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, SeenAt: t0, Key: p.Key, Status: posting.Live,
+				Posting: &p, Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		c := lvJob(t, "a1", "Platform Lead", "Berlin", shared+"?utm_source=x")
 		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), c)
 		if s.Duplicate != 0 {

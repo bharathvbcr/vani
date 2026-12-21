@@ -439,9 +439,10 @@ func urlTwin(p posting.Posting, idx *ledgerIndex, policy survivorPolicy) (postin
 // here: p is the employer's own posting at that link, so each of them is a
 // copy of it, unless its requisition ids and p's are both non-empty and
 // disjoint (conflictingRequisitions) or their canonical countries are both
-// non-empty and disjoint (conflictingCountries), which names another job (two
-// job-board copies left split by earlier runs are the common case: one listing
-// never sees its own writes). Digested records are left untouched
+// non-empty and disjoint (conflictingCountries), which names another job (e.g.,
+// job-board copies left split across different boards or prior runs; within a
+// single board listing, earlier writes are already visible in idx). Digested
+// records are left untouched
 // (blocksExactDemotion) so handoff waits until p is Digested.
 func markURLTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, now time.Time, idx *ledgerIndex, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) || tierOfPosting(p.Key, p.SourceHost) != tierEmployer {
