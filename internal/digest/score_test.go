@@ -123,3 +123,62 @@ func TestDigestOptionsTargetAndHits(t *testing.T) {
 		t.Errorf("expected keyword-matching role to score higher: %v vs %v", shownKw[0].Result.Score, shownKw[1].Result.Score)
 	}
 }
+
+func TestNewScorerAppliesBelowStaffToEvictedBody(t *testing.T) {
+	day := time.Date(2026, 10, 18, 12, 0, 0, 0, time.UTC)
+	rules := []jobinsight.DropRule{
+		{Slot: "seniority", Values: []string{"staff_plus"}},
+	}
+	ann := map[string]string{
+		ledger.AnnCoverage:         "75",
+		ledger.AnnRank:             "75",
+		"triage.role_fit":          "strong_fit",
+		"triage.role_fit.reading":  "answered",
+		"triage.role_fit.p":        "0.92",
+		"triage.role_fit.backend":  "d1-ultra",
+		"triage.seniority":         "staff_plus",
+		"triage.seniority.reading": "answered",
+		"triage.seniority.p":       "0.95",
+		"triage.seniority.backend": "d1-ultra",
+	}
+	hydrated := ledger.Record{
+		Key:       "gh:a:staff",
+		Status:    posting.Explained,
+		FirstSeen: day.AddDate(0, 0, -1),
+		Posting: posting.Posting{
+			Key:         "gh:a:staff",
+			Company:     "Acme",
+			Title:       "Staff Software Engineer",
+			Description: "Requires 3+ years of experience in Go.",
+			PostedAt:    day.AddDate(0, 0, -1),
+		},
+		Annotations: ann,
+	}
+	evicted := hydrated
+	evicted.Posting.Description = ""
+	evicted.BodyEvicted = true
+
+	// Hydrated record triggers expyears.BelowStaff ("mid", true) and avoids the staff_plus penalty.
+	want := newScorer([]ledger.Record{hydrated}, nil, day, Options{Rules: rules}).score(hydrated)
+
+	// Without BelowStaff, the evicted record cannot inspect its description and takes the penalty.
+	withoutHook := newScorer([]ledger.Record{evicted}, nil, day, Options{Rules: rules}).score(evicted)
+	if !(want.Score > withoutHook.Score) {
+		t.Fatalf("expected hydrated score (%v) > evicted without BelowStaff (%v)", want.Score, withoutHook.Score)
+	}
+
+	// With BelowStaff wired, the evicted record matches the hydrated score exactly.
+	withHook := newScorer([]ledger.Record{evicted}, nil, day, Options{
+		Rules: rules,
+		BelowStaff: func(r ledger.Record) (string, bool) {
+			if r.Key == evicted.Key {
+				return "mid", true
+			}
+			return "", false
+		},
+	}).score(evicted)
+	if withHook.Score != want.Score || withHook.Relevance != want.Relevance {
+		t.Fatalf("evicted with BelowStaff = (score=%v rel=%v), want hydrated (score=%v rel=%v)",
+			withHook.Score, withHook.Relevance, want.Score, want.Relevance)
+	}
+}

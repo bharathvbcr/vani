@@ -114,7 +114,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 
 		// Under default weights, fitHeavy leads covHeavy.
 		wDefault := newWired(cfg, state, io.Discard)
-		gotDefault := orderedWith(recs, nil, wDefault.advanceOrder())
+		gotDefault := orderedWith(recs, nil, wDefault.advanceOrder(recs))
 		if !slices.Equal(gotDefault, []string{"gh:a:fit", "gh:a:cov"}) {
 			t.Fatalf("default weights advance order = %v, want fitHeavy first", gotDefault)
 		}
@@ -128,7 +128,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		// orderAdvance flips to covHeavy first.
 		wFitted := newWired(cfg, state, io.Discard)
 		todoAdv := slices.Clone(recs)
-		advScores := orderAdvance(todoAdv, recs, nil, wFitted.advanceOrder())
+		advScores := orderAdvance(todoAdv, recs, nil, wFitted.advanceOrder(recs))
 		if got := keysOf(todoAdv); !slices.Equal(got, []string{"gh:a:cov", "gh:a:fit"}) {
 			t.Errorf("fitted weights orderAdvance = %v, want covHeavy first", got)
 		}
@@ -160,12 +160,17 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		if digWarn != "" {
 			t.Fatalf("digestOptions unexpected warning: %s", digWarn)
 		}
+		if err := attachDigestTarget(&digOpts, cfg.TargetSummary, recs, nil); err != nil {
+			t.Fatalf("attachDigestTarget: %v", err)
+		}
 		if digOpts.Weights == nil || digOpts.Weights.Coverage != 0.70 {
 			t.Fatalf("digestOptions did not carry fitted weights: %+v", digOpts.Weights)
 		}
 		digRC := jobinsight.NewRankContext(recs, nil, now())
 		digRC.Semantic = digOpts.Semantic
 		digRC.DropRules, digRC.TitleRank = digOpts.Rules, digOpts.TitleRank
+		digRC.Target, digRC.Hits = digOpts.Target, digOpts.Hits
+		digRC.BelowStaff = digOpts.BelowStaff
 		digRC.KBMatch, digRC.AgeNeutral = digOpts.KBMatch, digOpts.AgeNeutral
 		digRC.HalfLifeDays, digRC.Weights = digOpts.HalfLifeDays, digOpts.Weights
 		digRC.EscalateBelowP, digRC.Manual = digOpts.EscalateBelowP, digOpts.Manual
@@ -183,6 +188,9 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 			wantDigest := digRC.ScoreOf(r)
 			if advScores[r.Key] != wantDigest.Score {
 				t.Errorf("%s: orderAdvance score=%v, digest ScoreOf=%v", r.Key, advScores[r.Key], wantDigest.Score)
+			}
+			if advScores[r.Key] != wantJobs.Score {
+				t.Errorf("%s: orderAdvance score=%v, jobs ScoreOf=%v", r.Key, advScores[r.Key], wantJobs.Score)
 			}
 		}
 
@@ -226,7 +234,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 		}
 
 		// Without calibration, r1 (p=0.90) outranks r2 (p=0.60).
-		if got := orderedWith(recs, nil, newWired(cfg, state, io.Discard).advanceOrder()); !slices.Equal(got, []string{"gh:a:cal1", "gh:a:cal2"}) {
+		if got := orderedWith(recs, nil, newWired(cfg, state, io.Discard).advanceOrder(recs)); !slices.Equal(got, []string{"gh:a:cal1", "gh:a:cal2"}) {
 			t.Fatalf("uncalibrated advance order = %v, want cal1 first", got)
 		}
 		relUncal, _ := notesRelevance(cfg, state, func() []ledger.Record { return recs }, func(string, ...any) {})(r1)
@@ -237,7 +245,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 
 		// With calibration, r2 outranks r1 in orderAdvance, warmRanked, and orderNotesDrain.
 		wCal := newWired(cfg, state, io.Discard)
-		if got := orderedWith(recs, nil, wCal.advanceOrder()); !slices.Equal(got, []string{"gh:a:cal2", "gh:a:cal1"}) {
+		if got := orderedWith(recs, nil, wCal.advanceOrder(recs)); !slices.Equal(got, []string{"gh:a:cal2", "gh:a:cal1"}) {
 			t.Errorf("calibrated orderAdvance = %v, want cal2 first", got)
 		}
 		if docs, _ := warmRankedIn(recs, nil, cfg, state, nil); !slices.Equal(docKeys(docs), []string{"gh:a:cal2", "gh:a:cal1"}) {
@@ -292,7 +300,7 @@ func TestSharedRankContextAppliesFittedWeightsCalibrationAndMarks(t *testing.T) 
 
 		// orderAdvance puts LikedCo ahead of UnmarkedCo.
 		todoAdv := slices.Clone(todo)
-		orderAdvance(todoAdv, all, nil, w.advanceOrder())
+		orderAdvance(todoAdv, all, nil, w.advanceOrder(all))
 		if got := keysOf(todoAdv); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
 			t.Errorf("marks orderAdvance = %v, want liked first", got)
 		}
@@ -368,7 +376,7 @@ func TestWarmBeforeAdvanceMatchesAdvancePlanOrder(t *testing.T) {
 	want := []string{"gh:a:us-incl", "gh:a:us-plain", "gh:a:nonus-incl", "gh:a:us-excl"}
 
 	// preAdvanceDocs with titleRank and usFirst matches advancePlan.
-	preOpts := append(warmOrderFor(cfg, state, nil, nil), withUSFirst(cfg.AdvanceUSFirst))
+	preOpts := append(warmOrderFor(cfg, state, recs, nil, nil), withUSFirst(cfg.AdvanceUSFirst))
 	gotPre := docKeys(preAdvanceDocs(recs, nil, w.titleRank(), preOpts...))
 	if !slices.Equal(gotPre, want) {
 		t.Fatalf("preAdvanceDocs = %v, want %v", gotPre, want)
@@ -474,11 +482,11 @@ func TestSharedRankContextAdversarial(t *testing.T) {
 		w := newWired(cfg, state, io.Discard)
 
 		w.orderNotesDrain(nil, nil)
-		orderAdvance(nil, nil, w.titleRank(), warmOrderFor(cfg, state, nil, nil)...)
+		orderAdvance(nil, nil, w.titleRank(), warmOrderFor(cfg, state, nil, nil, nil)...)
 		if docs, ranks := warmRankedIn(nil, nil, cfg, state, nil); len(docs) != 0 || ranks == nil || len(ranks) != 0 {
 			t.Errorf("warmRankedIn(nil) = (%d docs, %v)", len(docs), ranks)
 		}
-		if docs := preAdvanceDocs(nil, nil, w.titleRank(), warmOrderFor(cfg, state, nil, nil)...); len(docs) != 0 {
+		if docs := preAdvanceDocs(nil, nil, w.titleRank(), warmOrderFor(cfg, state, nil, nil, nil)...); len(docs) != 0 {
 			t.Errorf("preAdvanceDocs(nil) = %d docs", len(docs))
 		}
 		relFn := notesRelevance(cfg, state, func() []ledger.Record { return nil }, func(string, ...any) {})
@@ -569,9 +577,9 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 
 		var warn bytes.Buffer
 		w := newWired(cfg, state, &warn)
-		opt := w.advanceOrder()
+		opt := w.advanceOrder(recs)
 		if opt == nil {
-			t.Fatal("w.advanceOrder() returned nil with semantic off")
+			t.Fatal("w.advanceOrder(recs) returned nil with semantic off")
 		}
 		set := settingsOf([]orderOption{opt})
 		if !set.scoreOrder {
@@ -615,7 +623,7 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 
 		warn.Reset()
 		todoMarks := []ledger.Record{unmarked, liked}
-		orderAdvance(todoMarks, all, nil, w.advanceOrder())
+		orderAdvance(todoMarks, all, nil, w.advanceOrder(all))
 		if got := keysOf(todoMarks); !slices.Equal(got, []string{"gh:l:1", "gh:u:1"}) {
 			t.Errorf("semantic off company marks orderAdvance = %v, want liked first", got)
 		}
@@ -654,7 +662,7 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 
 		var warn bytes.Buffer
 		w := newWired(cfg, state, &warn)
-		opt := w.advanceOrder()
+		opt := w.advanceOrder(recs)
 		set := settingsOf([]orderOption{opt})
 		if !set.scoreOrder || set.semantic != nil {
 			t.Fatalf("empty cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)
@@ -701,7 +709,7 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 
 		var warn bytes.Buffer
 		w := newWired(cfg, state, &warn)
-		opt := w.advanceOrder()
+		opt := w.advanceOrder(all)
 		set := settingsOf([]orderOption{opt})
 		if !set.scoreOrder || set.semantic != nil {
 			t.Fatalf("corrupt cache settings: scoreOrder=%v semantic!=nil=%v", set.scoreOrder, set.semantic != nil)

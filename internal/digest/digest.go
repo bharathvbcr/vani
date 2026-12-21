@@ -132,6 +132,10 @@ type Options struct {
 	// keyword part unknown (its prior).
 	Target bool
 	Hits   func(r ledger.Record) (title, body int)
+	// BelowStaff is jobinsight.RankContext.BelowStaff: the seniority level r's
+	// stated years imply when a staff reading is contradicted by them, read from
+	// stored job facts when r's body is evicted or expyears.BelowStaff otherwise.
+	BelowStaff func(r ledger.Record) (string, bool)
 	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
 	// postings are not aged.
 	AgeNeutral map[string]bool
@@ -269,6 +273,7 @@ func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 	c := jobinsight.NewRankContext(all, m, now)
 	c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
 	c.Target, c.Hits = o.Target, o.Hits
+	c.BelowStaff = o.BelowStaff
 	c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }

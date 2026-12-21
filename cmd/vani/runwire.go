@@ -71,9 +71,9 @@ func baseAdvancePlan(kind advanceKind, limit, workers int, warn func(string, ...
 //	Limit       the tuned cap, else advance_per_run   advance_per_run (a tune is not read)
 //	Workers     the tuned --workers, else advance_concurrency   advance_concurrency
 //	Skip        the tuned --list-only            never
-//	Order       title rank, then the shared      title rank only
-//	            RankContext score order (with
-//	            knowledge-base match when on)
+//	Order       shared RankContext score order   shared RankContext score order
+//	            (with knowledge-base match when  (with knowledge-base match when
+//	            on)                              on)
 //	            US first: the tuned --us-first   US first: advance_us_first
 //	            or advance_us_first
 //	FillFunnel  yes (the run record + warnings)    yes (warnings; it keeps no record)
@@ -108,18 +108,20 @@ func (w *wired) advancePlan(kind advanceKind, policy pipeline.DropPolicy, protec
 		// fills, so it is resolved when the phase orders, not when it is planned.
 		slots := withSlots(p.Limit)
 		p.Order = func(todo, all []ledger.Record) {
-			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(), usFirst, slots}, extra...)...)
+			orderAdvance(todo, all, rank, append([]orderOption{w.advanceOrder(all), usFirst, slots}, extra...)...)
 		}
 		scopeAdvance(&p, tuned, w.warnf)
 	case kindInbox:
-		// An inbox poll is not a run and takes no run options; the config's
-		// advance_us_first orders it all the same.
+		// An inbox poll is not a run and takes no run options; it shares the
+		// RankContext score order and the config's advance_us_first.
 		vis := w.visibilityOptions(now())
 		p.Visibility = &vis
 		p.MaxAge = w.cfg.DigestTopOpenMaxAge()
 		p.AgeNeutral = jobinsight.AgeNeutralSet(w.cfg.AgeNeutralCompanies)
 		slots := withSlots(p.Limit)
-		p.Order = func(todo, all []ledger.Record) { orderAdvance(todo, all, rank, inboxUSFirst, slots) }
+		p.Order = func(todo, all []ledger.Record) {
+			orderAdvance(todo, all, rank, w.advanceOrder(all), inboxUSFirst, slots)
+		}
 	}
 	// Counts only. The callback has no posting key; an inbox or rescore with
 	// no live run id is a no-op inside noteLive's writer.
