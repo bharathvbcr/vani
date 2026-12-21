@@ -940,17 +940,28 @@ function frameDoc(el: Element): Document | null {
   try { return (el as HTMLIFrameElement).contentDocument; } catch { return null; }
 }
 
-/** Candidates in document order, descending into open shadow roots and same-origin frames. */
+function shadowOf(el: Element): ShadowRoot | null {
+  try {
+    const dom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (e: Element) => ShadowRoot | null } } }).chrome?.dom;
+    if (typeof dom?.openOrClosedShadowRoot === "function") {
+      return dom.openOrClosedShadowRoot(el) ?? null;
+    }
+  } catch { /* fall back to open shadowRoot */ }
+  return el.shadowRoot ?? null;
+}
+
+/** Candidates in document order, descending into open/closed shadow roots and same-origin frames. */
 function walk(root: ParentNode, w: Walk, depth: number): void {
   w.roots.push(root);
-  const own = (root as Element).shadowRoot; // scanning from a shadow host itself
+  const own = (root as { nodeType?: number }).nodeType === 1 ? shadowOf(root as Element) : (root as Element).shadowRoot; // scanning from a shadow host itself
   if (own && depth < MAX_DEPTH) walk(own, w, depth + 1);
   for (const el of Array.from(root.querySelectorAll<HTMLElement>("*"))) {
     if (w.capped) return;
     if (++w.scanned > MAX_SCAN_NODES || ((w.scanned & 255) === 0 && performance.now() - w.t0 > MAX_SCAN_MS)) { w.capped = true; return; }
     if (el.matches(CANDIDATE)) w.cands.push(el);
     if (depth >= MAX_DEPTH) continue;
-    if (el.shadowRoot) walk(el.shadowRoot, w, depth + 1);
+    const sr = shadowOf(el);
+    if (sr) walk(sr, w, depth + 1);
     else if (el.localName === "iframe" || el.localName === "frame") {
       const d = frameDoc(el);
       if (d) walk(d, w, depth + 1);

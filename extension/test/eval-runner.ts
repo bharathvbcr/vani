@@ -23,6 +23,8 @@ import type { Readable, Writable } from "node:stream";
 import type { AutofillRequest } from "../src/autofilljob";
 import { BASICS_HOST, mergeCapture } from "../src/bank";
 import { basicsFields } from "../src/basics";
+import { BROWSER_COVERS_KEY, BROWSER_RESUMES_KEY } from "../src/browserattachments";
+import { postingKey } from "../src/applied";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
 import type { FixtureGateKind, FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
@@ -1591,6 +1593,30 @@ async function main(): Promise<void> {
       "Dear Hiring Team, I am excited to apply with experience in Go and TypeScript distributed systems.",
     );
 
+    const browserAttachmentsForStep = (portal: string, host: string, step: number, isMultiStep: boolean) => {
+      const frameUrl = isMultiStep
+        ? `https://${host}:${gh.port}/eval/${portal}/step/${step}`
+        : `https://${host}:${gh.port}/eval/${portal}`;
+      const urls = [frameUrl];
+      if (CROSS_ORIGIN_IFRAME_PORTALS.has(portal)) {
+        urls.push(
+          isMultiStep
+            ? `http://127.0.0.1:${site.port}/embed/${portal}/step/${step}`
+            : `http://127.0.0.1:${site.port}/embed/${portal}`,
+        );
+      }
+      const resumes: Record<string, typeof syntheticResume> = {};
+      const covers: Record<string, typeof syntheticCover> = {};
+      for (const u of urls) {
+        const k = postingKey(u);
+        if (k) {
+          resumes[k] = syntheticResume;
+          covers[k] = syntheticCover;
+        }
+      }
+      return { [BROWSER_RESUMES_KEY]: resumes, [BROWSER_COVERS_KEY]: covers };
+    };
+
     for (const entry of manifest.fixtures) {
       const isMultiStep = Array.isArray(entry.steps) && entry.steps.length > 1;
       const stepDefs = isMultiStep
@@ -1608,8 +1634,9 @@ async function main(): Promise<void> {
 
       let detPrevNav: BootedNav | null = null;
       for (const st of stepDefs) {
+        const stepAttachments = browserAttachmentsForStep(entry.portal, entry.host, st.step, isMultiStep);
         await cdp.eval(sw, `(async () => {
-          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "", ...${JSON.stringify(stepAttachments)} });
           Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
           vaniLive.autofill.enabled = false;
           Object.assign(vaniLive.documents, {
@@ -1655,8 +1682,9 @@ async function main(): Promise<void> {
 
       let embPrevNav: BootedNav | null = null;
       for (const st of stepDefs) {
+        const stepAttachments = browserAttachmentsForStep(entry.portal, entry.host, st.step, isMultiStep);
         await cdp.eval(sw, `(async () => {
-          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "", ...${JSON.stringify(stepAttachments)} });
           Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
           vaniLive.autofill.enabled = false;
           Object.assign(vaniLive.documents, {
@@ -1708,8 +1736,9 @@ async function main(): Promise<void> {
       for (let stepIdx = 0; stepIdx < stepDefs.length; stepIdx++) {
         const st = stepDefs[stepIdx]!;
         const prefix = isMultiStep ? `s${st.step}_` : "";
+        const stepAttachments = browserAttachmentsForStep(entry.portal, entry.host, st.step, isMultiStep);
         await cdp.eval(sw, `(async () => {
-          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(rewBank)}, vaniBankMerged: "" });
+          await chrome.storage.local.set({ vaniBank: ${JSON.stringify(rewBank)}, vaniBankMerged: "", ...${JSON.stringify(stepAttachments)} });
           Object.assign(vaniLive.similar, { enabled: true, delayMs: 0, pair: null, url: ${JSON.stringify(similarUrl)}, calls: [], refused: [] });
           vaniLive.autofill.enabled = false;
           // Pass 3 binds the synthetic PDFs itself rather than inheriting Pass 2's state.

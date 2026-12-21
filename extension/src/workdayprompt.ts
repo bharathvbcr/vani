@@ -7,6 +7,7 @@
 // aria-required="false" when not required, and a leaf carries data-automation-checked, data-uxi-multiselectlistitem-isselected
 // and -hassidecharm. A click on the page's job heading (data-automation-id=jobTitleHeading) closes an open popup. This file only
 // reads the DOM: fill.ts drives it.
+import { closestComposed, composedContains } from "./domwidget";
 import { clean, ownText } from "./optiontext";
 export { exactLabel } from "./normalize";
 
@@ -16,10 +17,34 @@ export const PROMPT_POPUP = "[data-automation-id=responsiveMonikerPrompt]";
 export const MAX_PROMPT_LABEL = 300;
 const MAX_CHIPS = 200;
 
+function promptRoots(el: Element): ParentNode[] {
+  const roots: ParentNode[] = [];
+  const own = el.getRootNode?.() as ParentNode | undefined;
+  if (own && typeof own.querySelectorAll === "function") roots.push(own);
+  if (el.ownerDocument && el.ownerDocument !== own && typeof el.ownerDocument.querySelectorAll === "function") {
+    roots.push(el.ownerDocument);
+  }
+  return roots;
+}
+
+function findByIdInRoot(root: ParentNode, id: string): HTMLElement | null {
+  const docOrShadow = root as { getElementById?: (s: string) => HTMLElement | null };
+  if (typeof docOrShadow.getElementById === "function") {
+    const found = docOrShadow.getElementById(id);
+    if (found) return found;
+  }
+  if (typeof root.querySelectorAll === "function") {
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>("[id]"))) {
+      if (el.getAttribute("id") === id) return el;
+    }
+  }
+  return null;
+}
+
 /** The container of a prompt's search input, or null when `el` is not one. */
 export function promptBox(el: Element): HTMLElement | null {
   if (el.localName !== "input" || el.getAttribute("data-uxi-widget-type") !== "selectinput") return null;
-  return el.closest(PROMPT_BOX) as HTMLElement | null;
+  return closestComposed(el, PROMPT_BOX);
 }
 
 export const isPromptInput = (el: Element): boolean => promptBox(el) !== null;
@@ -52,8 +77,10 @@ export function promptValue(el: Element): string[] | null {
 export function promptPopup(box: Element): HTMLElement | null {
   const id = box.getAttribute("id");
   if (!id) return null;
-  for (const p of Array.from(box.ownerDocument.querySelectorAll<HTMLElement>(PROMPT_POPUP))) {
-    if (p.getAttribute("data-associated-widget") === id) return p;
+  for (const root of promptRoots(box)) {
+    for (const p of Array.from(root.querySelectorAll<HTMLElement>(PROMPT_POPUP))) {
+      if (p.getAttribute("data-associated-widget") === id) return p;
+    }
   }
   return null;
 }
@@ -64,14 +91,19 @@ export function promptPopup(box: Element): HTMLElement | null {
  */
 export function popupInput(popup: Element): HTMLElement | null {
   const id = popup.getAttribute("data-associated-widget");
-  const box = id ? popup.ownerDocument.getElementById(id) : null;
+  if (!id) return null;
+  let box: HTMLElement | null = null;
+  for (const root of promptRoots(popup)) {
+    box = findByIdInRoot(root, id);
+    if (box) break;
+  }
   const input = box?.querySelector<HTMLElement>("input[data-uxi-widget-type=selectinput]") ?? null;
-  return input && promptBox(input) === box && !popup.contains(input) ? input : null;
+  return input && promptBox(input) === box && !composedContains(popup, input) ? input : null;
 }
 
 /** Is `el` inside the popup of some prompt (its list, and the radio or checkbox in each option)? Not a question of the form. */
 export function inPromptPopup(el: Element): boolean {
-  const popup = el.closest(PROMPT_POPUP);
+  const popup = closestComposed(el, PROMPT_POPUP);
   return popup !== null && popupInput(popup) !== null;
 }
 

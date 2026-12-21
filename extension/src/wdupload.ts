@@ -6,7 +6,7 @@
 // formaudit.ts and entries.ts already read, there as a substring), and the page may clear the input once it has the file. A page whose items look
 // otherwise never confirms an upload here: Fill then says the page did not take the file, and leaves the box as it was.
 // One owner of those markers for the scan (extract.ts), Fill (fill.ts) and the form audit's write check (content.ts).
-import { composedContains, parentOf } from "./domwidget";
+import { closestComposed, composedContains, parentOf } from "./domwidget";
 
 const WIDGET = "[data-automation-id='attachments-FileUpload'], [data-automation-id='file-upload-drop-zone']";
 const PICK = "[data-automation-id='select-files']";
@@ -23,9 +23,9 @@ export const UPLOAD_CONFIRM_MS = 8_000;
 export function uploadRoot(el: Element): Element | null {
   const input = el as HTMLInputElement;
   if (el.localName !== "input" || input.type !== "file") return null;
-  const group = el.closest("[role=group]");
+  const group = closestComposed(el, "[role=group]");
   if (group && group.querySelector(`${WIDGET}, ${PICK}`)) return group;
-  return el.closest(WIDGET);
+  return closestComposed(el, WIDGET);
 }
 
 /**
@@ -90,12 +90,43 @@ function uploadInputId(el: Element): string | null {
   return name || auto ? `${name}\t${auto}` : null;
 }
 
+function sectionLabelText(root: Element): string {
+  const raw = root.getAttribute("aria-label")
+    || root.querySelector?.("h1,h2,h3,h4,h5,h6,legend,label,[data-automation-id*='label' i],[data-automation-id*='heading' i]")?.textContent
+    || "";
+  return raw.replace(/\s+/g, " ").trim().slice(0, 80).toLowerCase();
+}
+
+function wdBaseId(root: Element): [string, boolean] {
+  const lb = (root.getAttribute("aria-labelledby") ?? "").trim();
+  return lb ? [lb, true] : [(root.getAttribute("data-automation-id") ?? "").trim(), false];
+}
+
 function uploadEntryKey(el: Element): { page: string; key: string | null } {
   const page = uploadPage(el);
   const root = uploadRoot(el);
   if (root) {
-    const id = root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? "";
-    return { page, key: `${page}|wd|${id}` };
+    const [baseId, hasLb] = wdBaseId(root);
+    const ownRoot = (root.getRootNode?.() ?? root.ownerDocument) as (ParentNode & { nodeType?: number; host?: Element }) | null | undefined;
+    const peers: Element[] = [];
+    if (ownRoot?.querySelectorAll) {
+      for (const inp of Array.from(ownRoot.querySelectorAll("input[type='file']"))) {
+        const r = uploadRoot(inp);
+        if (r && !peers.includes(r) && wdBaseId(r)[0] === baseId) peers.push(r);
+      }
+    }
+    if (!peers.includes(root)) peers.push(root);
+    const hops: number[] = [];
+    for (let d = 0, cur = ownRoot; cur?.nodeType === 11 && cur.host && d < 8; d++) {
+      const p = cur.host.parentElement;
+      hops.push(p?.children ? Math.max(0, Array.from(p.children).indexOf(cur.host)) : 0);
+      cur = (cur.host.getRootNode?.() ?? cur.host.ownerDocument) as (ParentNode & { nodeType?: number; host?: Element }) | null | undefined;
+    }
+    const sp = hops.length ? `s${hops.join(".")}` : "";
+    if (hasLb && peers.length <= 1 && !sp) return { page, key: `${page}|wd|${baseId}` };
+    const lbl = sectionLabelText(root);
+    const ord = peers.length > 1 || !hasLb ? `#${Math.max(0, peers.indexOf(root))}` : "";
+    return { page, key: `${page}|wd|${baseId}|${sp}${ord}${lbl ? `|${lbl}` : ""}` };
   }
   const id = uploadInputId(el);
   return { page, key: id !== null ? `${page}|in|${id}` : null };
@@ -339,12 +370,18 @@ export function uploadWidget(el: Element): HTMLElement | null {
 
   const labels: Element[] = input.labels ? Array.from(input.labels) : [];
   if (labels.length === 0) {
-    const wrapping = el.closest?.("label");
+    const wrapping = closestComposed(el, "label");
     if (wrapping) labels.push(wrapping);
-    if (el.id && el.ownerDocument?.querySelectorAll) {
+    if (el.id) {
       try {
         const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(el.id) : el.id.replace(/["\\]/g, "\\$&");
-        for (const l of Array.from(el.ownerDocument.querySelectorAll(`label[for="${esc}"]`))) if (!labels.includes(l)) labels.push(l);
+        const roots: ParentNode[] = [];
+        const own = el.getRootNode?.() as ParentNode | undefined;
+        if (own && typeof own.querySelectorAll === "function") roots.push(own);
+        if (el.ownerDocument && el.ownerDocument !== own && typeof el.ownerDocument.querySelectorAll === "function") roots.push(el.ownerDocument);
+        for (const root of roots) {
+          for (const l of Array.from(root.querySelectorAll(`label[for="${esc}"]`))) if (!labels.includes(l)) labels.push(l);
+        }
       } catch {}
     }
   }
