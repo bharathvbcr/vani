@@ -123,7 +123,7 @@ struct DuplicatesSheet: View {
                 }
             }
             if let blockedReason {
-                Label(blockedReason, systemImage: "hand.raised").font(.caption).foregroundStyle(.red)
+                Label(blockedReason, systemImage: "hand.raised").font(.caption).foregroundStyle(.problem)
             }
             if c.crossKind {
                 Toggle("Allow merging choice answers with text answers", isOn: Binding(

@@ -277,7 +277,7 @@ private struct Tile: View {
                 HStack {
                     Image(systemName: symbol).foregroundStyle(tint).font(.title3)
                     Spacer(minLength: 4)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                 }
                 Text(title)
                     .font(.subheadline.weight(.medium))
@@ -293,7 +293,7 @@ private struct Tile: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.85)
                 Spacer(minLength: 4)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -305,7 +305,7 @@ private struct Tile: View {
         case let .unavailable(why):
             Label(why, systemImage: "exclamationmark.triangle.fill")
                 .font(.headline)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warning)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: minValueHeight, alignment: .leading)
@@ -400,7 +400,7 @@ private struct SetupCard: View {
                                 }
                                 Spacer(minLength: 8)
                                 Text(actionTitle(item)).font(.callout).foregroundStyle(.tint)
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                             }
                             .padding(.vertical, 8)
                             .contentShape(Rectangle())
@@ -423,10 +423,10 @@ private struct SetupCard: View {
 
     private func color(_ s: HomeOverview.SetupItem.State) -> Color {
         switch s {
-        case .done: .green
-        case .todo: .blue
-        case .problem: .red
-        case .unknown: .orange
+        case .done: SemanticTone.healthy.foreground
+        case .todo: SemanticTone.info.foreground
+        case .problem: SemanticTone.problem.foreground
+        case .unknown: SemanticTone.warning.foreground
         }
     }
 
@@ -459,7 +459,7 @@ private struct TopRolesCard: View {
 
     @ViewBuilder private var content: some View {
         if let err = jobs.error {
-            Placeholder(symbol: "exclamationmark.triangle.fill", text: "Could not load roles: \(HomeOverview.oneLine(err, max: 160))", tint: .orange)
+            Placeholder(symbol: "exclamationmark.triangle.fill", text: "Could not load roles: \(HomeOverview.oneLine(err, max: 160))", tint: .warning)
             Button("Try again") { jobs.reload() }
         } else if jobs.page == nil {
             HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Loading roles…").foregroundStyle(.secondary) }
@@ -510,8 +510,8 @@ private struct RoleRow: View {
                 Text(job.title).fontWeight(.semibold).lineLimit(2)
                 HStack(spacing: 6) {
                     Text(job.company).foregroundStyle(.secondary)
-                    if let w = job.whereLabel { Text("·").foregroundStyle(.tertiary); Text(w).foregroundStyle(.secondary).lineLimit(1) }
-                    if let age = job.ageLabel { Text("·").foregroundStyle(.tertiary); Text(age).foregroundStyle(.secondary) }
+                    if let w = job.whereLabel { Text("·").foregroundStyle(.secondary); Text(w).foregroundStyle(.secondary).lineLimit(1) }
+                    if let age = job.ageLabel { Text("·").foregroundStyle(.secondary); Text(age).foregroundStyle(.secondary) }
                 }
                 .font(.callout)
                 if let note = HomeOverview.fitNote(job) {
@@ -558,7 +558,7 @@ private struct PipelineCard: View {
             case .pending:
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading status…").foregroundStyle(.secondary) }
             case let .failed(why):
-                Placeholder(symbol: "xmark.octagon.fill", text: "vani could not report its status: \(HomeOverview.oneLine(why, max: 200))", tint: .red)
+                Placeholder(symbol: "xmark.octagon.fill", text: "vani could not report its status: \(HomeOverview.oneLine(why, max: 200))", tint: .problem)
                 Button("Try again", action: refresh)
             case let .ready(s):
                 let health = s.health(at: now)
@@ -577,7 +577,7 @@ private struct PipelineCard: View {
                 ForEach(Array(issues.prefix(3).enumerated()), id: \.offset) { _, issue in
                     HStack(alignment: .top, spacing: 6) {
                         Image(systemName: issue.severity == .problem ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                            .foregroundStyle(issue.severity == .problem ? .red : .orange)
+                            .foregroundStyle(issue.severity == .problem ? Color.problem : Color.warning)
                         Text(issue.title).font(.callout)
                     }
                 }
@@ -586,16 +586,16 @@ private struct PipelineCard: View {
                 }
                 if s.schedule.isUnkept {
                     Label("Schedule not kept: no daemon is running", systemImage: "calendar.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(.warning)
                 } else if let next = s.schedule.nextRun {
                     Label("Next run \(next.formatted(date: .abbreviated, time: .shortened))", systemImage: "calendar")
                         .font(.caption).foregroundStyle(.secondary)
                 } else if !s.schedule.ok {
                     Label("Next run unknown: the schedule could not be read", systemImage: "calendar.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(.warning)
                 }
                 if let checkedAt {
-                    Text("Checked \(checkedAt.formatted(date: .omitted, time: .shortened))").font(.caption2).foregroundStyle(.tertiary)
+                    Text("Checked \(checkedAt.formatted(date: .omitted, time: .shortened))").font(.caption2).foregroundStyle(.secondary)
                 }
             }
         })
@@ -615,7 +615,7 @@ private struct ActivityCard: View {
         }, content: {
             if rows.isEmpty {
                 if storeError != nil {
-                    Placeholder(symbol: "exclamationmark.triangle.fill", text: "The activity log is unavailable: the answer bank could not be read.", tint: .orange)
+                    Placeholder(symbol: "exclamationmark.triangle.fill", text: "The activity log is unavailable: the answer bank could not be read.", tint: .warning)
                 } else {
                     Placeholder(symbol: "clock", text: "No activity yet. Saves, fills and edits from your browsers and this app appear here.")
                 }
@@ -633,7 +633,7 @@ private struct ActivityCard: View {
                             if let at = row.at {
                                 Text(at, style: .relative).font(.caption).foregroundStyle(.secondary).monospacedDigit()
                             } else {
-                                Text("time unknown").font(.caption).foregroundStyle(.tertiary)
+                                Text("time unknown").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                         .padding(.vertical, 6)

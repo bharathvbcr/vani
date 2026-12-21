@@ -93,7 +93,7 @@ struct RetriageSection: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Label(RetriagePresentation.header(at: m.at), systemImage: "sparkles")
                     .font(.subheadline.weight(.semibold))
-                if stale != nil { Chip(text: "out of date", tint: .orange) }
+                if stale != nil { Chip(text: "out of date", tone: .warning) }
                 Spacer()
                 Button("Clear", systemImage: "xmark.circle") {
                     let request = DestructiveActionRequest(
@@ -127,15 +127,21 @@ struct RetriageSection: View {
             if let stale {
                 Label(stale, systemImage: "clock.badge.exclamationmark")
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(RetriagePresentation.ruleNotes(status: job.status), id: \.self) { note in
                 Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
-        // A reading ranking ignores is shown muted: never as current.
-        .opacity(stale == nil ? 1 : 0.65)
+        // A reading ranking ignores stays at full contrast and is distinguished by its badge, warning note, and border.
+        .padding(stale == nil ? 0 : 8)
+        .overlay {
+            if stale != nil {
+                RoundedRectangle(cornerRadius: 8)
+                    .strokeBorder(SemanticTone.warning.border, lineWidth: 1)
+            }
+        }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("retriage.stored")
     }
@@ -165,7 +171,7 @@ struct RetriageSection: View {
                             .accessibilityHidden(true)
                         Text(verbatim: row.after).fontWeight(row.changed ? .semibold : .regular)
                         if row.changed {
-                            Chip(text: "changed", tint: .accentColor)
+                            Chip(text: "changed", tone: .accent)
                         } else {
                             Color.clear.frame(width: 1, height: 1)
                         }
@@ -217,7 +223,7 @@ struct RetriageSection: View {
                 Label {
                     Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 if let cost = text.costNote {
                     Text(verbatim: cost).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -306,7 +312,7 @@ struct RetriageConfirmSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             if let blocked = confirmation.blockedReason {
                 Label(blocked, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("retriage.blocked")
             }

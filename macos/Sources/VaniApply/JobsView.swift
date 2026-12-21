@@ -205,7 +205,7 @@ private struct SavedSearchesSection: View {
     @ViewBuilder private var content: some View {
         if let message = jobs.searchesError {
             HStack(spacing: 6) {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 Text(verbatim: "Couldn't read the saved searches: \(message)")
                     .font(.callout).foregroundStyle(.secondary)
                     .textSelection(.enabled)
@@ -297,7 +297,7 @@ private struct ViewSwitcher: View {
                         .background(selected ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.16), in: Capsule())
                 }
             }
-            .foregroundStyle(selected ? Color.primary : (empty ? Color.secondary.opacity(0.55) : Color.secondary))
+            .foregroundStyle(selected ? Color.primary : Color.secondary)
             .padding(.horizontal, compact ? 7 : 10).padding(.vertical, 4)
             .background {
                 if selected { Capsule().fill(.background).shadow(color: .black.opacity(0.12), radius: 1, y: 0.5) }
@@ -756,7 +756,7 @@ private struct LocationPopover: View {
                 if shown.isEmpty {
                     Text("No matches")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                 } else {
                     ForEach(shown) { row in
                         Toggle(isOn: member(kind, row.token)) {
@@ -1117,7 +1117,7 @@ private struct StaleRowsBanner: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+                .semanticForeground(.warning)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Couldn't refresh. These roles are from \(readAt.formatted(date: .omitted, time: .shortened)) and may be out of date.")
@@ -1130,7 +1130,7 @@ private struct StaleRowsBanner: View {
             Button("Try Again") { jobs.reload() }
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(.orange.opacity(0.12))
+        .semanticSurface(.warning, in: Rectangle())
         .accessibleInteractiveBanner()
     }
 }
@@ -1289,17 +1289,17 @@ private struct JobList: View {
                     if let triage, let pending = page.pending {
                         // A button, so the backlog is one click from the ranked views.
                         Button { jobs.view = .pending } label: {
-                            StatePill(symbol: "hourglass", text: triage, tint: .orange)
+                            StatePill(symbol: "hourglass", text: triage, tone: .warning)
                         }
                         .buttonStyle(.plain)
                         .help(pending.footerHelp)
                     }
                     if let cap {
-                        StatePill(symbol: "line.3.horizontal.decrease", text: cap + " · search for more", tint: .blue)
+                        StatePill(symbol: "line.3.horizontal.decrease", text: cap + " · search for more", tone: .info)
                             .help("The list is capped at \(page.shown) roles; \(page.total) match. Search or filter to see the rest.")
                     }
                     if page.torn == true {
-                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tint: .warning)
+                        StatePill(symbol: "arrow.triangle.2.circlepath", text: "A run is writing: refresh soon", tone: .warning)
                     }
                 }
             }
@@ -1331,7 +1331,7 @@ private struct JobList: View {
                 .help(err)
             }
             if let note = jobs.labelsNote {
-                Label("Built-in labels", systemImage: "textformat").foregroundStyle(.orange).help(note)
+                Label("Built-in labels", systemImage: "textformat").foregroundStyle(.warning).help(note)
             }
             Spacer()
             if let ledger = page.ledger {
@@ -1404,12 +1404,12 @@ private struct JobRow: View {
                     Text(verbatim: job.company)
                         .lineLimit(1)
                     if let w = job.whereLabel {
-                        Text("·").foregroundStyle(.tertiary)
+                        Text("·").foregroundStyle(.secondary)
                         Text(verbatim: w).lineLimit(1)
                     }
                     // Plain text, never wrapped mid-range; the place truncates first.
                     if let pay = job.payLabel(preferring: jobs.filter.currency) {
-                        Text("·").foregroundStyle(.tertiary)
+                        Text("·").foregroundStyle(.secondary)
                         Text(verbatim: pay)
                             .lineLimit(1)
                             .fixedSize()
@@ -1420,24 +1420,24 @@ private struct JobRow: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 WrapLayout(spacing: 4) {
-                    if let cat = job.categoryLabel { Chip(text: cat, tint: .indigo) }
+                    if let cat = job.categoryLabel { Chip(text: cat, tone: .accent) }
                     // The strongest fit is the expectation, so it gets no chip.
                     if let fit = job.fitLabel, job.triage?["role_fit"] != Job.roleFitOrder.first {
-                        Chip(text: fit, tint: fitTint(job))
+                        Chip(text: fit, tone: fitTone(job))
                     }
-                    if let rank = job.rank { Chip(text: "Rank \(Int(rank.rounded()))", tint: .accentColor) }
-                    if job.closed == true { Chip(text: "Closed", tint: .red) }
+                    if let rank = job.rank { Chip(text: "Rank \(Int(rank.rounded()))", tone: .info) }
+                    if job.closed == true { Chip(text: "Closed", tone: .problem) }
                     // No fit, rank or score for these: say so where they would be.
-                    if job.isUntriaged { Chip(text: "Not triaged yet", tint: .orange).help(Job.untriagedNote) }
-                    if let drop = job.prefilterNote { Chip(text: "Next run drops it", tint: .secondary).help(drop) }
+                    if job.isUntriaged { Chip(text: "Not triaged yet", tone: .warning).help(Job.untriagedNote) }
+                    if let drop = job.prefilterNote { Chip(text: "Next run drops it", tone: .neutral).help(drop) }
                     // A batch re-triage's state for this row, else whether Sonnet has read it.
                     if let state = jobs.batch.rows[job.key] {
                         let label = RetriageBatchPresentation.rowLabel(state)
-                        Chip(text: label.text, tint: batchTint(state)).help(label.help)
+                        Chip(text: label.text, tone: batchTone(state)).help(label.help)
                     } else if let m = job.manualTriage, m.current {
-                        Chip(text: "Sonnet", tint: .purple).help(RetriagePresentation.header(at: m.at))
+                        Chip(text: "Sonnet", tone: .accent).help(RetriagePresentation.header(at: m.at))
                     }
-                    ForEach(targetKeywords, id: \.term) { Chip(text: $0.term, tint: .secondary) }
+                    ForEach(targetKeywords, id: \.term) { Chip(text: $0.term, tone: .neutral) }
                 }
                 if let first = job.reasons.first, first.kind != .other {
                     Text(verbatim: "\(first.kind.label): \(first.text)")
@@ -1459,7 +1459,7 @@ private struct JobRow: View {
                         Image(systemName: d.kind == .candidate ? "exclamationmark.square" : "mappin.and.ellipse")
                     }
                     .font(.caption)
-                    .foregroundStyle(d.kind == .candidate ? Color.orange : Color.secondary)
+                    .foregroundStyle(d.kind == .candidate ? Color.warning : Color.secondary)
                     .lineLimit(1)
                     .help(d.help)
                 }
@@ -1479,7 +1479,6 @@ private struct JobRow: View {
             }
         }
         .padding(.vertical, 4)
-        .opacity(job.closed == true ? 0.72 : 1.0)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityText)
     }
@@ -1492,7 +1491,7 @@ private struct JobRow: View {
     private var freshTint: Color {
         guard let d = job.ageDays else { return .secondary }
         switch d {
-        case ..<4: return .green
+        case ..<4: return .healthy
         case ..<15: return .primary
         default: return .secondary
         }
@@ -1685,7 +1684,7 @@ private struct JobDetailContent: View {
                                 .lineLimit(1)
                             if let mark = o.mark { JobBadge(mark: mark) }
                             Spacer()
-                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                            Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
                         }
                         .contentShape(Rectangle())
                     }
@@ -1751,7 +1750,7 @@ private struct JobDetailContent: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Label(Job.untriagedNote, systemImage: "hourglass")
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warning)
                     if let drop = job.prefilterNote {
                         Text(drop).font(.caption).foregroundStyle(.secondary)
                     }
@@ -1767,7 +1766,7 @@ private struct JobDetailContent: View {
                             Image(systemName: note.kind == .repeatApply ? "exclamationmark.triangle" : "arrow.2.squarepath")
                         }
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(.warning)
                         .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -1885,7 +1884,7 @@ private struct JobDetailContent: View {
                 }
             } label: {
                 Image(systemName: copiedDetails ? "checkmark.circle.fill" : "ellipsis.circle")
-                    .foregroundStyle(copiedDetails ? .green : .primary)
+                    .foregroundStyle(copiedDetails ? Color.healthy : Color.primary)
             }
             .menuIndicator(.hidden)
             .fixedSize()
@@ -1915,7 +1914,7 @@ private struct JobDetailContent: View {
             switch state {
             case let .answered(v):
                 Label("Answered: \(v.rawValue)", systemImage: "checkmark.circle.fill")
-                    .font(.callout).foregroundStyle(.green)
+                    .font(.callout).foregroundStyle(.healthy)
             case .alreadyAnswered:
                 Label("Already answered", systemImage: "info.circle")
                     .font(.callout).foregroundStyle(.secondary)
@@ -2097,7 +2096,7 @@ private struct JobDetailContent: View {
     @ViewBuilder
     private func factorValue(_ f: ScoreFactor) -> some View {
         if !f.known {
-            Text("not known").font(.callout).foregroundStyle(.tertiary)
+            Text("not known").font(.callout).foregroundStyle(.secondary)
         } else {
             HStack(spacing: 6) {
                 Text(f.valueLabel).font(.callout.monospacedDigit())
@@ -2149,26 +2148,25 @@ private struct JobDetailContent: View {
             VStack(alignment: .leading, spacing: 8) {
                 WrapLayout(spacing: 4) {
                     ForEach(job.keywordList, id: \.term) { k in
-                        Chip(text: k.n > 1 ? "\(k.term) ×\(k.n)" : k.term, tint: keywordTint(k))
+                        Chip(text: k.n > 1 ? "\(k.term) ×\(k.n)" : k.term, tone: keywordTone(k))
                             .help(keywordHelp(k))
                     }
                 }
                 // The legend shows the chip colours themselves.
                 WrapLayout(spacing: 4) {
-                    Text("Key").font(.caption2).foregroundStyle(.tertiary)
-                    Chip(text: "in your target summary", tint: .green)
-                    Chip(text: "DevPrism: missing or weak", tint: .orange)
-                    Chip(text: "mentioned", tint: .secondary)
+                    Text("Key").font(.caption2).foregroundStyle(.secondary)
+                    Chip(text: "in your target summary", tone: .healthy)
+                    Chip(text: "DevPrism: missing or weak", tone: .warning)
+                    Chip(text: "mentioned", tone: .neutral)
                 }
-                .opacity(0.85)
             }
         }
     }
 
-    private func keywordTint(_ k: Job.Keyword) -> Color {
-        if k.gap == true { return .orange }
-        if k.target == true { return .green }
-        return .secondary
+    private func keywordTone(_ k: Job.Keyword) -> SemanticTone {
+        if k.gap == true { return .warning }
+        if k.target == true { return .healthy }
+        return .neutral
     }
 
     private func keywordHelp(_ k: Job.Keyword) -> String {
@@ -2207,9 +2205,9 @@ private struct JobDetailContent: View {
 
     private func reasonTint(_ k: Job.Reason.Kind) -> Color {
         switch k {
-        case .fits: .green
-        case .gap: .orange
-        case .check: .blue
+        case .fits: .healthy
+        case .gap: .warning
+        case .check: .semanticInfo
         case .other: .secondary
         }
     }
@@ -2248,7 +2246,7 @@ private struct JobDetailNoteSection: View {
                     .help("Write a note for this role. It stays on this Mac and is never sent to a model.")
                     Text("Kept on this Mac; never sent to a model.")
                         .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.secondary)
                     Spacer()
                 }
                 .padding(.vertical, 2)
@@ -2283,7 +2281,7 @@ private struct JobDetailNoteSection: View {
                 HStack {
                     if let msg = saveStatusMessage {
                         Label(msg, systemImage: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
+                            .foregroundStyle(.healthy)
                     } else if let at = noteAt, !noteChanged {
                         Text("Saved \(at.formatted(date: .abbreviated, time: .shortened)). Kept on this Mac; never sent to a model.")
                     } else {
@@ -2292,7 +2290,7 @@ private struct JobDetailNoteSection: View {
                     Spacer()
                     Text("\(noteBytes) / \(JobsClient.maxNoteBytes)")
                         .monospacedDigit()
-                        .foregroundStyle(noteBytes > JobsClient.maxNoteBytes ? .red : .secondary)
+                        .foregroundStyle(noteBytes > JobsClient.maxNoteBytes ? Color.problem : Color.secondary)
                     Button(savingNote ? "Saving…" : "Save Note") {
                         saveNoteAction()
                     }
@@ -2334,7 +2332,7 @@ private struct JobDetailDescriptionSection: View {
             if let text = description {
                 JobDescriptionParagraphs(text: text)
             } else if let err = detailError {
-                Text(verbatim: err).foregroundStyle(.red)
+                Text(verbatim: err).foregroundStyle(.problem)
             } else {
                 ProgressView().controlSize(.small)
             }
@@ -2402,15 +2400,15 @@ private struct FlowChips: View {
 
     var body: some View {
         WrapLayout(spacing: 4) {
-            if job.mark == .hidden { Chip(text: "Hidden", tint: .secondary) }
-            if let cat = job.categoryLabel { Chip(text: cat, tint: .indigo) }
-            if let fit = job.fitLabel { Chip(text: fit, tint: fitTint(job)) }
-            ForEach(job.triageLabels, id: \.self) { Chip(text: $0, tint: .secondary) }
+            if job.mark == .hidden { Chip(text: "Hidden", tone: .neutral) }
+            if let cat = job.categoryLabel { Chip(text: cat, tone: .accent) }
+            if let fit = job.fitLabel { Chip(text: fit, tone: fitTone(job)) }
+            ForEach(job.triageLabels, id: \.self) { Chip(text: $0, tone: .neutral) }
             // The board's remote listing only when triage read no work mode, so
             // the two never contradict each other side by side.
-            if let r = job.remoteLabel, job.triage?["work_mode"] == nil { Chip(text: r, tint: .secondary) }
-            if let rank = job.rank { Chip(text: "Rank \(Int(rank.rounded()))", tint: .accentColor) }
-            if job.closed == true { Chip(text: "Closed: no longer listed", tint: .red) }
+            if let r = job.remoteLabel, job.triage?["work_mode"] == nil { Chip(text: r, tone: .neutral) }
+            if let rank = job.rank { Chip(text: "Rank \(Int(rank.rounded()))", tone: .info) }
+            if job.closed == true { Chip(text: "Closed: no longer listed", tone: .problem) }
         }
     }
 }
@@ -2419,10 +2417,11 @@ private struct FlowChips: View {
 
 struct Chip: View {
     let text: String
-    let tint: Color
+    let tone: SemanticTone
     // On a selected list row the system paints the accent colour behind the
     // row; a tinted chip would wash out there, so it turns white.
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let selected = prominence == .increased
@@ -2431,8 +2430,8 @@ struct Chip: View {
             .lineLimit(1)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(selected ? Color.white.opacity(0.22) : tint.opacity(0.14), in: Capsule())
-            .foregroundStyle(selected ? Color.white : (tint == .secondary ? Color.secondary : tint))
+            .semanticSurface(tone, in: Capsule(), adaptsToSelection: true)
+            .foregroundStyle(selected ? Color.white : tone.foreground(for: colorSchemeContrast))
     }
 }
 
@@ -2694,26 +2693,32 @@ enum CompanyLogoImages {
 private struct ScoreBadge: View {
     let score: JobScore
     @Environment(\.backgroundProminence) private var prominence
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         let selected = prominence == .increased
+        let tone = gradeTone(score.grade)
         Text("\(score.value)")
             .font(.callout.weight(.semibold)).monospacedDigit()
             .frame(minWidth: 24)
             .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(selected ? Color.white.opacity(0.22) : gradeTint(score.grade).opacity(0.16), in: Capsule())
-            .foregroundStyle(selected ? Color.white : gradeTint(score.grade))
+            .semanticSurface(tone, in: Capsule(), adaptsToSelection: true)
+            .foregroundStyle(selected ? Color.white : tone.foreground(for: colorSchemeContrast))
             .help(score.helpText)
             .accessibilityHidden(true)
     }
 }
 
-private func gradeTint(_ g: JobScore.Grade) -> Color {
+private func gradeTone(_ g: JobScore.Grade) -> SemanticTone {
     switch g {
-    case .high: .green
-    case .medium: .accentColor
-    case .low: .secondary
+    case .high: .healthy
+    case .medium: .info
+    case .low: .neutral
     }
+}
+
+private func gradeTint(_ g: JobScore.Grade) -> Color {
+    gradeTone(g).foreground
 }
 
 /// Opens Pipeline's Run Now sheet prefilled for one advance of the backlog.
@@ -2742,15 +2747,16 @@ private struct TriageNowButton: View {
 private struct StatePill: View {
     let symbol: String
     let text: String
-    let tint: Color
+    let tone: SemanticTone
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     var body: some View {
         Label(text, systemImage: symbol)
             .font(.caption.weight(.medium))
             .lineLimit(1)
             .padding(.horizontal, 8).padding(.vertical, 3)
-            .background(tint.opacity(0.14), in: Capsule())
-            .foregroundStyle(tint)
+            .semanticSurface(tone, in: Capsule())
+            .foregroundStyle(tone.foreground(for: colorSchemeContrast))
     }
 }
 
@@ -2795,17 +2801,17 @@ private struct JobBadge: View {
     }
 }
 
-private func fitTint(_ job: Job) -> Color {
-    fitColor(code: job.triage?["role_fit"] ?? "none")
+private func fitTone(_ job: Job) -> SemanticTone {
+    fitTone(code: job.triage?["role_fit"] ?? "none")
 }
 
-func batchTint(_ state: RetriageRowState) -> Color {
+func batchTone(_ state: RetriageRowState) -> SemanticTone {
     switch state {
-    case .queued: .secondary
-    case .done(true): .accentColor
-    case .done(false): .purple
-    case .failed: .orange
-    case .notAsked: .secondary
+    case .queued: .neutral
+    case .done(true): .info
+    case .done(false): .accent
+    case .failed: .warning
+    case .notAsked: .neutral
     }
 }
 
@@ -2825,8 +2831,8 @@ private struct ScoreBar: View {
 
     private var tint: Color {
         switch value {
-        case 60...: .green
-        case 35...: .accentColor
+        case 60...: .healthy
+        case 35...: .semanticInfo
         default: .secondary
         }
     }

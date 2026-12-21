@@ -137,7 +137,7 @@ struct SettingsView: View {
                 HStack {
                     if let savedNotes {
                         Text("\(collapsedBytes(notes)) of \(savedNotes.maxBytes) bytes")
-                            .font(.caption).foregroundStyle(collapsedBytes(notes) > savedNotes.maxBytes ? .red : .secondary)
+                            .font(.caption).foregroundStyle(collapsedBytes(notes) > savedNotes.maxBytes ? Color.problem : Color.secondary)
                     }
                     Spacer()
                     Button("Reload", action: loadNotes).disabled(notesBusy)
@@ -192,7 +192,7 @@ struct SettingsView: View {
                         ProgressView().controlSize(.small)
                         Text("Saving…").font(.caption).foregroundStyle(.secondary)
                     } else if exclusions.unsaved {
-                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.problem)
                     } else if exclusions.saved != nil {
                         Label("Saved", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                     }
@@ -205,7 +205,7 @@ struct SettingsView: View {
                     }
                 }
                 if let problem = exclusions.problem {
-                    Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    Text(problem).font(.caption).foregroundStyle(.problem).textSelection(.enabled)
                 }
                 Text("Type an entry and press Return; paste several lines to add each. Any case. Each change is saved at once, and Jobs hides the roles it matches; the next run drops them, and removing an entry brings its roles back. Roles you saved, applied to or hid are never dropped. The line under each list says how it matches. `vani prefilter --list` shows what the next run will do. Saved as exclude in the Vani config above.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -405,11 +405,11 @@ struct SettingsView: View {
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if let cap {
                             Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
-                                .foregroundStyle(entries.count > cap ? .red : .secondary)
+                                .foregroundStyle(entries.count > cap ? Color.problem : Color.secondary)
                         }
                     }
                     if let refused {
-                        Text(refused).font(.caption).foregroundStyle(.red)
+                        Text(refused).font(.caption).foregroundStyle(.problem)
                     }
                     Text(help)
                         .font(.caption)

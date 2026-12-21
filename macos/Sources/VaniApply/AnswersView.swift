@@ -213,7 +213,7 @@ struct AddAnswerSheet: View {
                 .border(.separator)
             switch sensitivity {
             case .secret:
-                Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.red).font(.callout)
+                Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.problem).font(.callout)
             case .selfID where !model.settings.captureSelfId:
                 Label("Self-identification: saved, but filled only after you turn it on in Settings.", systemImage: "eye.slash")
                     .foregroundStyle(.secondary).font(.callout)
@@ -224,7 +224,7 @@ struct AddAnswerSheet: View {
             if let existing {
                 HStack {
                     Label("“\(existing.key)” already answers this question.", systemImage: "doc.on.doc")
-                        .font(.callout).foregroundStyle(.orange)
+                        .font(.callout).foregroundStyle(.warning)
                     Spacer()
                     Button("Add as a wording of “\(existing.key)”") {
                         saveError = nil
