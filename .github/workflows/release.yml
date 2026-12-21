@@ -1,0 +1,355 @@
+# Automated cross-platform release workflow for Vani CLIs (`vani`, `rkb`) and the Chrome Web Store
+# extension bundle (`dist-chrome-store.zip`) with SHA256SUMS, CycloneDX/SPDX SBOMs, and SLSA v1.0
+# build provenance attestations.
+#
+# Runs completely on GitHub-hosted ubuntu-latest runners without Apple signing secrets.
+# Signed macOS app packaging (`Vani-Apply-vX.Y.Z.zip`) remains out of scope for this workflow and
+# continues to use local scripts/release.sh (see docs/RELEASE.md).
+name: release
+
+on:
+  push:
+    tags:
+      - "v[0-9]*.[0-9]*.[0-9]*"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Build and verify all release artifacts without publishing a GitHub Release"
+        required: false
+        type: boolean
+        default: true
+      version:
+        description: "Optional version tag override for dry-run rehearsal (defaults to v<manifest.json version>)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release tag and version agreement
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+      dry_run: ${{ steps.check.outputs.dry_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate tag format and version agreement across plists and manifest
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import plistlib
+          import re
+          import sys
+
+          event_name = os.environ["EVENT_NAME"]
+          ref_name = os.environ["REF_NAME"]
+          input_dry_run = os.environ.get("INPUT_DRY_RUN", "")
+          input_version = os.environ.get("INPUT_VERSION", "").strip()
+
+          with open("extension/static/manifest.json", "rb") as f:
+              manifest = json.load(f)
+          manifest_version = manifest.get("version")
+
+          with open("macos/Support/App-Info.plist", "rb") as f:
+              app_plist = plistlib.load(f)
+          app_version = app_plist.get("CFBundleShortVersionString")
+
+          with open("macos/Support/Extension-Info.plist", "rb") as f:
+              ext_plist = plistlib.load(f)
+          ext_version = ext_plist.get("CFBundleShortVersionString")
+
+          if event_name == "workflow_dispatch":
+              if input_dry_run != "true":
+                  sys.exit(
+                      "release: refusing: workflow_dispatch only supports dry_run=true; "
+                      "push a vMAJOR.MINOR.PATCH tag to publish a GitHub Release"
+                  )
+              dry_run = "true"
+              version = input_version if input_version else f"v{manifest_version}"
+          else:
+              dry_run = "false"
+              version = ref_name
+
+          semver_re = re.compile(r"^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+          if not semver_re.match(version):
+              sys.exit(f"release: refusing: version-format: {version!r} is not vMAJOR.MINOR.PATCH")
+
+          expected = version[1:]
+          mismatches = []
+          for label, actual in [
+              ("macos/Support/App-Info.plist (CFBundleShortVersionString)", app_version),
+              ("macos/Support/Extension-Info.plist (CFBundleShortVersionString)", ext_version),
+              ("extension/static/manifest.json (version)", manifest_version),
+          ]:
+              if actual != expected:
+                  mismatches.append(f"  - {label}: found {actual!r}, expected {expected!r}")
+
+          if mismatches:
+              sys.exit(
+                  f"release: refusing: version-mismatch for tag {version}:\n"
+                  + "\n".join(mismatches)
+              )
+
+          print(f"Validated release version {version} (dry_run={dry_run})")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"version={version}\n")
+              out.write(f"dry_run={dry_run}\n")
+          PY
+
+  build:
+    name: Build, verify, and package release artifacts
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      VANI_NO_KEYCHAIN: "1"
+      GOTOOLCHAIN: local
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+      RELEASE_DIST: ${{ runner.temp }}/release-dist
+      RELEASE_NOTES_DIR: ${{ runner.temp }}/release-notes
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+
+      - name: Bootstrap pinned Go workspace siblings
+        run: scripts/bootstrap.sh --no-build --no-init
+
+      - name: Prepare release output directories
+        run: mkdir -p "$RELEASE_DIST" "$RELEASE_NOTES_DIR"
+
+      - name: Generate CycloneDX SBOM (Go modules and extension inputs)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: cyclonedx-json
+          output-file: ${{ runner.temp }}/release-dist/vani-${{ needs.validate.outputs.version }}.cdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate SPDX SBOM (Go modules and extension inputs)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: .
+          format: spdx-json
+          output-file: ${{ runner.temp }}/release-dist/vani-${{ needs.validate.outputs.version }}.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Cross-compile and package vani and rkb CLI archives
+        run: |
+          set -euo pipefail
+          LDFLAGS="-s -w -X main.version=${RELEASE_VERSION}"
+          STAGE_BASE="${RUNNER_TEMP}/cli-stage"
+          rm -rf "$STAGE_BASE"
+
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+            GOOS="${target%/*}"
+            GOARCH="${target#*/}"
+
+            for bin in vani rkb; do
+              STAGE_DIR="${STAGE_BASE}/${bin}-${GOOS}-${GOARCH}"
+              ARCHIVE="${RELEASE_DIST}/${bin}-${RELEASE_VERSION}-${GOOS}-${GOARCH}.zip"
+              mkdir -p "$STAGE_DIR"
+
+              if [ "$bin" = "vani" ]; then
+                CGO_ENABLED=0 GOOS="$GOOS" GOARCH="$GOARCH" \
+                  go build -trimpath -ldflags "$LDFLAGS" -o "${STAGE_DIR}/vani" ./cmd/vani
+              else
+                CGO_ENABLED=0 GOWORK=off GOOS="$GOOS" GOARCH="$GOARCH" \
+                  go -C rkb build -trimpath -ldflags "$LDFLAGS" -o "${STAGE_DIR}/rkb" .
+              fi
+
+              chmod 0755 "${STAGE_DIR}/${bin}"
+              bash scripts/compliance.sh stage cli_stage "$STAGE_DIR"
+              (cd "$STAGE_DIR" && zip -r -q -X "$ARCHIVE" .)
+              bash scripts/compliance.sh verify-zip "$ARCHIVE"
+            done
+          done
+
+          rm -rf "$STAGE_BASE"
+
+      - name: Build and verify Chrome Web Store extension bundle
+        run: |
+          set -euo pipefail
+          bun run extension/build.ts --store
+          bash scripts/compliance.sh verify-store-extension
+          cp extension/dist-chrome-store.zip "${RELEASE_DIST}/dist-chrome-store.zip"
+          bash scripts/compliance.sh verify-zip "${RELEASE_DIST}/dist-chrome-store.zip"
+
+      - name: Smoke-test native Linux binaries report exact release version
+        run: |
+          set -euo pipefail
+          case "$(uname -m)" in
+            x86_64|amd64) HOST_ARCH="amd64" ;;
+            aarch64|arm64) HOST_ARCH="arm64" ;;
+            *) echo "Unsupported runner architecture: $(uname -m)" >&2; exit 1 ;;
+          esac
+
+          SMOKE_DIR="${RUNNER_TEMP}/smoke-test"
+          rm -rf "$SMOKE_DIR"
+          mkdir -p "${SMOKE_DIR}/vani" "${SMOKE_DIR}/rkb"
+
+          unzip -q "${RELEASE_DIST}/vani-${RELEASE_VERSION}-linux-${HOST_ARCH}.zip" -d "${SMOKE_DIR}/vani"
+          unzip -q "${RELEASE_DIST}/rkb-${RELEASE_VERSION}-linux-${HOST_ARCH}.zip" -d "${SMOKE_DIR}/rkb"
+
+          GOT_VANI="$("${SMOKE_DIR}/vani/vani" version)"
+          GOT_RKB="$("${SMOKE_DIR}/rkb/rkb" version)"
+          echo "vani version output: ${GOT_VANI}"
+          echo "rkb version output:  ${GOT_RKB}"
+
+          [ "$GOT_VANI" = "vani ${RELEASE_VERSION}" ] || {
+            echo "Expected 'vani ${RELEASE_VERSION}', got '${GOT_VANI}'" >&2
+            exit 1
+          }
+          [ "$GOT_RKB" = "rkb ${RELEASE_VERSION}" ] || {
+            echo "Expected 'rkb ${RELEASE_VERSION}', got '${GOT_RKB}'" >&2
+            exit 1
+          }
+
+          rm -rf "$SMOKE_DIR"
+
+      - name: Generate and verify SHA256SUMS
+        run: |
+          set -euo pipefail
+          (
+            cd "$RELEASE_DIST"
+            LC_ALL=C sha256sum *.zip > SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          ls -la "$RELEASE_DIST"
+
+      - name: Generate and verify release notes with Required Notices
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          NOTES_FILE="${RELEASE_NOTES_DIR}/release-notes.md"
+          LICENSE_URL="$(bash scripts/compliance.sh license-url)"
+          {
+            echo "# Vani ${RELEASE_VERSION}"
+            echo
+            echo "- Commit: \`${COMMIT_SHA}\`"
+            echo "- Cross-platform pure-Go CLI archives (\`vani\` and \`rkb\`) for \`darwin/arm64\`, \`darwin/amd64\`, \`linux/amd64\`, and \`linux/arm64\`"
+            echo "- Chrome Web Store extension archive (\`dist-chrome-store.zip\`)"
+            echo "- Checksums (\`SHA256SUMS\`), CycloneDX SBOM (\`vani-${RELEASE_VERSION}.cdx.json\`), and SPDX SBOM (\`vani-${RELEASE_VERSION}.spdx.json\`)"
+            echo "- Signed macOS app bundle (\`Vani-Apply-${RELEASE_VERSION}.zip\`) is packaged separately via local \`scripts/release.sh\`"
+            echo
+            echo "## Verify"
+            echo
+            echo '```bash'
+            echo "# Verify SHA-256 checksums"
+            echo "sha256sum -c SHA256SUMS"
+            echo "# (on macOS: shasum -a 256 -c SHA256SUMS)"
+            echo
+            echo "# Verify SLSA v1.0 build provenance attestation"
+            echo "gh attestation verify vani-${RELEASE_VERSION}-darwin-arm64.zip --repo ${REPO_NAME}"
+            echo "gh attestation verify dist-chrome-store.zip --repo ${REPO_NAME}"
+            echo '```'
+            echo
+            echo "## License and notices"
+            echo
+            [ -z "$LICENSE_URL" ] || echo "License: PolyForm Noncommercial License 1.0.0 (<${LICENSE_URL}>)"
+            echo
+            bash scripts/compliance.sh required-notices
+          } > "$NOTES_FILE"
+
+          bash scripts/compliance.sh verify-notes "$NOTES_FILE"
+
+      - name: Upload release distribution artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-dist-${{ needs.validate.outputs.version }}
+          path: ${{ runner.temp }}/release-dist/
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload verified release notes
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-notes-${{ needs.validate.outputs.version }}
+          path: ${{ runner.temp }}/release-notes/release-notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  publish:
+    name: Attest SLSA provenance and publish GitHub Release
+    needs: [validate, build]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.validate.outputs.dry_run == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+    steps:
+      - name: Download release distribution artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-dist-${{ needs.validate.outputs.version }}
+          path: release-dist
+
+      - name: Download verified release notes
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-notes-${{ needs.validate.outputs.version }}
+          path: release-notes
+
+      - name: Verify archive checksums before attestation
+        run: |
+          set -euo pipefail
+          (cd release-dist && sha256sum -c SHA256SUMS)
+
+      - name: Generate SLSA v1.0 build provenance attestations
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            release-dist/*.zip
+            release-dist/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh release create "$RELEASE_VERSION" \
+            release-dist/*.zip \
+            release-dist/SHA256SUMS \
+            release-dist/*.cdx.json \
+            release-dist/*.spdx.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Vani ${RELEASE_VERSION}" \
+            --notes-file release-notes/release-notes.md \
+            --verify-tag

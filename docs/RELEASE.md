@@ -2,13 +2,67 @@
 
 Decided by the owner on 2026-10-22 (card ft-52b6e7d3f0950c24195d9c20c0a20351).
 
-## Policy
+## Automated tag releases (GitHub Actions)
 
-The source repository was made public on 2026-11-07. The release script was not changed
-with it, so `scripts/release.sh` still refuses while `isPrivate` is false. A GitHub release
-of the app is not cut until this check is deliberately changed.
+`.github/workflows/release.yml` automates cross-platform public releases for the pure-Go CLIs (`vani`
+and `rkb`) and the Chrome Web Store extension bundle (`dist-chrome-store.zip`) on GitHub-hosted
+`ubuntu-latest` runners (no Apple signing secrets or self-hosted runners required):
 
-- **Private release.** Releases were GitHub releases in the then-private repo `bharathvbcr/vani`. The
+- **Trigger.** Pushing a `vMAJOR.MINOR.PATCH` tag (for example `v0.1.0`) validates version agreement,
+  builds and verifies all assets, generates SLSA v1.0 provenance attestations, and publishes a GitHub
+  Release via `gh release create`.
+- **Dry-run rehearsal.** Triggering `release.yml` via `workflow_dispatch` with `dry_run=true` (the
+  default) runs every validation, cross-compilation, compliance, smoke-test, checksum, and SBOM step
+  and uploads the outputs as workflow artifacts without publishing a GitHub Release.
+- **Version agreement.** Before building, the workflow verifies that the tag matches
+  `CFBundleShortVersionString` in `macos/Support/App-Info.plist` and
+  `macos/Support/Extension-Info.plist`, and `version` in `extension/static/manifest.json`.
+- **Assets.**
+  - `vani-vX.Y.Z-{darwin,linux}-{arm64,amd64}.zip` and `rkb-vX.Y.Z-{darwin,linux}-{arm64,amd64}.zip`
+    (pure-Go `CGO_ENABLED=0`, `-trimpath`, version-stamped via `-ldflags "-s -w -X main.version=vX.Y.Z"`,
+    with `LICENSE` and `NOTICE` staged and verified via `scripts/compliance.sh`)
+  - `dist-chrome-store.zip` (built via `bun run extension/build.ts --store` and verified via
+    `scripts/compliance.sh verify-store-extension`)
+  - `SHA256SUMS` covering all `.zip` release archives
+  - CycloneDX (`vani-vX.Y.Z.cdx.json`) and SPDX (`vani-vX.Y.Z.spdx.json`) SBOMs covering Go modules
+    and extension inputs
+  - SLSA v1.0 build provenance attestations (`actions/attest-build-provenance`) for every `.zip`
+    archive and `SHA256SUMS`
+- **No updater.** No client checks for updates automatically; users download and verify releases
+  explicitly.
+
+### Cut an automated tag release
+
+1. Bump the marketing version across `macos/Support/App-Info.plist`,
+   `macos/Support/Extension-Info.plist`, and `extension/static/manifest.json` and merge to `main`.
+2. Rehearse via **Actions ▸ release ▸ Run workflow** (`dry_run=true`) on `main` and inspect the
+   uploaded artifacts.
+3. Tag and push:
+
+   ```bash
+   git tag -a v0.1.0 -m "Vani v0.1.0"
+   git push origin refs/tags/v0.1.0
+   ```
+
+### Verify a downloaded release
+
+```bash
+gh release download vX.Y.Z --repo bharathvbcr/vani
+sha256sum -c SHA256SUMS            # macOS: shasum -a 256 -c SHA256SUMS
+gh attestation verify vani-vX.Y.Z-darwin-arm64.zip --repo bharathvbcr/vani
+gh attestation verify dist-chrome-store.zip --repo bharathvbcr/vani
+```
+
+## Local macOS app release policy (`scripts/release.sh`)
+
+Signed macOS app packaging (`Vani-Apply-vX.Y.Z.zip`) and Apple notarization are intentionally kept out
+of `.github/workflows/release.yml` and remain handled locally via `scripts/release.sh`.
+
+The source repository was made public on 2026-11-07. The local macOS release script was not changed
+with it, so `scripts/release.sh` still refuses to publish while `isPrivate` is false; it remains
+functional for local macOS `--dry-run` builds and verification.
+
+- **Private release.** Local app releases were GitHub releases in the then-private repo `bharathvbcr/vani`. The
   script refuses to publish if `gh repo view --json isPrivate` is not `true`.
 - **Signing.** The Apple Development identity, exactly as `macos/scripts/bundle.sh` signs (team
   `HAUHVD8M37`, hardened runtime, inside-out). `VANI_SIGN_IDENTITY` still overrides.
@@ -16,12 +70,11 @@ of the app is not cut until this check is deliberately changed.
   not recognise the app: on first open, right-click `Vani Apply.app`, choose Open, then Open again.
   (Downloads carry a quarantine flag; the right-click Open is what clears it for this app.)
 - **Assets.** `Vani-Apply-vX.Y.Z.zip` (the signed app, made with `ditto`), `vani-vX.Y.Z-darwin-arm64.zip`
-  (the same stamped, signed `vani` binary the app embeds) and `SHA256SUMS`. No SBOM, no workflow, no
-  updater: no client checks for updates, so publishing offers nothing to anyone automatically.
+  (the same stamped, signed `vani` binary the app embeds) and `SHA256SUMS`.
 - **Version.** `vMAJOR.MINOR.PATCH`, equal to `CFBundleShortVersionString` in
   `macos/Support/App-Info.plist`; `vani version` prints it (`dev` for an unstamped build).
 
-## Cut a release
+## Cut a local macOS release (`scripts/release.sh`)
 
 1. Bump the marketing version (`App-Info.plist`, `Extension-Info.plist`, `extension/static/manifest.json`)
    and merge to `main`. **Push `main` yourself**: the script requires HEAD to equal `origin/main`.
