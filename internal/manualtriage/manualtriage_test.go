@@ -648,3 +648,125 @@ func TestCheckSlotsAcceptsOptionalValidDomainFit(t *testing.T) {
 		t.Fatalf("5-slot domain_fit = %q, want partial_fit", got)
 	}
 }
+
+func TestReanchorIfMatching(t *testing.T) {
+	t.Run("missing_store_is_noop_and_creates_nothing", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		got, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), hash('b'), true)
+		if err != nil || wrote || got.Key != "" {
+			t.Fatalf("got=(%+v, %v, %v), want zero, false, nil", got, wrote, err)
+		}
+		if _, err := os.Stat(File(dir)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("store file unexpectedly exists: err=%v", err)
+		}
+	})
+
+	t.Run("reanchors_preserving_fields_and_clearing_provenance_on_raw_desc_change", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		orig := reading("gh:acme:1", t0)
+		orig.Text = hash('a')
+		orig.Prompt = hash('f')
+		orig.TextSHA256 = hash('1')
+		orig.FixtureSHA = hash('2')
+		orig.PromptHash = hash('3')
+		must(t, Set(dir, orig))
+
+		// Raw description unchanged (e.g. location refresh): provenance preserved.
+		updated, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), hash('b'), false)
+		if err != nil || !wrote {
+			t.Fatalf("location refresh: wrote=%v err=%v, want true, nil", wrote, err)
+		}
+		if updated.Text != hash('b') || updated.Model != orig.Model || !updated.At.Equal(orig.At) || updated.Prompt != orig.Prompt {
+			t.Fatalf("fields not preserved: got=%+v orig=%+v", updated, orig)
+		}
+		if updated.TextSHA256 != orig.TextSHA256 || updated.FixtureSHA != orig.FixtureSHA || updated.PromptHash != orig.PromptHash {
+			t.Fatalf("provenance unexpectedly cleared when rawDescChanged=false: %+v", updated)
+		}
+		if updated.Slots["role_fit"] != orig.Slots["role_fit"] {
+			t.Fatalf("slots changed: got=%+v orig=%+v", updated.Slots, orig.Slots)
+		}
+
+		// Raw description changed: provenance cleared while Slots/Model/At/Prompt preserved.
+		updated2, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('b'), hash('c'), true)
+		if err != nil || !wrote {
+			t.Fatalf("raw desc change: wrote=%v err=%v, want true, nil", wrote, err)
+		}
+		if updated2.Text != hash('c') || updated2.Model != orig.Model || !updated2.At.Equal(orig.At) || updated2.Prompt != orig.Prompt {
+			t.Fatalf("fields not preserved on desc change: got=%+v orig=%+v", updated2, orig)
+		}
+		if updated2.TextSHA256 != "" || updated2.FixtureSHA != "" || updated2.PromptHash != "" {
+			t.Fatalf("provenance not cleared when rawDescChanged=true: %+v", updated2)
+		}
+		m, err := Read(dir)
+		must(t, err)
+		if !sameReading(m["gh:acme:1"], updated2) {
+			t.Fatalf("disk reading %+v != returned %+v", m["gh:acme:1"], updated2)
+		}
+	})
+
+	t.Run("skips_when_cleared_replaced_or_unchanged", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		orig := reading("gh:acme:1", t0)
+		orig.Text = hash('a')
+		must(t, Set(dir, orig))
+
+		rawBefore, err := os.ReadFile(File(dir))
+		must(t, err)
+
+		// Same text and raw description unchanged: no-op.
+		if _, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), hash('a'), false); err != nil || wrote {
+			t.Fatalf("same hash: wrote=%v err=%v, want false, nil", wrote, err)
+		}
+		// Mismatched oldText (simulating owner replaced reading with new text): no-op.
+		if _, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('d'), hash('e'), true); err != nil || wrote {
+			t.Fatalf("mismatched oldText: wrote=%v err=%v, want false, nil", wrote, err)
+		}
+		// Absent key: no-op.
+		if _, wrote, err := ReanchorIfMatching(dir, "gh:acme:missing", hash('a'), hash('b'), true); err != nil || wrote {
+			t.Fatalf("absent key: wrote=%v err=%v, want false, nil", wrote, err)
+		}
+		rawAfter, err := os.ReadFile(File(dir))
+		must(t, err)
+		if !bytes.Equal(rawBefore, rawAfter) {
+			t.Fatalf("store file was modified on no-op ReanchorIfMatching calls")
+		}
+
+		// Owner clears reading before re-anchor: no-op, never resurrects.
+		if _, err := Clear(dir, "gh:acme:1", t0.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		rawCleared, err := os.ReadFile(File(dir))
+		must(t, err)
+		if _, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), hash('b'), true); err != nil || wrote {
+			t.Fatalf("cleared key: wrote=%v err=%v, want false, nil", wrote, err)
+		}
+		rawPost, err := os.ReadFile(File(dir))
+		must(t, err)
+		if !bytes.Equal(rawCleared, rawPost) {
+			t.Fatalf("store file was modified after Clear")
+		}
+		m, err := Read(dir)
+		must(t, err)
+		if _, ok := m["gh:acme:1"]; ok {
+			t.Fatalf("cleared reading was resurrected")
+		}
+	})
+
+	t.Run("invalid_inputs_and_corrupt_store", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "retriage")
+		if _, _, err := ReanchorIfMatching(dir, "", hash('a'), hash('b'), false); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("empty key: err=%v, want ErrInvalid", err)
+		}
+		if _, _, err := ReanchorIfMatching(dir, "gh:acme:1", "not-hex", hash('b'), false); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("bad oldText: err=%v, want ErrInvalid", err)
+		}
+		if _, _, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), "not-hex", false); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("bad newText: err=%v, want ErrInvalid", err)
+		}
+		must(t, os.MkdirAll(dir, 0o700))
+		must(t, os.WriteFile(File(dir), []byte("not-json\n{}\n"), 0o600))
+		if _, wrote, err := ReanchorIfMatching(dir, "gh:acme:1", hash('a'), hash('b'), false); !errors.Is(err, ErrCorrupt) || wrote {
+			t.Fatalf("corrupt store: wrote=%v err=%v, want false, ErrCorrupt", wrote, err)
+		}
+	})
+}

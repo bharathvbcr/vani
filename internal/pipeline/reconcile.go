@@ -228,6 +228,14 @@ func (rc *Reconciler) ReconcilePartial(ctx context.Context, b sources.Board, lis
 	return rc.reconcile(ctx, b, listed, now, false, shortNone)
 }
 
+// reanchorUpdate records one triage-preserving posting update to hand to
+// Reconciler.reanchor after the board's ledger group commits and fsyncs.
+type reanchorUpdate struct {
+	key posting.Key
+	old posting.Posting
+	cur posting.Posting
+}
+
 // reconcile is the listing loop both entry points share; full says the listing
 // is the board's whole, so records it lacks are aged.
 //
@@ -240,9 +248,10 @@ func (rc *Reconciler) ReconcilePartial(ctx context.Context, b sources.Board, lis
 // summary is zero.
 func (rc *Reconciler) reconcile(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, error) {
 	var s Summary
+	var reanchors []reanchorUpdate
 	var fnErr error
 	err := ledger.InGroup(ctx, rc.l, func(g ledger.Ledger) error {
-		s, fnErr = rc.reconcileIn(ctx, g, b, listed, now, full, short)
+		s, reanchors, fnErr = rc.reconcileIn(ctx, g, b, listed, now, full, short)
 		return fnErr
 	})
 	// Group returns fn's error itself when its sync succeeded, so any other
@@ -250,12 +259,18 @@ func (rc *Reconciler) reconcile(ctx context.Context, b sources.Board, listed []p
 	if err != nil && err != fnErr {
 		return Summary{}, err
 	}
+	if err == nil && rc.reanchor != nil {
+		for _, u := range reanchors {
+			rc.reanchor(u.key, u.old, u.cur)
+		}
+	}
 	return s, err
 }
 
 // reconcileIn is reconcile's body on the group's ledger.
-func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, error) {
+func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, []reanchorUpdate, error) {
 	var s Summary
+	var reanchors []reanchorUpdate
 	prefix := b.KeyPrefix()
 	idx := rc.index()
 	// Snapshot pre-listing absence inputs before any intra-board writes mutate
@@ -283,7 +298,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	seen := map[posting.Key]bool{}
 	for _, p := range listed {
 		if err := ctx.Err(); err != nil {
-			return s, err
+			return s, nil, err
 		}
 		if p.Key == "" || p.Key.ATS() == "" || seen[p.Key] {
 			if p.Key == "" || p.Key.ATS() == "" {
@@ -334,13 +349,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					evs = append(evs, e)
 					evs = append(evs, reparents...)
 					if _, err := appendBatched(ctx, l, evs); err != nil {
-						return s, err
+						return s, nil, err
 					}
 					break
 				}
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			if e.Status == posting.Live {
 				s.New++
@@ -348,14 +363,14 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				// under another ATS, seen earlier.
 				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
 				if err != nil {
-					return s, err
+					return s, nil, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
 			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
 			if err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Duplicate += n
 			if revived {
@@ -370,7 +385,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				e := keptEvent(rec, p, hash, now, score)
 				clearLegacyScrapeSeenAt(&e, rec)
 				if err := l.Append(ctx, e); err != nil {
-					return s, err
+					return s, nil, err
+				}
+				if !rec.BodyEvicted && e.Annotations[ledger.AnnTriageBasisHash] != "" {
+					reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: p})
 				}
 				s.Kept++
 				break
@@ -382,7 +400,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: ann, Reason: "changed"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Changed++
 		case full && rec.Status == posting.Dropped && (rc.hasPendingReopen(p.Key) || wasGone || rc.reopen.movedExclusion(rec, relist)):
@@ -404,7 +422,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					break
 				}
 				if err := l.Append(ctx, reappearedEvent(rec, relist, hash, rendered, now)); err != nil {
-					return s, err
+					return s, nil, err
+				}
+				if !rec.BodyEvicted {
+					reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 				}
 				s.Reappeared++
 				break
@@ -415,7 +436,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				clearLegacyScrapeSeenAt(&e, rec)
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			if e.Status == posting.Dropped {
 				s.Refreshed++ // an exclusion drop that stays, taking the listed fields
@@ -451,14 +472,20 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: ann, Reason: "reappeared"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := reappearedEvent(rec, relist, hash, rendered, now)
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Reappeared++
 		case restore:
@@ -478,7 +505,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				clearLegacyScrapeSeenAt(&e, rec)
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Refreshed++
 		case rendered && rec.Status != posting.Dropped:
@@ -490,7 +517,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "re-rendered"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Rerendered++
 		case rec.Status != posting.Dropped && rec.Posting.PostedAt.IsZero() && !p.PostedAt.IsZero():
@@ -502,7 +532,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Reason: "re-dated"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Redated++
 		case rec.Status != posting.Dropped && refreshFields(rec.Posting, relist):
@@ -514,7 +547,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Reason: "refreshed"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Refreshed++
 		case !full && !closed(rec.Status) && (p.Key.ATS() == posting.Page || p.Key.ATS() == posting.Other):
@@ -529,7 +565,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					Reason: "re-scraped"}
 				clearLegacyScrapeSeenAt(&e, rec)
 				if err := l.Append(ctx, e); err != nil {
-					return s, err
+					return s, nil, err
 				}
 				s.Refreshed++
 			} else {
@@ -541,7 +577,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	}
 
 	if !full {
-		return s, nil
+		return s, reanchors, nil
 	}
 	// Pending reopens of this board that the listing left out for
 	// PendingReopenExpiry, or whose record is no longer dropped, are cleared
@@ -551,7 +587,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
-	return s, err
+	return s, reanchors, err
 }
 
 // clearLegacyScrapeSeenAt removes an obsolete ScrapeSeenAtKey annotation once a

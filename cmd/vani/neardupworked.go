@@ -91,12 +91,16 @@ type workedOn struct {
 	// setReading, when set (tests), writes a carried-over reading in place of
 	// manualtriage.TransferIfSourceUnchanged.
 	setReading func(dir string, rd manualtriage.Reading) (bool, error)
+	// reanchorReading, when set (tests), re-anchors a reading in place of
+	// manualtriage.ReanchorIfMatching.
+	reanchorReading func(dir string, key posting.Key, oldText, newText string, rawDescChanged bool) (manualtriage.Reading, bool, error)
 
-	mu         sync.Mutex
-	probed     map[posting.Key]bool
-	probeFails map[string]int // store -> postings it could not be asked about
-	hydrated   map[posting.Key]ledger.Record
-	carryFails int // copies whose reading carryover write failed
+	mu            sync.Mutex
+	probed        map[posting.Key]bool
+	probeFails    map[string]int // store -> postings it could not be asked about
+	hydrated      map[posting.Key]ledger.Record
+	carryFails    int // copies whose reading carryover write failed
+	reanchorFails int // postings whose manual reading re-anchor write failed
 }
 
 // storeRead is what reading one line store gave: Keys protected, Tolerated
@@ -401,7 +405,9 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 	if len(w.unread) > 0 || w.keys[copy] || w.probedWork(copy) {
 		return true
 	}
+	w.mu.Lock()
 	hasTriage := w.triage[copy]
+	w.mu.Unlock()
 	if !hasTriage {
 		if rd, ok := w.foldedReadings[copy]; ok {
 			rec := w.folded[copy]
@@ -426,8 +432,11 @@ func (w *workedOn) protects(copy, survivor posting.Key) bool {
 // current manual triage reading, or ok=false when copy has no current reading,
 // is absent from both openRecs and folded, or its body remains evicted.
 func (w *workedOn) copyRecordAndReading(copy posting.Key) (ledger.Record, manualtriage.Reading, bool) {
-	if rec, ok := w.openRecs[copy]; ok {
-		rd, has := w.readings[copy]
+	w.mu.Lock()
+	rec, ok := w.openRecs[copy]
+	rd, has := w.readings[copy]
+	w.mu.Unlock()
+	if ok {
 		if !has || rec.BodyEvicted {
 			return ledger.Record{}, manualtriage.Reading{}, false
 		}
@@ -482,7 +491,9 @@ func (w *workedOn) canCarryOver(copy, survivor posting.Key) bool {
 	if posting.SourceOfPosting(copy, copyRec.Posting.SourceHost).Name == "" {
 		return false
 	}
+	w.mu.Lock()
 	survRec, known := w.openRecs[survivor]
+	w.mu.Unlock()
 	if !known {
 		survRec, known = w.folded[survivor]
 		if known && survRec.BodyEvicted {
@@ -550,7 +561,9 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 		return false
 	}
 	copyRec, rd, okCopy := w.copyRecordAndReading(copy)
+	w.mu.Lock()
 	survRec, okSurv := w.openRecs[survivor]
+	w.mu.Unlock()
 	if okSurv && w.bodyOf != nil {
 		// openRecs is the snapshot taken before reconciliation; an earlier
 		// listing item may have changed the survivor since (a kept edit). The
@@ -616,6 +629,84 @@ func (w *workedOn) carryOver(copy, survivor posting.Key) bool {
 	w.survTriage[survivor] = true
 	w.mu.Unlock()
 	return wrote
+}
+
+// reanchor updates key's manual triage reading after a triage-preserving
+// reconcile commit (keepAcrossEdit, rendered, refreshFields, re-dated, or
+// triage-preserving reappeared) and refreshes w's in-memory maps so same-run
+// duplicate protection and carryover checks stay consistent. Store failures
+// fail closed and are recorded in note() without aborting reconciliation.
+func (w *workedOn) reanchor(key posting.Key, old, cur posting.Posting) {
+	if old.Key == "" {
+		old.Key = key
+	}
+	if cur.Key == "" {
+		cur.Key = key
+	}
+	isOpen := false
+	if w.bodyOf != nil {
+		if rec, ok := w.bodyOf(key); ok && rec.Status != posting.Dead && rec.Status != posting.Duplicate && rec.Status != posting.Dropped {
+			w.mu.Lock()
+			w.openRecs[key] = rec
+			w.mu.Unlock()
+			isOpen = true
+		}
+	}
+	if !isOpen {
+		w.mu.Lock()
+		if rec, ok := w.openRecs[key]; ok {
+			rec.Posting = cur
+			rec.BodyEvicted = false
+			w.openRecs[key] = rec
+			isOpen = true
+		}
+		w.mu.Unlock()
+	}
+
+	oldHash := w.textMemo.TextSHA256(old)
+	newHash := w.textMemo.TextSHA256(cur)
+	rawDescChanged := old.Description != cur.Description
+	if oldHash == newHash && !rawDescChanged {
+		return
+	}
+
+	var (
+		updated manualtriage.Reading
+		wrote   bool
+		err     error
+	)
+	if w.reanchorReading != nil {
+		updated, wrote, err = w.reanchorReading(manualtriage.Dir(w.stateDir), key, oldHash, newHash, rawDescChanged)
+	} else if w.stateDir != "" {
+		updated, wrote, err = manualtriage.ReanchorIfMatching(manualtriage.Dir(w.stateDir), key, oldHash, newHash, rawDescChanged)
+	}
+	if err != nil {
+		w.mu.Lock()
+		w.reanchorFails++
+		if oldHash != newHash {
+			delete(w.survTriage, key)
+		}
+		w.mu.Unlock()
+		return
+	}
+	if wrote {
+		if isOpen {
+			w.mu.Lock()
+			w.readings[key] = updated
+			w.triage[key] = true
+			w.survTriage[key] = true
+			w.mu.Unlock()
+		}
+		return
+	}
+	if oldHash != newHash {
+		w.mu.Lock()
+		if prev, ok := w.readings[key]; ok && prev.Text == oldHash {
+			delete(w.readings, key)
+			delete(w.survTriage, key)
+		}
+		w.mu.Unlock()
+	}
 }
 
 // probedWork reports whether a resume or letter was built for k, or whether
@@ -685,6 +776,9 @@ func (w *workedOn) note() string {
 	}
 	if w.carryFails > 0 {
 		parts = append(parts, fmt.Sprintf("manual triage carryover failed for %d posting(s), kept", w.carryFails))
+	}
+	if w.reanchorFails > 0 {
+		parts = append(parts, fmt.Sprintf("manual triage re-anchor failed for %d posting(s)", w.reanchorFails))
 	}
 	return oneLine(strings.Join(parts, "; "), maxStageNote)
 }
