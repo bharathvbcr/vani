@@ -48,6 +48,18 @@ public struct StoredCredential: Equatable, Sendable {
     }
 }
 
+public struct CredentialSummary: Equatable, Sendable {
+    public let origin: String
+    public let username: String
+    public let updatedAt: String
+
+    public init(origin: String, username: String, updatedAt: String) {
+        self.origin = origin
+        self.username = username
+        self.updatedAt = updatedAt
+    }
+}
+
 public struct CredentialStoreError: Error, CustomStringConvertible, Sendable {
     public let code: String
     public let message: String
@@ -91,6 +103,7 @@ public protocol CredentialStoring: Sendable {
     func put(origin: String, username: String, password: String) throws -> StoredCredential
     func get(origin: String) throws -> StoredCredential?
     func listOrigins() throws -> [String]
+    func listSummaries() throws -> [CredentialSummary]
     func delete(origin: String) throws -> Bool
 }
 
@@ -193,6 +206,10 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
     }
 
     public func listOrigins() throws -> [String] {
+        try listSummaries().map(\.origin)
+    }
+
+    public func listSummaries() throws -> [CredentialSummary] {
         var result: CFTypeRef?
         let status = SecItemCopyMatching(listQuery() as CFDictionary, &result)
         if status == errSecItemNotFound {
@@ -204,18 +221,21 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
         guard let rows = result as? [[String: Any]] else {
             return []
         }
-        var origins = Set<String>()
+        var byOrigin: [String: CredentialSummary] = [:]
         for row in rows {
+            let parsedOrigin: CredentialOrigin?
             if let comment = row[kSecAttrComment as String] as? String,
                let parsed = CredentialOrigin.parse(comment) {
-                origins.insert(parsed.canonical)
-                continue
+                parsedOrigin = parsed
+            } else {
+                parsedOrigin = Self.reconstructOrigin(from: row)
             }
-            if let reconstructed = Self.reconstructOrigin(from: row) {
-                origins.insert(reconstructed.canonical)
-            }
+            guard let origin = parsedOrigin?.canonical else { continue }
+            let username = (row[kSecAttrAccount as String] as? String) ?? ""
+            let updatedAt = (row[kSecAttrModificationDate as String] as? Date).map(Self.isoString) ?? ""
+            byOrigin[origin] = CredentialSummary(origin: origin, username: username, updatedAt: updatedAt)
         }
-        return origins.sorted()
+        return byOrigin.values.sorted { $0.origin < $1.origin }
     }
 
     public func delete(origin: String) throws -> Bool {
@@ -291,6 +311,14 @@ public final class InMemoryCredentialStore: CredentialStoring, @unchecked Sendab
 
     public func listOrigins() throws -> [String] {
         lock.withLock { items.keys.sorted() }
+    }
+
+    public func listSummaries() throws -> [CredentialSummary] {
+        lock.withLock {
+            items.values
+                .map { CredentialSummary(origin: $0.origin, username: $0.username, updatedAt: $0.updatedAt) }
+                .sorted { $0.origin < $1.origin }
+        }
     }
 
     public func delete(origin: String) throws -> Bool {

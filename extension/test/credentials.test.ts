@@ -4,6 +4,7 @@ import {
   CREDENTIALS_KEY,
   CREDENTIALS_SESSION_KEY,
   CredentialOriginError,
+  LEGACY_SIGNIN_CREDS_KEY,
   createCredentialStore,
   normalizeOrigin,
 } from "../src/credentials";
@@ -12,7 +13,7 @@ import { checkSender, checkToBackground, senderContext } from "../src/messages";
 import { credentialSecrets, holdsSecret, loginIdentifierWording, scrub, scrubJobInfo } from "../src/privacy";
 import { BankUnreachableError, type LocalArea, type SessionArea, VaultDecryptionError, VaultLockedError, createStore } from "../src/store";
 import { emptyBank } from "../src/types";
-import { isEncryptedEnvelope } from "../src/vault";
+import { deriveVaultKey, encryptEnvelopeJson, generateSalt, isEncryptedEnvelope } from "../src/vault";
 
 function memLocal(initial: Record<string, unknown> = {}): LocalArea & { data: Record<string, unknown> } {
   const data: Record<string, unknown> = { ...initial };
@@ -294,6 +295,99 @@ describe("browser-to-Keychain explicit migration", () => {
     await expect(creds.migrateToKeychain("migration passphrase")).rejects.toThrow("keychain locked");
     expect(local.data[CREDENTIALS_KEY]).toBeDefined();
   });
+
+  test("migrates legacy vaniSigninCreds into encrypted vaniCredentials (browser-only) and into Keychain (mac-app) without plaintext fallback", async () => {
+    const salt = generateSalt();
+    const key = await deriveVaultKey("legacy-passphrase-1", salt, 1_000);
+    const legacyEnvelope = await encryptEnvelopeJson(
+      {
+        v: 1,
+        entries: {
+          "https://acme.myworkdayjobs.com": {
+            origin: "https://acme.myworkdayjobs.com",
+            username: "legacy_user@example.test",
+            password: "LegacyPassword#42",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      },
+      key,
+      salt,
+      1_000,
+    );
+
+    // 1. Browser-only migration: vaniSigninCreds -> vaniCredentials.
+    const localBrowser = memLocal({ [LEGACY_SIGNIN_CREDS_KEY]: legacyEnvelope });
+    const sessionBrowser = memSession();
+    const browserStore = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => ({}),
+      local: localBrowser,
+      session: sessionBrowser,
+      iterations: 1_000,
+    });
+    expect(await browserStore.status()).toMatchObject({
+      mode: "browser",
+      initialized: false,
+      locked: true,
+      legacyMigrationPending: true,
+    });
+    // Wrong passphrase leaves legacy key untouched.
+    await expect(browserStore.migrate("wrong-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
+    expect(localBrowser.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
+    expect(localBrowser.data[CREDENTIALS_KEY]).toBeUndefined();
+
+    // Correct passphrase migrates into encrypted vaniCredentials and deletes vaniSigninCreds.
+    const migratedBrowser = await browserStore.migrate("legacy-passphrase-1");
+    expect(migratedBrowser).toEqual({ migrated: 1, origins: ["https://acme.myworkdayjobs.com"] });
+    expect(localBrowser.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
+    expect(isEncryptedEnvelope(localBrowser.data[CREDENTIALS_KEY])).toBe(true);
+    expect(await browserStore.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({
+      state: "ready",
+      username: "legacy_user@example.test",
+    });
+    expect((await browserStore.get("https://acme.myworkdayjobs.com"))?.password).toBe("LegacyPassword#42");
+
+    // 2. Plaintext legacy value is rejected (zero plaintext fallback).
+    const localPlain = memLocal({
+      [LEGACY_SIGNIN_CREDS_KEY]: { v: 1, entries: { "https://acme.myworkdayjobs.com": { username: "a", password: "b" } } },
+    });
+    const plainStore = createCredentialStore({
+      storageMode: async () => "browser",
+      nativeCall: async () => ({}),
+      local: localPlain,
+      session: memSession(),
+      iterations: 1_000,
+    });
+    await expect(plainStore.migrate("legacy-passphrase-1")).rejects.toBeInstanceOf(VaultDecryptionError);
+    expect(localPlain.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
+
+    // 3. Mac app mode migration: vaniSigninCreds -> Keychain directly.
+    const localMac = memLocal({ [LEGACY_SIGNIN_CREDS_KEY]: legacyEnvelope });
+    const keychain = new Map<string, { username: string; password: string }>();
+    const macStore = createCredentialStore({
+      storageMode: async () => "mac-app",
+      nativeCall: async msg => {
+        const m = msg as Record<string, unknown>;
+        if (m.op === "credPut") {
+          keychain.set(String(m.origin), { username: String(m.username), password: String(m.password) });
+          return { ok: true, origin: m.origin, updatedAt: "2026-12-20T00:00:00.000Z" };
+        }
+        return { error: "unexpected" };
+      },
+      local: localMac,
+      session: memSession(),
+      iterations: 1_000,
+    });
+    expect(await macStore.status()).toMatchObject({ mode: "mac-app", migrationPending: true, legacyMigrationPending: true });
+    const migratedMac = await macStore.migrate("legacy-passphrase-1");
+    expect(migratedMac).toEqual({ migrated: 1, origins: ["https://acme.myworkdayjobs.com"] });
+    expect(localMac.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
+    expect(keychain.get("https://acme.myworkdayjobs.com")).toEqual({
+      username: "legacy_user@example.test",
+      password: "LegacyPassword#42",
+    });
+  });
 });
 
 describe("sender policy, exact-origin enforcement, and privacy/AI isolation", () => {
@@ -331,12 +425,31 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
       }
     }
 
+    // Subframes are refused on credCheck, credGet, credPut, and credDelete.
+    const subCtx = senderContext(
+      { tab: { id: 1, url: "https://acme.myworkdayjobs.com/en-US/jobs" }, frameId: 2, url: "https://acme.myworkdayjobs.com/embed", origin: "https://acme.myworkdayjobs.com" },
+      extRoot,
+    );
+    for (const msg of [
+      { type: "credCheck" },
+      { type: "credGet" },
+      { type: "credPut", username: "alice", password: "secret" },
+      { type: "credDelete" },
+    ]) {
+      const checked = checkToBackground(msg);
+      expect("msg" in checked).toBe(true);
+      if ("msg" in checked) {
+        expect(checkSender(checked.msg, subCtx)?.code).toBe("bad_request");
+      }
+    }
+
     // Popup-only credential management ops are refused from pages.
     for (const msg of [
       { type: "credStatus" },
       { type: "credListOrigins" },
       { type: "credUnlock", passphrase: "correct horse battery staple" },
       { type: "credLock" },
+      { type: "credReset" },
       { type: "credMigrate", passphrase: "correct horse battery staple" },
     ]) {
       const checked = checkToBackground(msg);
