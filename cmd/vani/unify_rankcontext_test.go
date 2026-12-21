@@ -199,20 +199,20 @@ func TestAdvanceOrderAndWarmOrderForPopulateTargetHitsAndBelowStaff(t *testing.T
 	warmSet := settingsOf(warmOrderFor(cfg, state, all, nil, nil))
 
 	for name, set := range map[string]orderSettings{"advanceOrder": advSet, "warmOrderFor": warmSet} {
-		if !set.target {
+		if !set.rc.Target {
 			t.Errorf("%s: Target = false, want true", name)
 		}
-		if set.hits == nil {
+		if set.rc.Hits == nil {
 			t.Fatalf("%s: Hits = nil, want non-nil", name)
 		}
-		th, bh := set.hits(matchRec)
+		th, bh := set.rc.Hits(matchRec)
 		if th == 0 || bh == 0 {
 			t.Errorf("%s: Hits(matchRec) = (%d, %d), want both > 0", name, th, bh)
 		}
-		if set.belowStaff == nil {
+		if set.rc.BelowStaff == nil {
 			t.Fatalf("%s: BelowStaff = nil, want non-nil", name)
 		}
-		if lvl, ok := set.belowStaff(matchRec); !ok || lvl == "" {
+		if lvl, ok := set.rc.BelowStaff(matchRec); !ok || lvl == "" {
 			t.Errorf("%s: BelowStaff(matchRec) = (%q, %v), want non-empty true", name, lvl, ok)
 		}
 	}
@@ -221,10 +221,10 @@ func TestAdvanceOrderAndWarmOrderForPopulateTargetHitsAndBelowStaff(t *testing.T
 	blankCfg := config.Default()
 	blankCfg.TargetSummary = "   "
 	blankSet := settingsOf(warmOrderFor(blankCfg, state, all, nil, nil))
-	if blankSet.target || blankSet.hits != nil {
-		t.Errorf("blank TargetSummary: Target=%v Hits!=nil=%v, want false/nil", blankSet.target, blankSet.hits != nil)
+	if blankSet.rc.Target || blankSet.rc.Hits != nil {
+		t.Errorf("blank TargetSummary: Target=%v Hits!=nil=%v, want false/nil", blankSet.rc.Target, blankSet.rc.Hits != nil)
 	}
-	if blankSet.belowStaff == nil {
+	if blankSet.rc.BelowStaff == nil {
 		t.Error("blank TargetSummary: BelowStaff = nil, want non-nil")
 	}
 }
@@ -325,22 +325,17 @@ func TestDigestOptionsBelowStaffMatchesVaniJobsForEvictedBodies(t *testing.T) {
 	if warn != "" {
 		t.Fatalf("digestOptions warning: %s", warn)
 	}
-	if dopts.BelowStaff == nil {
+	if dopts.RankContext.BelowStaff == nil {
 		t.Fatal("digestOptions.BelowStaff is nil")
 	}
-	if lvl, ok := dopts.BelowStaff(evicted); !ok || lvl != facts.StaffLevel {
+	if lvl, ok := dopts.RankContext.BelowStaff(evicted); !ok || lvl != facts.StaffLevel {
 		t.Fatalf("digestOptions.BelowStaff(evicted) = (%q, %v), want (%q, true)", lvl, ok, facts.StaffLevel)
 	}
-	dopts.Target = in.rc.Target
-	dopts.Hits = in.rc.Hits
+	dopts.RankContext.Target, dopts.RankContext.Hits = in.rc.Target, in.rc.Hits
 
-	digRC := jobinsight.NewRankContext([]ledger.Record{evicted}, nil, at)
-	digRC.Semantic, digRC.DropRules, digRC.TitleRank = dopts.Semantic, dopts.Rules, dopts.TitleRank
-	digRC.AgeNeutral, digRC.KBMatch = dopts.AgeNeutral, dopts.KBMatch
-	digRC.Target, digRC.Hits = dopts.Target, dopts.Hits
-	digRC.BelowStaff = dopts.BelowStaff
-	digRC.HalfLifeDays, digRC.Weights = dopts.HalfLifeDays, dopts.Weights
-	digRC.EscalateBelowP, digRC.Manual = dopts.EscalateBelowP, dopts.Manual
+	base := jobinsight.NewRankContext([]ledger.Record{evicted}, nil, at)
+	digRC := *dopts.RankContext
+	digRC.Now, digRC.FirstCrawl, digRC.UndatedBoard, digRC.Company, digRC.Marks = base.Now, base.FirstCrawl, base.UndatedBoard, base.Company, base.Marks
 
 	digRes := digRC.ScoreOf(evicted)
 	if digRes.Score != jobsRes.Score || digRes.Relevance != jobsRes.Relevance {

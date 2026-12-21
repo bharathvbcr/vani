@@ -287,9 +287,10 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	}
 	var claude contacts.Asker
 	claudeRT, err := w.buildDecisionRouter(ctx, decisionProfile{
-		Name:     "contacts-llm",
-		Workflow: config.WorkflowContacts,
-		Tiers:    []decisionTier{tierLLM},
+		Name:            "contacts-llm",
+		Workflow:        config.WorkflowContacts,
+		Tiers:           []decisionTier{tierLLM},
+		AllowNoneOption: true,
 	})
 	if err != nil {
 		w.warnf("contacts: llm provider is not available: %v", err)

@@ -112,7 +112,7 @@ func providerDisplayName(name string) string {
 
 // resolvePrices resolves the per-token prices for model under cfg using the
 // provider's published table (tablePrices) and pricedProvider, falling back to
-// cfg.LLMPrices(). fromTable is true when the provider's published table
+// cfg.LLM.Prices(). fromTable is true when the provider's published table
 // supplied the rates (model != cfg.LLM.Model and tablePrices succeeded).
 func resolvePrices(cfg config.Config, model string) (prices budget.Prices, providerName string, fromTable bool, err error) {
 	return resolvePricesWithProvider(metadataProvider(cfg.LLM.Provider), cfg, model)
@@ -128,7 +128,7 @@ func resolvePricesWithProvider(inner llm.Provider, cfg config.Config, model stri
 			return t, providerName, true, nil
 		}
 	}
-	in, out, err := cfg.LLMPrices()
+	in, out, err := cfg.LLM.Prices()
 	if err != nil {
 		return budget.Prices{}, providerName, false, err
 	}

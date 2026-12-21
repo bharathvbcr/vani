@@ -273,9 +273,16 @@ func CheckProviderBaseURL(raw string) (host string, loopback bool, err error) {
 }
 
 // ProviderHost returns the remote hostname for p if its endpoint requires an
-// allowed_hosts entry (non-empty, valid URL, and not loopback).
+// allowed_hosts entry (not loopback, and a valid URL when base_url is set). A
+// first-party provider with no base_url is at its default API host.
 func ProviderHost(p ProviderConfig) string {
 	if p.BaseURL == "" {
+		switch p.Type {
+		case ProviderTypeAnthropic:
+			return "api.anthropic.com"
+		case ProviderTypeGemini:
+			return hostGemini
+		}
 		return ""
 	}
 	host, loopback, err := CheckProviderBaseURL(p.BaseURL)

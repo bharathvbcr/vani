@@ -1147,10 +1147,12 @@ func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
 		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
 	}
+	// Its own link: two pages at one link are one posting (urlClaim).
+	const applyURL = "https://careers.acme.com/apply/12345"
 	unmarkedPG := posting.Posting{
 		Key: posting.Key("pg:careers-acme-com:unmarked"), ATS: posting.Page,
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
-		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+		URL: applyURL, SourceHost: "careers.acme.com", Description: "d",
 	}
 	if _, err := NewReconciler(l).Reconcile(ctx, pageBoard, []posting.Posting{markedPG, unmarkedPG}, t0); err != nil {
 		t.Fatal(err)
@@ -1161,7 +1163,7 @@ func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
 	gh := posting.Posting{
 		Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
-		URL: sharedURL, Description: "d",
+		URL: sharedURL, ApplyURL: applyURL, Description: "d",
 	}
 	s, err := rc.Reconcile(ctx, atsBoard, []posting.Posting{gh}, t0.Add(time.Hour))
 	if err != nil {

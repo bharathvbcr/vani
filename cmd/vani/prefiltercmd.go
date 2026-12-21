@@ -161,38 +161,42 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 			rep.ByReason[reason]++
 			rep.Rows = append(rep.Rows, row)
 		}
-		isFit := false
-		if s := ctx.SlotFor(r, "role_fit"); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
-			rep.Read++
-			rep.RoleFit[s.Value]++
-			if s.Value == "strong_fit" || s.Value == "partial_fit" {
-				row.RoleFit = s.Value
-				isFit = true
+		// A slot counts when a model (not the title rules) answered it.
+		read := func(slot string) string {
+			if s := ctx.SlotFor(r, slot); s.Answered && s.Backend != pipeline.TitleBackend {
+				return s.Value
 			}
+			return ""
 		}
-		if s := ctx.SlotFor(r, jdtriage.SlotDomainFit); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
-			if rep.DomainFit == nil {
-				rep.DomainFit = map[string]int{}
-			}
-			rep.DomainFit[s.Value]++
-			if s.Value == "strong_fit" || s.Value == "partial_fit" {
-				row.DomainFit = s.Value
-				isFit = true
-			}
-		}
+		roleFit, domainFit, kbMatch := read("role_fit"), read(jdtriage.SlotDomainFit), ""
 		if ctx.KBMatch != nil {
-			if s, ok := ctx.KBMatch(r); ok && s.Answered && s.Value != "" {
-				if rep.KBMatch == nil {
-					rep.KBMatch = map[string]int{}
-				}
-				rep.KBMatch[s.Value]++
-				if s.Value == "core" || s.Value == "partial" {
-					row.KBMatch = s.Value
-					isFit = true
-				}
+			if s, ok := ctx.KBMatch(r); ok && s.Answered {
+				kbMatch = s.Value
 			}
 		}
-		if isFit {
+		if kbMatch == "" {
+			kbMatch = read("kb_match")
+		}
+		tally := func(m *map[string]int, v string) {
+			if v == "" {
+				return
+			}
+			if *m == nil {
+				*m = map[string]int{}
+			}
+			(*m)[v]++
+		}
+		tally(&rep.RoleFit, roleFit)
+		tally(&rep.DomainFit, domainFit)
+		tally(&rep.KBMatch, kbMatch)
+		if roleFit == "" && domainFit == "" && kbMatch == "" {
+			continue
+		}
+		rep.Read++
+		if roleFit == "strong_fit" || roleFit == "partial_fit" ||
+			domainFit == "strong_fit" || domainFit == "partial_fit" ||
+			kbMatch == "core" || kbMatch == "partial" {
+			row.RoleFit, row.DomainFit, row.KBMatch = roleFit, domainFit, kbMatch
 			rep.Fits = append(rep.Fits, row)
 		}
 	}

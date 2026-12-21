@@ -295,7 +295,7 @@ func TestBackfillPassSplitsAPostingAtTheCap(t *testing.T) {
 	k := bfSeed(t, l, 1, posting.Explained, bfPrimary(map[string]float64{"role_fit": 0.2, "work_mode": 0.2}), "50")
 	f := &escFake{reply: answerWith(lastOption)}
 	recs := l.All()
-	items := backfillItems(recs, 0.5, map[string]bool{"role_fit": true, "work_mode": true})
+	items := backfillItems(recs, 0.5, "", map[string]bool{"role_fit": true, "work_mode": true})
 	rep := backfillPass(context.Background(), bfRunner(l), escalatorFor(t, f, 0.5, 1), items, "", 1)
 	if rep.Slots != 1 || rep.Deferred != 1 || rep.Recorded != 1 || !slices.Equal(asked(f), []string{"role_fit"}) {
 		t.Fatalf("report %+v asked %v", rep, asked(f))
@@ -682,11 +682,11 @@ func TestBackfillSlotsAndItemsDomainFit(t *testing.T) {
 	ann["triage.domain_fit.p"] = "0.3000"
 	recs := []ledger.Record{{Key: bfKey(1), Status: posting.Explained, Annotations: ann}}
 
-	if items := backfillItems(recs, 0.5, backfillSlots(cfgOff)); len(items) != 0 {
+	if items := backfillItems(recs, 0.5, "", backfillSlots(cfgOff)); len(items) != 0 {
 		t.Fatalf("backfillItems(off) = %+v, want none", items)
 	}
 	for _, cfg := range []config.Config{cfgDF, cfgUse} {
-		items := backfillItems(recs, 0.5, backfillSlots(cfg))
+		items := backfillItems(recs, 0.5, "", backfillSlots(cfg))
 		if len(items) != 1 || len(items[0].slots) != 1 || items[0].slots[0].Name != jdtriage.SlotDomainFit {
 			t.Fatalf("backfillItems(DomainFit=%v,UseDomainFit=%v) = %+v, want [domain_fit]", cfg.Decide.DomainFit, cfg.Decide.UseDomainFit, items)
 		}

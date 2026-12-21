@@ -9,6 +9,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
 )
@@ -43,18 +44,15 @@ func TestRunNamesTheOpenRouterBackendAfterItsModel(t *testing.T) {
 		t.Fatalf("policy %+v", r.Policy)
 	}
 
-	cfg.LLM = testLLM
-	cfg.Decide.DailyUSD.LLM = 1
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock"), Primary: true}
 	cfg.Decide.Shadow = config.ShadowOpenRouter
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	r, warn = runnerFor(t, cfg, t.TempDir())
 	rt = r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	sh := wiredShadow(r)
-	if got := strings.Join(rt.Backends(), ","); got != "llm" || sh == nil || sh.Name() != "d1-ultra" {
-		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, sh, warn)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || rt.Shadow == nil || rt.Shadow.Name() != "d1-ultra" {
+		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, rt.Shadow, warn)
 	}
 }
 

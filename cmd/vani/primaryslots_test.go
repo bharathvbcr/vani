@@ -196,7 +196,8 @@ func TestSlotFilterAsksNothingWhenNoSlotIsKept(t *testing.T) {
 }
 
 // The wiring: promoted slots put a Lappi chain instance first and leave a
-// Lappi shadow on the other slots; the shadow is the second client.
+// Lappi shadow on the other slots; the shadow is the second client. LLM is
+// never appended to the Stage 1 chain even when configured.
 func TestPrimarySlotsWiring(t *testing.T) {
 	clearKeys(t)
 	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
@@ -214,13 +215,12 @@ func TestPrimarySlotsWiring(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	sh := wiredShadow(r)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi,llm" || sh == nil || sh.Name() != "lappi" {
-		t.Fatalf("chain %q shadow %v", got, sh)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || rt.Shadow == nil || rt.Shadow.Name() != "lappi" {
+		t.Fatalf("chain %q shadow %v", got, rt.Shadow)
 	}
 	// Both are filtered: the chain instance reads only promoted slots (and
 	// finds no agent), the shadow reads the rest and reports the others not asked.
-	a, err := sh.Decide(context.Background(), triageQ())
+	a, err := rt.Shadow.Decide(context.Background(), triageQ())
 	if err != nil {
 		t.Fatal(err)
 	}

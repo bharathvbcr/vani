@@ -40,11 +40,11 @@ func TestRankEscalateBelowPFollowsTheConfig(t *testing.T) {
 		if opts, _ := digestOptions(cfg, t.TempDir()); opts.RankContext == nil || opts.RankContext.EscalateBelowP != c.want {
 			t.Errorf("%s: digest options %+v, want %v", c.name, opts.RankContext, c.want)
 		}
-		if got := settingsOf(warmOrder(cfg)).escalateBelowP; got != c.want {
+		if got := settingsOf(warmOrder(cfg)).rc.EscalateBelowP; got != c.want {
 			t.Errorf("%s: warm order %v, want %v", c.name, got, c.want)
 		}
 		w := &wired{cfg: cfg, stateDir: t.TempDir()}
-		if got := settingsOf([]orderOption{w.advanceOrder()}).escalateBelowP; got != c.want {
+		if got := settingsOf([]orderOption{w.advanceOrder()}).rc.EscalateBelowP; got != c.want {
 			t.Errorf("%s: advance order %v, want %v", c.name, got, c.want)
 		}
 	}

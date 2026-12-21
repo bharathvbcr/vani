@@ -69,7 +69,7 @@ func TestAdvanceOrderCarriesTheConfig(t *testing.T) {
 		t.Fatal("no order option with semantic matching on")
 	}
 	set := settingsOf([]orderOption{opt})
-	if set.titleRank == nil || len(set.rules) != 1 || !set.ageNeutral["acme"] {
+	if set.rc.TitleRank == nil || len(set.rc.DropRules) != 1 || !set.rc.AgeNeutral["acme"] {
 		t.Errorf("settings %+v", set)
 	}
 }

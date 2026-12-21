@@ -87,6 +87,7 @@ var jsonLeaves = []jsonLeaf{
 	{"export heldout", jsonFlag, ""},
 	{"export posting-fingerprints", jsonFlag, ""},
 	{"export pooled-vectors", jsonFlag, ""},
+	{"export retriage", jsonFlag, ""},
 	{"strata compare", jsonFlag, ""},
 	{"eval", jsonFlag, ""},
 	{"eval dedup draw", jsonFlag, ""},

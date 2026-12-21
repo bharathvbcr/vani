@@ -310,6 +310,9 @@ type decisionProfile struct {
 	// else w.sharedProvider(ctx).
 	Provider     llm.Provider
 	ProviderFunc func(context.Context, *wired) (llm.Provider, error)
+	// AllowNoneOption is llmbackend.Config.AllowNoneOption for tierLLM: the
+	// question itself offers "none" (contacts).
+	AllowNoneOption bool
 	// LLMModel, when non-empty, overrides the Workflow's model (or, with no
 	// Workflow, w.cfg.LLM.EffectiveTriageModel()).
 	LLMModel string
@@ -558,7 +561,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 				}
 			}
 			model := cmp.Or(prof.LLMModel, wfLLM.Model, w.cfg.LLM.EffectiveTriageModel())
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: model, Name: prof.LLMName})
+			lb, err := llmbackend.New(p, llmbackend.Config{Model: model, Name: prof.LLMName, AllowNoneOption: prof.AllowNoneOption})
 			if err != nil {
 				if prof.OptionalLLM {
 					w.warnf("%sllm disabled: %v", prof.WarnPrefix, err)

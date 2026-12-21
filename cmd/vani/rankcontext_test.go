@@ -571,11 +571,11 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		if !set.scoreOrder {
 			t.Error("expected scoreOrder == true with semantic off")
 		}
-		if set.semantic != nil {
+		if set.rc.Semantic != nil {
 			t.Error("expected semantic == nil with semantic off")
 		}
-		if !set.ageNeutral["neutralco"] {
-			t.Errorf("expected ageNeutral to include neutralco, got %v", set.ageNeutral)
+		if !set.rc.AgeNeutral["neutralco"] {
+			t.Errorf("expected ageNeutral to include neutralco, got %v", set.rc.AgeNeutral)
 		}
 		if warn.Len() != 0 {
 			t.Errorf("expected no warning with semantic off, got %q", warn.String())
@@ -650,7 +650,7 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		w := newWired(cfg, state, &warn)
 		opt := w.advanceOrder()
 		set := settingsOf([]orderOption{opt})
-		if !set.scoreOrder || set.semantic != nil {
+		if !set.scoreOrder || set.rc.Semantic != nil {
 			t.Fatalf("empty cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set)
 		}
 		warnMsg := warn.String()
@@ -697,7 +697,7 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		w := newWired(cfg, state, &warn)
 		opt := w.advanceOrder()
 		set := settingsOf([]orderOption{opt})
-		if !set.scoreOrder || set.semantic != nil {
+		if !set.scoreOrder || set.rc.Semantic != nil {
 			t.Fatalf("corrupt cache settings: scoreOrder=%v rc=%+v", set.scoreOrder, set)
 		}
 		warnMsg := warn.String()
@@ -722,10 +722,10 @@ func TestAdvanceOrderWithoutSemanticScores(t *testing.T) {
 		if !set.scoreOrder {
 			t.Error("expected scoreOrder == true")
 		}
-		if set.semantic == nil {
+		if set.rc.Semantic == nil {
 			t.Fatal("withRankContext with nil Semantic cleared explicit withSemantic")
 		}
-		if v, ok := set.semantic(ledger.Record{}); !ok || v != 0.75 {
+		if v, ok := set.rc.Semantic(ledger.Record{}); !ok || v != 0.75 {
 			t.Errorf("explicit semantic returned (%v, %v), want (0.75, true)", v, ok)
 		}
 	})

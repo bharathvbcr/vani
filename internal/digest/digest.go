@@ -124,49 +124,6 @@ type Options struct {
 	// the ledger records, marks, and digest date.
 	RankContext *jobinsight.RankContext
 
-	// Semantic returns a role's calibrated 0-1 similarity to the knowledge
-	// base, or false when none is cached for it (the ranker then takes its
-	// prior: unknown is never scored as 0). Nil means no embeddings.
-	Semantic func(r ledger.Record) (float64, bool)
-	// Rules demote a kept role whose triage reading matches one (drop rules
-	// it passed under their threshold, and rank penalties); TitleRank is the
-	// title signals' Rank, nil for none. The same as `vani jobs` applies.
-	Rules     []jobinsight.DropRule
-	TitleRank func(title string) int
-	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
-	// target summary is configured and the distinct boilerplate-stripped target
-	// terms a posting's title and further body name. Zero values leave the
-	// keyword part unknown (its prior).
-	Target bool
-	Hits   func(r ledger.Record) (title, body int)
-	// BelowStaff is jobinsight.RankContext.BelowStaff: the seniority level r's
-	// stated years imply when a staff reading is contradicted by them, read from
-	// stored job facts when r's body is evicted or expyears.BelowStaff otherwise.
-	BelowStaff func(r ledger.Record) (string, bool)
-	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
-	// postings are not aged.
-	AgeNeutral map[string]bool
-	// KBMatch is jobinsight.RankContext.KBMatch: the language model's read of a
-	// role's work, where it was asked.
-	KBMatch func(r ledger.Record) (jobinsight.Slot, bool)
-
-	// Manual is jobinsight.RankContext.Manual: the owner's current manual
-	// readings, which outrank the primary's and the escalation's.
-	Manual func(r ledger.Record, slot string) (string, bool)
-
-	// EscalateBelowP is jobinsight.RankContext.EscalateBelowP: the escalation
-	// threshold under which a slot is ranked on the escalation tier's reading; 0
-	// ranks on the primary's alone.
-	EscalateBelowP float64
-
-	// HalfLifeDays is jobinsight.RankContext.HalfLifeDays: the age that halves
-	// the freshness bonus, as `vani jobs --half-life`. Outside (0, MaxHalfLifeDays]
-	// means the default.
-	HalfLifeDays float64
-	// Weights is jobinsight.RankContext.Weights: the fitted rank weights, nil
-	// for the hand weights.
-	Weights *jobinsight.Weights
-
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
 	Quiet *Quiet
@@ -291,11 +248,6 @@ func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 		rc.Company = c.Company
 		rc.Marks = c.Marks
 		c = rc
-	} else {
-		c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
-		c.Target, c.Hits = o.Target, o.Hits
-		c.BelowStaff = o.BelowStaff
-		c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
 	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
