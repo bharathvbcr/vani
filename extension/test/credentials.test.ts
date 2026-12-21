@@ -15,6 +15,13 @@ import { BankUnreachableError, type LocalArea, type SessionArea, VaultDecryption
 import { emptyBank } from "../src/types";
 import { deriveVaultKey, encryptEnvelopeJson, generateSalt, isEncryptedEnvelope } from "../src/vault";
 
+// Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
+const PASS_A = "banana-banana-banana";
+const PASS_B = "guava-guava-guava";
+const PHRASE = "melon melon melon melon";
+const LEGACY_PHRASE = "papaya papaya papaya";
+const WRONG_PHRASE = "kiwi kiwi kiwi kiwi";
+
 function memLocal(initial: Record<string, unknown> = {}): LocalArea & { data: Record<string, unknown> } {
   const data: Record<string, unknown> = { ...initial };
   return {
@@ -74,29 +81,29 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
 
     // Locked before unlock.
     expect(await creds.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
-    await expect(creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "S3cr3t!Pass")).rejects.toBeInstanceOf(VaultLockedError);
+    await expect(creds.put("https://acme.myworkdayjobs.com", "alice@example.test", PASS_A)).rejects.toBeInstanceOf(VaultLockedError);
     await expect(creds.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Passphrase length enforced.
     await expect(creds.unlock("short")).rejects.toThrow("at least 8");
 
     // Unlock initializes mandatory encrypted envelope.
-    await creds.unlock("correct horse battery staple");
+    await creds.unlock(PHRASE);
     expect(await creds.status()).toEqual({ mode: "browser", locked: false, initialized: true, migrationPending: false });
     expect(isEncryptedEnvelope(local.data[CREDENTIALS_KEY])).toBe(true);
     expect(session.data[CREDENTIALS_SESSION_KEY]).toBeDefined();
 
     // Put & get exact origin.
-    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "S3cr3t!Pass");
+    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", PASS_A);
     const rawStored = JSON.stringify(local.data);
     expect(rawStored).not.toContain("alice@example.test");
-    expect(rawStored).not.toContain("S3cr3t!Pass");
+    expect(rawStored).not.toContain(PASS_A);
     expect(rawStored).not.toContain("acme.myworkdayjobs.com");
     expect(local.data["vaniBank"]).toBeUndefined();
 
     const got = await creds.get("https://acme.myworkdayjobs.com");
     expect(got?.username).toBe("alice@example.test");
-    expect(got?.password).toBe("S3cr3t!Pass");
+    expect(got?.password).toBe(PASS_A);
     expect(await creds.get("https://other.myworkdayjobs.com")).toBeNull();
     expect(await creds.listOrigins()).toEqual(["https://acme.myworkdayjobs.com"]);
 
@@ -108,7 +115,7 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
       session,
       iterations: 1_000,
     });
-    expect((await restarted.get("https://acme.myworkdayjobs.com"))?.password).toBe("S3cr3t!Pass");
+    expect((await restarted.get("https://acme.myworkdayjobs.com"))?.password).toBe(PASS_A);
 
     // Lock clears session key and requires passphrase again.
     await restarted.lock();
@@ -117,10 +124,10 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
     await expect(restarted.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Wrong passphrase fails closed.
-    await expect(restarted.unlock("wrong passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
+    await expect(restarted.unlock(WRONG_PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
 
     // Correct passphrase unlocks again and delete removes entry.
-    await restarted.unlock("correct horse battery staple");
+    await restarted.unlock(PHRASE);
     expect(await restarted.delete("https://acme.myworkdayjobs.com")).toEqual({ removed: true });
     expect(await restarted.listOrigins()).toEqual([]);
   });
@@ -137,7 +144,7 @@ describe("browser-only mandatory AES-256-GCM credential store", () => {
       session,
       iterations: 1_000,
     });
-    await expect(creds.unlock("correct horse battery staple")).rejects.toBeInstanceOf(VaultDecryptionError);
+    await expect(creds.unlock(PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
   });
 });
 
@@ -184,11 +191,11 @@ describe("Mac app Keychain bridge and fail-closed behavior", () => {
       session,
     });
 
-    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "KeychainPass#99");
+    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", PASS_A);
     expect(await creds.get("https://acme.myworkdayjobs.com")).toEqual({
       origin: "https://acme.myworkdayjobs.com",
       username: "alice@example.test",
-      password: "KeychainPass#99",
+      password: PASS_A,
       updatedAt: "2026-12-16T00:00:00.000Z",
     });
     expect(await creds.listOrigins()).toEqual(["https://acme.myworkdayjobs.com"]);
@@ -217,7 +224,7 @@ describe("Mac app Keychain bridge and fail-closed behavior", () => {
     });
 
     await expect(creds.get("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(BankUnreachableError);
-    await expect(creds.put("https://acme.myworkdayjobs.com", "alice", "secret")).rejects.toBeInstanceOf(BankUnreachableError);
+    await expect(creds.put("https://acme.myworkdayjobs.com", "alice", PASS_A)).rejects.toBeInstanceOf(BankUnreachableError);
     await expect(creds.listOrigins()).rejects.toBeInstanceOf(BankUnreachableError);
     await expect(creds.delete("https://acme.myworkdayjobs.com")).rejects.toBeInstanceOf(BankUnreachableError);
     // Must never silently fall back to browser storage.
@@ -250,9 +257,9 @@ describe("browser-to-Keychain explicit migration", () => {
     });
 
     // Save two credentials in browser-only mode.
-    await creds.unlock("migration passphrase");
-    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "PassOne!1");
-    await creds.put("https://boards.greenhouse.io", "alice_gh", "PassTwo!2");
+    await creds.unlock(PHRASE);
+    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", PASS_A);
+    await creds.put("https://boards.greenhouse.io", "alice_gh", PASS_B);
     await creds.lock();
 
     // User installs Mac app -> mode switches to mac-app.
@@ -260,18 +267,18 @@ describe("browser-to-Keychain explicit migration", () => {
     expect((await creds.status()).migrationPending).toBe(true);
 
     // Wrong passphrase leaves browser copy intact.
-    await expect(creds.migrateToKeychain("wrong passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
+    await expect(creds.migrateToKeychain(WRONG_PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
     expect(local.data[CREDENTIALS_KEY]).toBeDefined();
     expect(keychain.size).toBe(0);
 
     // Correct passphrase migrates both to Keychain and removes browser copy.
-    const res = await creds.migrateToKeychain("migration passphrase");
+    const res = await creds.migrateToKeychain(PHRASE);
     expect(res).toEqual({
       migrated: 2,
       origins: ["https://acme.myworkdayjobs.com", "https://boards.greenhouse.io"],
     });
-    expect(keychain.get("https://acme.myworkdayjobs.com")).toEqual({ username: "alice@example.test", password: "PassOne!1" });
-    expect(keychain.get("https://boards.greenhouse.io")).toEqual({ username: "alice_gh", password: "PassTwo!2" });
+    expect(keychain.get("https://acme.myworkdayjobs.com")).toEqual({ username: "alice@example.test", password: PASS_A });
+    expect(keychain.get("https://boards.greenhouse.io")).toEqual({ username: "alice_gh", password: PASS_B });
     expect(local.data[CREDENTIALS_KEY]).toBeUndefined();
     expect(session.data[CREDENTIALS_SESSION_KEY]).toBeUndefined();
     expect((await creds.status()).migrationPending).toBe(false);
@@ -289,16 +296,16 @@ describe("browser-to-Keychain explicit migration", () => {
       session,
       iterations: 1_000,
     });
-    await creds.unlock("migration passphrase");
-    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", "PassOne!1");
+    await creds.unlock(PHRASE);
+    await creds.put("https://acme.myworkdayjobs.com", "alice@example.test", PASS_A);
     mode = "mac-app";
-    await expect(creds.migrateToKeychain("migration passphrase")).rejects.toThrow("keychain locked");
+    await expect(creds.migrateToKeychain(PHRASE)).rejects.toThrow("keychain locked");
     expect(local.data[CREDENTIALS_KEY]).toBeDefined();
   });
 
   test("migrates legacy vaniSigninCreds into encrypted vaniCredentials (browser-only) and into Keychain (mac-app) without plaintext fallback", async () => {
     const salt = generateSalt();
-    const key = await deriveVaultKey("legacy-passphrase-1", salt, 1_000);
+    const key = await deriveVaultKey(LEGACY_PHRASE, salt, 1_000);
     const legacyEnvelope = await encryptEnvelopeJson(
       {
         v: 1,
@@ -306,7 +313,7 @@ describe("browser-to-Keychain explicit migration", () => {
           "https://acme.myworkdayjobs.com": {
             origin: "https://acme.myworkdayjobs.com",
             username: "legacy_user@example.test",
-            password: "LegacyPassword#42",
+            password: PASS_A,
             updatedAt: "2026-12-01T00:00:00.000Z",
           },
         },
@@ -333,12 +340,12 @@ describe("browser-to-Keychain explicit migration", () => {
       legacyMigrationPending: true,
     });
     // Wrong passphrase leaves legacy key untouched.
-    await expect(browserStore.migrate("wrong-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
+    await expect(browserStore.migrate(WRONG_PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
     expect(localBrowser.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
     expect(localBrowser.data[CREDENTIALS_KEY]).toBeUndefined();
 
     // Correct passphrase migrates into encrypted vaniCredentials and deletes vaniSigninCreds.
-    const migratedBrowser = await browserStore.migrate("legacy-passphrase-1");
+    const migratedBrowser = await browserStore.migrate(LEGACY_PHRASE);
     expect(migratedBrowser).toEqual({ migrated: 1, origins: ["https://acme.myworkdayjobs.com"] });
     expect(localBrowser.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
     expect(isEncryptedEnvelope(localBrowser.data[CREDENTIALS_KEY])).toBe(true);
@@ -346,7 +353,7 @@ describe("browser-to-Keychain explicit migration", () => {
       state: "ready",
       username: "legacy_user@example.test",
     });
-    expect((await browserStore.get("https://acme.myworkdayjobs.com"))?.password).toBe("LegacyPassword#42");
+    expect((await browserStore.get("https://acme.myworkdayjobs.com"))?.password).toBe(PASS_A);
 
     // 2. Plaintext legacy value is rejected (zero plaintext fallback).
     const localPlain = memLocal({
@@ -359,7 +366,7 @@ describe("browser-to-Keychain explicit migration", () => {
       session: memSession(),
       iterations: 1_000,
     });
-    await expect(plainStore.migrate("legacy-passphrase-1")).rejects.toBeInstanceOf(VaultDecryptionError);
+    await expect(plainStore.migrate(LEGACY_PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
     expect(localPlain.data[LEGACY_SIGNIN_CREDS_KEY]).toBeDefined();
 
     // 3. Mac app mode migration: vaniSigninCreds -> Keychain directly.
@@ -380,12 +387,12 @@ describe("browser-to-Keychain explicit migration", () => {
       iterations: 1_000,
     });
     expect(await macStore.status()).toMatchObject({ mode: "mac-app", migrationPending: true, legacyMigrationPending: true });
-    const migratedMac = await macStore.migrate("legacy-passphrase-1");
+    const migratedMac = await macStore.migrate(LEGACY_PHRASE);
     expect(migratedMac).toEqual({ migrated: 1, origins: ["https://acme.myworkdayjobs.com"] });
     expect(localMac.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
     expect(keychain.get("https://acme.myworkdayjobs.com")).toEqual({
       username: "legacy_user@example.test",
-      password: "LegacyPassword#42",
+      password: PASS_A,
     });
   });
 });
@@ -415,7 +422,7 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
     // Without origin, page sender is allowed (background derives origin from SenderContext).
     for (const msg of [
       { type: "credGet" },
-      { type: "credPut", username: "alice", password: "secret" },
+      { type: "credPut", username: "alice", password: PASS_A },
       { type: "credDelete" },
     ]) {
       const checked = checkToBackground(msg);
@@ -433,7 +440,7 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
     for (const msg of [
       { type: "credCheck" },
       { type: "credGet" },
-      { type: "credPut", username: "alice", password: "secret" },
+      { type: "credPut", username: "alice", password: PASS_A },
       { type: "credDelete" },
     ]) {
       const checked = checkToBackground(msg);
@@ -447,10 +454,10 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
     for (const msg of [
       { type: "credStatus" },
       { type: "credListOrigins" },
-      { type: "credUnlock", passphrase: "correct horse battery staple" },
+      { type: "credUnlock", passphrase: PHRASE },
       { type: "credLock" },
       { type: "credReset" },
-      { type: "credMigrate", passphrase: "correct horse battery staple" },
+      { type: "credMigrate", passphrase: PHRASE },
     ]) {
       const checked = checkToBackground(msg);
       expect("msg" in checked).toBe(true);
@@ -462,19 +469,19 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
   });
 
   test("privacy.ts scrubs credential passwords and login-identifier tokens; exportBank and buildAutofillRequest never leak them", () => {
-    const secrets = credentialSecrets([{ username: "alice_workday99", password: "Sup3r!Secret#Pass" }]);
+    const secrets = credentialSecrets([{ username: "alice_workday99", password: PASS_B }]);
     expect(holdsSecret("Welcome alice_workday99 to portal", secrets)).toBe(true);
-    expect(holdsSecret("Leaked token: Sup3r!Secret#Pass here", secrets)).toBe(true);
+    expect(holdsSecret(`Leaked token: ${PASS_B} here`, secrets)).toBe(true);
     expect(holdsSecret("Ordinary engineering question", secrets)).toBe(false);
     expect(loginIdentifierWording("Portal Username")).toBe(true);
     expect(loginIdentifierWording("Login ID")).toBe(true);
     expect(loginIdentifierWording("Years of Go")).toBe(false);
 
-    const scrubbedObj = scrub({ note: "Pass is Sup3r!Secret#Pass", user: "Signed in as alice_workday99", safe: "5 years" }, [], secrets);
+    const scrubbedObj = scrub({ note: `Pass is ${PASS_B}`, user: "Signed in as alice_workday99", safe: "5 years" }, [], secrets);
     expect(scrubbedObj).toEqual({ note: "", user: "", safe: "5 years" });
 
     const job = scrubJobInfo(
-      { company: "Acme", title: "Engineer", description: "Great role\nDebug: Sup3r!Secret#Pass\nUser: alice_workday99\nRemote friendly" },
+      { company: "Acme", title: "Engineer", description: `Great role\nDebug: ${PASS_B}\nUser: alice_workday99\nRemote friendly` },
       [],
       200,
       300,
@@ -485,7 +492,7 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
 
     // exportBank never contains credentials.
     const exported = exportBank(emptyBank());
-    expect(exported).not.toContain("Sup3r!Secret#Pass");
+    expect(exported).not.toContain(PASS_B);
     expect(exported).not.toContain("alice_workday99");
 
     // buildAutofillRequest never includes credential passwords or usernames even if they appear in page text.
@@ -500,9 +507,9 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
             automationId: "",
             options: [],
             required: false,
-            value: ["My password Sup3r!Secret#Pass leaked into text"],
+            value: [`My password ${PASS_B} leaked into text`],
           },
-          value: ["My password Sup3r!Secret#Pass leaked into text"],
+          value: [`My password ${PASS_B} leaked into text`],
         },
         {
           info: {
@@ -520,16 +527,16 @@ describe("sender policy, exact-origin enforcement, and privacy/AI isolation", ()
       ],
       {
         provider: "manvi",
-        job: { company: "Acme", title: "Engineer", description: "Role\nSup3r!Secret#Pass\nalice_workday99\nBuild systems" },
+        job: { company: "Acme", title: "Engineer", description: `Role\n${PASS_B}\nalice_workday99\nBuild systems` },
         href: "https://acme.myworkdayjobs.com/apply",
         bank: emptyBank(),
-        credentials: [{ username: "alice_workday99", password: "Sup3r!Secret#Pass" }],
+        credentials: [{ username: "alice_workday99", password: PASS_B }],
       },
     );
     expect(built.ok).toBe(true);
     if (built.ok) {
       const wire = JSON.stringify(built.built.request);
-      expect(wire).not.toContain("Sup3r!Secret#Pass");
+      expect(wire).not.toContain(PASS_B);
       expect(wire).not.toContain("alice_workday99");
       expect(wire).toContain("Build systems");
       expect(wire).toContain("Years of experience");

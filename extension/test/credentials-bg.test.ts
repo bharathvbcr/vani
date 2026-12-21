@@ -7,6 +7,11 @@ import { CREDENTIALS_KEY, CREDENTIALS_SESSION_KEY } from "../src/credentials";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
+// Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
+const FAKE_PASS = "banana-banana-banana";
+const FAKE_PHRASE = "melon melon melon melon";
+const FAKE_USER = "mango.mango@example.test";
+
 const g = globalThis as Record<string, unknown>;
 const saved = { chrome: g.chrome, browser: g.browser };
 let listener: Listener | undefined;
@@ -115,15 +120,15 @@ describe("background credential handlers", () => {
 
     // Initially locked in browser-only mode.
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "vault_locked" });
-    expect(await ask({ type: "credPut", username: "a@example.test", password: "synthetic-pw-1" }, greenhouse)).toMatchObject({ code: "vault_locked" });
+    expect(await ask({ type: "credPut", username: FAKE_USER, password: FAKE_PASS }, greenhouse)).toMatchObject({ code: "vault_locked" });
 
     // Page supplying its own origin is rejected before anything runs.
     expect(await ask({ type: "credGet", origin: "https://evil.example" }, greenhouse)).toMatchObject({ code: "bad_request" });
-    expect(await ask({ type: "credPut", origin: "https://evil.example", username: "a@example.test", password: "synthetic-pw-1" }, greenhouse)).toMatchObject({ code: "bad_request" });
+    expect(await ask({ type: "credPut", origin: "https://evil.example", username: FAKE_USER, password: FAKE_PASS }, greenhouse)).toMatchObject({ code: "bad_request" });
     expect(await ask({ type: "credDelete", origin: "https://evil.example" }, greenhouse)).toMatchObject({ code: "bad_request" });
 
     // Unlock from popup initializes mandatory encrypted store.
-    const unlocked = await ask({ type: "credUnlock", passphrase: "correct horse battery staple" }, popup);
+    const unlocked = await ask({ type: "credUnlock", passphrase: FAKE_PHRASE }, popup);
     expect(unlocked).toMatchObject({
       ok: true,
       credentials: { mode: "browser", initialized: true, locked: false, migrationPending: false },
@@ -133,8 +138,8 @@ describe("background credential handlers", () => {
     // Prototype-inherited origin on a page message is ignored; SenderContext origin wins.
     const putMsg = Object.assign(Object.create({ origin: "https://evil.example" }), {
       type: "credPut",
-      username: "synthetic.user@example.test",
-      password: "SyntheticPortalPassword!99",
+      username: FAKE_USER,
+      password: FAKE_PASS,
     });
     expect(await ask(putMsg, greenhouse)).toMatchObject({ ok: true });
 
@@ -142,13 +147,13 @@ describe("background credential handlers", () => {
     expect(local.vaniBank).toBeUndefined();
     const raw = JSON.stringify(local[CREDENTIALS_KEY]);
     expect(raw).toContain("AES-GCM");
-    expect(raw).not.toContain("SyntheticPortalPassword!99");
-    expect(raw).not.toContain("synthetic.user@example.test");
+    expect(raw).not.toContain(FAKE_PASS);
+    expect(raw).not.toContain(FAKE_USER);
 
     // Same origin reads back; different origin gets found: false; credCheck never exposes password.
     const checked = await ask({ type: "credCheck" }, greenhouse);
-    expect(checked).toEqual({ state: "ready", username: "synthetic.user@example.test" });
-    expect(JSON.stringify(checked)).not.toContain("SyntheticPortalPassword!99");
+    expect(checked).toEqual({ state: "ready", username: FAKE_USER });
+    expect(JSON.stringify(checked)).not.toContain(FAKE_PASS);
     expect(await ask({ type: "credCheck" }, workday)).toEqual({ state: "none" });
     // Subframe is refused on credCheck and credGet.
     const subframe = { tab: { id: 10, url: "https://boards.greenhouse.io/acme/jobs/1" }, frameId: 2, url: "https://boards.greenhouse.io/embed", origin: "https://boards.greenhouse.io" };
@@ -158,8 +163,8 @@ describe("background credential handlers", () => {
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
       origin: "https://boards.greenhouse.io",
-      username: "synthetic.user@example.test",
-      password: "SyntheticPortalPassword!99",
+      username: FAKE_USER,
+      password: FAKE_PASS,
     });
     expect(await ask({ type: "credGet" }, workday)).toEqual({ found: false });
 
@@ -168,9 +173,9 @@ describe("background credential handlers", () => {
     expect(listed).toMatchObject({
       ok: true,
       origins: ["https://boards.greenhouse.io"],
-      items: [{ origin: "https://boards.greenhouse.io", username: "synthetic.user@example.test" }],
+      items: [{ origin: "https://boards.greenhouse.io", username: FAKE_USER }],
     });
-    expect(JSON.stringify(listed)).not.toContain("SyntheticPortalPassword!99");
+    expect(JSON.stringify(listed)).not.toContain(FAKE_PASS);
 
     // Lock clears session key and refuses subsequent reads.
     expect(await ask({ type: "credLock" }, popup)).toMatchObject({ ok: true });
@@ -215,43 +220,43 @@ describe("background credential handlers", () => {
     });
 
     // Explicit migration moves browser vaniCredentials to Keychain and removes browser copy.
-    const migrated = await ask({ type: "credMigrate", passphrase: "correct horse battery staple" }, popup);
+    const migrated = await ask({ type: "credMigrate", passphrase: FAKE_PHRASE }, popup);
     expect(migrated).toMatchObject({ ok: true, migrated: 1 });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();
     expect(local.vaniBank).toBeUndefined();
-    expect(keychain.get("https://boards.greenhouse.io")?.password).toBe("SyntheticPortalPassword!99");
+    expect(keychain.get("https://boards.greenhouse.io")?.password).toBe(FAKE_PASS);
 
     // Page reads from Keychain via exact SenderContext origin, and credCheck uses metadata-only listSummaries.
     expect(await ask({ type: "credCheck" }, greenhouse)).toEqual({
       state: "ready",
-      username: "synthetic.user@example.test",
+      username: FAKE_USER,
     });
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({
       found: true,
       origin: "https://boards.greenhouse.io",
-      username: "synthetic.user@example.test",
-      password: "SyntheticPortalPassword!99",
+      username: FAKE_USER,
+      password: FAKE_PASS,
     });
 
     // When Mac app becomes unreachable, credential reads/writes fail closed (never fall back to browser).
     nativeReply = undefined;
     expect(await ask({ type: "credGet" }, greenhouse)).toMatchObject({ code: "unreachable" });
-    expect(await ask({ type: "credPut", username: "u@example.test", password: "pw" }, workday)).toMatchObject({ code: "unreachable" });
+    expect(await ask({ type: "credPut", username: FAKE_USER, password: FAKE_PASS }, workday)).toMatchObject({ code: "unreachable" });
     expect(local[CREDENTIALS_KEY]).toBeUndefined();
   });
 
   test("outbound AI draft and jobStart scrub password and username after simulated service-worker restart", async () => {
     // Seed unlocked browser credential store, then re-import background.ts to simulate an MV3 worker restart
     // where in-memory activeByOrigin is empty while chrome.storage.session still holds the derived key.
-    const browserFixtureUser = "restart_user_99";
-    const browserFixturePass = ["synthetic", "browser", "fixture", "77"].join("-");
-    const keychainFixtureUser = "keychain_user_88";
-    const keychainFixturePass = ["synthetic", "keychain", "fixture", "88"].join("-");
+    const browserFixtureUser = "papaya_papaya_99";
+    const browserFixturePass = "guava-guava-guava";
+    const keychainFixtureUser = "kiwi_kiwi_88";
+    const keychainFixturePass = "lychee-lychee-lychee";
     local = {};
     session = {};
     nativeReply = undefined;
     await ask({ type: "resetHome" }, popup);
-    await ask({ type: "credUnlock", passphrase: "correct horse battery staple" }, popup);
+    await ask({ type: "credUnlock", passphrase: FAKE_PHRASE }, popup);
     await ask({
       type: "credPut",
       origin: "https://boards.greenhouse.io",

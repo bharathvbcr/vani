@@ -16,6 +16,11 @@ import { classify, untouchable } from "../src/classify";
 import { emptyBank } from "../src/types";
 import { buildAutofillRequest } from "../src/autofilljob";
 
+// Fixtures are repeated words so that no scanner, and no reader, can take one for a real secret.
+const FAKE_PASS = "banana-banana-banana";
+const FAKE_PHRASE = "melon-melon-melon";
+const WRONG_PHRASE = "kiwi-kiwi-kiwi";
+
 function makeMemArea(opts?: { failRemove?: boolean }): { area: LocalArea & SessionArea; data: Record<string, unknown> } {
   const data: Record<string, unknown> = {};
   return {
@@ -128,17 +133,17 @@ describe("isolated encrypted sign-in credential store", () => {
     expect(await store.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "unconfigured" });
 
     await expect(store.unlock("short")).rejects.toThrow(/at least 8/);
-    await store.unlock("correct-horse-battery");
+    await store.unlock(FAKE_PHRASE);
     expect(await store.status()).toEqual({ mode: "browser", initialized: true, locked: false, migrationPending: false });
 
-    await store.put("https://acme.myworkdayjobs.com", "applicant@example.test", "SuperSecret!42");
+    await store.put("https://acme.myworkdayjobs.com", "applicant@example.test", FAKE_PASS);
     const summaries = await store.listSummaries();
     expect(summaries.length).toBe(1);
     expect(summaries[0]?.origin).toBe("https://acme.myworkdayjobs.com");
     expect(summaries[0]?.username).toBe("applicant@example.test");
-    expect(JSON.stringify(summaries)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(summaries)).not.toContain(FAKE_PASS);
     expect(isEncryptedBankEnvelope(local.data[CREDENTIALS_KEY])).toBe(true);
-    expect(JSON.stringify(local.data)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(local.data)).not.toContain(FAKE_PASS);
     expect(JSON.stringify(local.data)).not.toContain("applicant@example.test");
     expect(local.data["vaniBank"]).toBeUndefined();
     expect(session.data[CREDENTIALS_SESSION_KEY]).toBeDefined();
@@ -148,7 +153,7 @@ describe("isolated encrypted sign-in credential store", () => {
     expect(await store.get("https://acme.myworkdayjobs.com")).toMatchObject({
       origin: "https://acme.myworkdayjobs.com",
       username: "applicant@example.test",
-      password: "SuperSecret!42",
+      password: FAKE_PASS,
     });
     expect(await store.get("http://acme.myworkdayjobs.com")).toBeNull();
     expect(await store.get("https://acme.myworkdayjobs.com:8443")).toBeNull();
@@ -163,8 +168,8 @@ describe("isolated encrypted sign-in credential store", () => {
     await expect(store.put("https://acme.myworkdayjobs.com", "a@b.test", "pw")).rejects.toBeInstanceOf(VaultLockedError);
 
     // Wrong passphrase fails closed; right passphrase unlocks
-    await expect(store.unlock("wrong-passphrase")).rejects.toBeInstanceOf(VaultDecryptionError);
-    await store.unlock("correct-horse-battery");
+    await expect(store.unlock(WRONG_PHRASE)).rejects.toBeInstanceOf(VaultDecryptionError);
+    await store.unlock(FAKE_PHRASE);
     expect((await store.listSummaries()).length).toBe(1);
 
     // Delete and reset
@@ -185,8 +190,8 @@ describe("isolated encrypted sign-in credential store", () => {
       session: session.area,
       iterations: 1_000,
     });
-    await store1.unlock("correct-horse-battery");
-    await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", "Secret!99");
+    await store1.unlock(FAKE_PHRASE);
+    await store1.put("https://acme.myworkdayjobs.com", "applicant@example.test", FAKE_PASS);
 
     await expect(store1.lock()).rejects.toThrow(/Could not clear credential session key/);
     expect(await store1.checkOrigin("https://acme.myworkdayjobs.com")).toEqual({ state: "locked" });
@@ -230,10 +235,10 @@ describe("login form detector and dedicated sign-in writer", () => {
     pw.on("input", () => events.push("pw:input"));
     pw.on("change", () => events.push("pw:change"));
 
-    const res = fillLoginForm(match!, { username: "applicant@example.test", password: "MyPassword!1" });
+    const res = fillLoginForm(match!, { username: "applicant@example.test", password: FAKE_PASS });
     expect(res).toEqual({ filledEmail: true, filledPassword: true, filledCount: 2 });
     expect(email.value).toBe("applicant@example.test");
-    expect(pw.value).toBe("MyPassword!1");
+    expect(pw.value).toBe(FAKE_PASS);
     expect(events).toEqual(["email:input", "email:change", "pw:input", "pw:change"]);
     expect(submitted).toBe(0);
   });
@@ -253,10 +258,10 @@ describe("login form detector and dedicated sign-in writer", () => {
 
     const match = detectLoginForm(doc as unknown as Document, "https://acme.myworkdayjobs.com/en-US/Careers/login");
     expect(match).not.toBeNull();
-    const res = fillLoginForm(match!, { username: "applicant@example.test", password: "MyPassword!1" });
+    const res = fillLoginForm(match!, { username: "applicant@example.test", password: FAKE_PASS });
     expect(res).toEqual({ filledEmail: true, filledPassword: true, filledCount: 2 });
     expect(email.value).toBe("applicant@example.test");
-    expect(pw.value).toBe("MyPassword!1");
+    expect(pw.value).toBe(FAKE_PASS);
     expect(inputTypes).toEqual([undefined, "insertText"]);
   });
 
@@ -373,27 +378,27 @@ describe("privacy and zero-leak guardrails", () => {
 
     const b = emptyBank();
     const cap = mergeCapture(b, [
-      { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: ["SuperSecret!42"], options: [] },
+      { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: [FAKE_PASS], options: [] },
     ], "acme.myworkdayjobs.com");
     expect(cap.skippedSecret).toBe(1);
     expect(Object.keys(cap.bank.answers)).toEqual([]);
-    expect(JSON.stringify(cap.bank)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(cap.bank)).not.toContain(FAKE_PASS);
 
     const parsed = parseBank(JSON.stringify({
       version: 1,
       answers: {
-        pw: { key: "pw", labels: ["Password"], kind: "password", value: ["SuperSecret!42"], sensitivity: "secret", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false },
+        pw: { key: "pw", labels: ["Password"], kind: "password", value: [FAKE_PASS], sensitivity: "secret", signatures: [], uses: 1, fills: 0, updatedAt: "", review: false },
       },
       settings: { captureSelfId: false, disabledHosts: [] },
     }));
     expect(parsed.droppedSecret).toBe(1);
-    expect(JSON.stringify(parsed.bank)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(parsed.bank)).not.toContain(FAKE_PASS);
 
     const reviewReq = buildAutofillRequest(
       [
         {
-          info: { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: ["SuperSecret!42"], options: [] },
-          current: "SuperSecret!42",
+          info: { label: "Password", name: "password", kind: "password", autocomplete: "current-password", value: [FAKE_PASS], options: [] },
+          current: FAKE_PASS,
         },
       ],
       {
@@ -402,6 +407,6 @@ describe("privacy and zero-leak guardrails", () => {
         host: "acme.myworkdayjobs.com",
       },
     );
-    expect(JSON.stringify(reviewReq)).not.toContain("SuperSecret!42");
+    expect(JSON.stringify(reviewReq)).not.toContain(FAKE_PASS);
   });
 });
