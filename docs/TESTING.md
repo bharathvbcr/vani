@@ -9,6 +9,14 @@ clone set up by `scripts/bootstrap.sh` (siblings pinned in `scripts/deps.lock`):
 re-runs by name the checks that may skip and fails if one did. Swift, Bun and the type-check run only here,
 on this Mac: the Swift suite and release need its signing identity.
 
+**Pull requests run through one check.** `.github/workflows/ci-gate.yml` diffs the pull request, calls the
+workflows whose paths changed (`.github/ci-paths.json`; a change to the gate itself calls all of them), and fails
+unless each one that had to run succeeded and the rest were skipped. Require the single status check `ci-gate` in
+branch protection, and no other: the workflows it calls have no `pull_request` trigger of their own, so their old
+check names (`gofmt`, `go-race`, `fresh-install`, ...) never report on a pull request. There is no merge queue
+(GitHub offers one only to organization-owned repositories). Bun is pinned in `.bun-version`: CI installs that
+exact release, and the local type-check accepts another patch release of the same minor with a warning.
+
 ```sh
 scripts/test.sh                     # all four suites; Go cached; no window, no focus taken
 scripts/test.sh --bg                # the same, detached; returns at once (not throttled)
