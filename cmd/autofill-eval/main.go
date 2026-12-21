@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ func run(args []string) error {
 	summaryMD := fs.String("summary-md", "", "optional path to write Markdown stage-attribution summary")
 	runBrowser := fs.Bool("run-browser", false, "run extension/test/eval-runner.ts before Go scoring (live mode serves real local Tessl embeddings; rework uses replay unless --live-rework is set)")
 	withLive := fs.Bool("with-live", false, "also run the extension functional live.ts browser suite in the same Chromium session (used with --run-browser)")
+	withScenarios := fs.Bool("with-scenarios", false, "also run stateful browser scenarios (extension/test/eval-scenarios.ts) in the same Chromium session and gate on pass/fail (enabled by default in CI with --run-browser)")
 	chromePath := fs.String("chrome", "", "path to Chromium/Chrome binary (used with --run-browser)")
 	minPrecision := fs.Float64("min-precision", 1.0, "minimum aggregate precision for the final stage")
 	minRecall := fs.Float64("min-recall", 0.85, "minimum aggregate recall for the final stage")
@@ -72,6 +74,17 @@ func run(args []string) error {
 
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+
+	scenariosFlagSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "with-scenarios" {
+			scenariosFlagSet = true
+		}
+	})
+	scenariosEnabled := *withScenarios
+	if !scenariosFlagSet && *runBrowser && isCIEnv(os.Getenv) {
+		scenariosEnabled = true
 	}
 
 	// Each floor is a rate. NaN makes every comparison false (a NaN floor passes zero recall), so
@@ -162,7 +175,7 @@ func run(args []string) error {
 		defer bridge.Close()
 		fmt.Fprintf(os.Stderr, "eval loopback bridge listening (similar=%s autofill=%s)\n", bridge.SimilarURL, bridge.AutofillURL)
 
-		bunArgs := evalRunnerArgs(*fixturesDir, *mode, *payloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive, reworkTimeout)
+		bunArgs := evalRunnerArgs(*fixturesDir, *mode, *payloadsDir, bridge.SimilarURL, bridge.AutofillURL, *chromePath, *withLive, scenariosEnabled, reworkTimeout)
 		cmd := exec.CommandContext(ctx, "bun", bunArgs...)
 		cmd.Stdout = os.Stderr
 		cmd.Stderr = os.Stderr
@@ -187,6 +200,7 @@ func run(args []string) error {
 	gate.MinFileAttachRecall = *minFileAttachRecall
 	gate.MinComplexWidgetAccuracy = *minComplexWidgetAccuracy
 	gate.MaxWrongFills = *maxWrongFills
+	gate.RequireScenarios = scenariosEnabled
 
 	sc, err := eval.EvaluateAll(ctx, eval.Options{
 		PayloadsDir: *payloadsDir,
@@ -404,6 +418,50 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 		aDet, aEmb, aRew = formatDeltaCell(diff.Aggregate.Deterministic), formatDeltaCell(diff.Aggregate.Embedding), formatDeltaCell(diff.Aggregate.Rework)
 	}
 	row("Aggregate", true, a.Deterministic, a.Embedding, a.Rework, a.Attribution.TotalRecallLift, aDet, aEmb, aRew)
+	if sc.Scenarios != nil {
+		b.WriteString("\n### Stateful Scenarios\n\n")
+		b.WriteString("| Scenario | Host | Status | Checks | Submit | Details |\n")
+		b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+		for _, s := range sc.Scenarios.Scenarios {
+			status := "PASS"
+			if !s.Passed {
+				status = "FAIL"
+			}
+			passedChecks := 0
+			var failNotes []string
+			for _, c := range s.Checks {
+				if c.Passed {
+					passedChecks++
+				} else if c.Detail != "" {
+					failNotes = append(failNotes, fmt.Sprintf("%s: %s", c.Name, c.Detail))
+				} else {
+					failNotes = append(failNotes, c.Name)
+				}
+			}
+			detail := s.Error
+			if len(failNotes) > 0 {
+				detail = strings.Join(failNotes, "; ")
+			}
+			if detail == "" {
+				detail = "ok"
+			}
+			fmt.Fprintf(&b, "| %s | `%s` | %s | %d/%d | %v | %s |\n", s.ID, s.Host, status, passedChecks, len(s.Checks), s.SubmitAttempted, detail)
+		}
+	}
+	if len(sc.WidgetBreakdown) > 0 {
+		b.WriteString("\n### Complex Widget Breakdown\n\n")
+		b.WriteString("| Widget | Correct | Fillable | Accuracy |\n")
+		b.WriteString("| --- | --- | --- | --- |\n")
+		kinds := make([]string, 0, len(sc.WidgetBreakdown))
+		for k := range sc.WidgetBreakdown {
+			kinds = append(kinds, k)
+		}
+		slices.Sort(kinds)
+		for _, k := range kinds {
+			w := sc.WidgetBreakdown[k]
+			fmt.Fprintf(&b, "| %s | %d | %d | %.2f |\n", k, w.Correct, w.Fillable, w.Accuracy)
+		}
+	}
 	b.WriteString("\n")
 	if sc.Gate.Passed {
 		b.WriteString("**Gate:** PASS\n")
@@ -417,7 +475,7 @@ func renderMarkdown(sc eval.Scorecard, diff *eval.BaselineDiff) string {
 }
 
 // evalRunnerArgs is the bun command line for extension/test/eval-runner.ts.
-func evalRunnerArgs(fixturesDir, mode, payloadsDir, similarURL, autofillURL, chromePath string, withLive bool, reworkTurn time.Duration) []string {
+func evalRunnerArgs(fixturesDir, mode, payloadsDir, similarURL, autofillURL, chromePath string, withLive, withScenarios bool, reworkTurn time.Duration) []string {
 	args := []string{
 		"run", "extension/test/eval-runner.ts",
 		"--fixtures", fixturesDir,
@@ -432,12 +490,24 @@ func evalRunnerArgs(fixturesDir, mode, payloadsDir, similarURL, autofillURL, chr
 	if withLive {
 		args = append(args, "--with-live", "true")
 	}
+	if withScenarios {
+		args = append(args, "--with-scenarios", "true")
+	}
 	// A live rework turn can outlast the runner's default waits for the /autofill post and
 	// the Review preview; the runner stretches both to cover it.
 	if reworkTurn > 0 {
 		args = append(args, "--rework-turn-ms", strconv.FormatInt(reworkTurn.Milliseconds(), 10))
 	}
 	return args
+}
+
+func isCIEnv(getenv func(string) string) bool {
+	for _, name := range []string{"CI", "GITHUB_ACTIONS"} {
+		if v := strings.TrimSpace(getenv(name)); v != "" && !strings.EqualFold(v, "false") && v != "0" {
+			return true
+		}
+	}
+	return false
 }
 
 // refuseLiveInCI keeps CI on the recorded replay: live mode and --live-rework open local or

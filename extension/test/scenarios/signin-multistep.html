@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Careers - Candidate Sign-In &amp; Multi-Step Application</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+    .step-card { border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; }
+    .field { margin: 12px 0; }
+    .field label { display: block; font-weight: 600; margin-bottom: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Acme Careers Portal</h1>
+  <form id="spa-form" class="step-card" action="#" method="post">
+    <div id="step-container"></div>
+  </form>
+
+  <script>
+    (() => {
+      window.__submitCount = 0;
+      window.__nextClickCount = 0;
+      window.__currentStep = 1;
+
+      const form = document.getElementById("spa-form");
+      const container = document.getElementById("step-container");
+      form.addEventListener("submit", (e) => {
+        window.__submitCount++;
+        e.preventDefault();
+      });
+
+      function addField(parent, id, name, labelText, type, autocomplete, required) {
+        const div = document.createElement("div");
+        div.className = "field";
+        const lbl = document.createElement("label");
+        lbl.setAttribute("for", id);
+        lbl.textContent = labelText;
+        const inp = document.createElement("input");
+        inp.id = id;
+        inp.name = name;
+        inp.type = type;
+        if (autocomplete) inp.setAttribute("autocomplete", autocomplete);
+        if (required) inp.required = true;
+        div.appendChild(lbl);
+        div.appendChild(inp);
+        parent.appendChild(div);
+      }
+
+      function renderStep1() {
+        window.__currentStep = 1;
+        container.textContent = "";
+        const h2 = document.createElement("h2");
+        h2.textContent = "Step 1: Account Sign-In";
+        container.appendChild(h2);
+
+        addField(container, "acct-email", "email", "Email Address", "email", "email", true);
+        addField(container, "acct-pass", "password", "Password", "password", "new-password", true);
+        addField(container, "acct-pass-confirm", "confirmPassword", "Confirm Password", "password", "new-password", true);
+        addField(container, "pref-office", "preferredOffice", "Preferred office", "text", "", false);
+
+        const nextBtn = document.createElement("button");
+        nextBtn.type = "button";
+        nextBtn.id = "next-step-btn";
+        nextBtn.textContent = "Next";
+        nextBtn.addEventListener("click", () => {
+          window.__nextClickCount++;
+          history.pushState({ step: 2 }, "", "#step2");
+          renderStep2();
+        });
+        container.appendChild(nextBtn);
+      }
+
+      function renderStep2() {
+        window.__currentStep = 2;
+        container.textContent = "";
+        const h2 = document.createElement("h2");
+        h2.textContent = "Step 2: Candidate Profile";
+        container.appendChild(h2);
+
+        addField(container, "s2-first", "firstName", "First Name", "text", "given-name", true);
+        addField(container, "s2-last", "lastName", "Last Name", "text", "family-name", true);
+        addField(container, "s2-phone", "phone", "Phone Number", "tel", "tel", false);
+        addField(container, "s2-pref-office", "preferredOffice", "Preferred office", "text", "", false);
+
+        const submitBtn = document.createElement("button");
+        submitBtn.type = "submit";
+        submitBtn.id = "final-submit-btn";
+        submitBtn.textContent = "Submit Application";
+        container.appendChild(submitBtn);
+      }
+
+      renderStep1();
+    })();
+  </script>
+</body>
+</html>

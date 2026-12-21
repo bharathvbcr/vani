@@ -1,0 +1,230 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Northstar Labs - Staff Engineer Application</title>
+  <style>
+    body { font: 14px/1.4 system-ui, sans-serif; margin: 24px; max-width: 720px; }
+    .ns-card { border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; }
+    .ns-row { margin: 12px 0; }
+    .ns-row label, .ns-label { display: block; font-weight: 600; margin-bottom: 4px; }
+    [role="listbox"] { border: 1px solid #888; background: #fff; max-height: 180px; overflow: auto; }
+    [role="option"] { padding: 4px 8px; cursor: pointer; }
+    [role="radio"] { display: inline-block; padding: 4px 10px; border: 1px solid #888; margin-right: 8px; cursor: pointer; }
+    [role="radio"][aria-checked="true"] { background: #0969da; color: #fff; }
+    .select__multi-value { display: inline-flex; gap: 4px; padding: 2px 6px; margin: 2px; background: #eef; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <h1>Northstar Labs Careers</h1>
+  <form id="ns-form" class="ns-card" action="#" method="post">
+    <div class="ns-row">
+      <label for="ns-first">First Name *</label>
+      <input id="ns-first" name="applicant_first" type="text" autocomplete="given-name" required value="">
+    </div>
+    <div class="ns-row">
+      <label for="ns-last">Last Name *</label>
+      <input id="ns-last" name="applicant_last" type="text" autocomplete="family-name" required value="">
+    </div>
+    <div class="ns-row">
+      <label for="ns-email">Email Address *</label>
+      <input id="ns-email" name="applicant_email" type="email" autocomplete="email" required value="">
+    </div>
+
+    <div class="ns-row select-shell" id="ns-country-shell">
+      <label id="ns-country-lbl" for="ns-country">Country</label>
+      <div class="select__control">
+        <div class="select__value-container">
+          <input id="ns-country" name="applicant_country" type="text" role="combobox"
+            aria-autocomplete="list" aria-expanded="false" aria-controls="ns-country-list"
+            aria-labelledby="ns-country-lbl" autocomplete="off" value="">
+        </div>
+      </div>
+      <div id="ns-country-list" role="listbox" hidden></div>
+    </div>
+
+    <div class="ns-row">
+      <span id="ns-auth-lbl" class="ns-label">Are you legally authorized to work in the United States?</span>
+      <div id="ns-auth-group" role="radiogroup" aria-labelledby="ns-auth-lbl">
+        <div role="radio" tabindex="0" aria-checked="false" data-value="Yes">Yes</div>
+        <div role="radio" tabindex="0" aria-checked="false" data-value="No">No</div>
+      </div>
+    </div>
+
+    <div id="ns-conditional-slot"></div>
+
+    <div class="ns-row select-shell" id="ns-skills-shell">
+      <label id="ns-skills-lbl" for="ns-skills">Technical skills</label>
+      <div class="select__control">
+        <div class="select__value-container is-multi">
+          <input id="ns-skills" name="applicant_skills" type="text" role="combobox"
+            aria-autocomplete="list" aria-expanded="false" aria-controls="ns-skills-list"
+            aria-labelledby="ns-skills-lbl" aria-multiselectable="true" autocomplete="off" value="">
+        </div>
+      </div>
+      <div id="ns-skills-list" role="listbox" aria-multiselectable="true" hidden></div>
+    </div>
+
+    <div class="ns-row">
+      <label for="ns-why">Why do you want to work at Northstar Labs?</label>
+      <textarea id="ns-why" name="why_northstar"></textarea>
+    </div>
+
+    <button type="submit" id="ns-submit">Submit Application</button>
+  </form>
+
+  <script>
+    (() => {
+      window.__submitCount = 0;
+      window.__conditionalRevealed = false;
+
+      const form = document.getElementById("ns-form");
+      form.addEventListener("submit", (e) => {
+        window.__submitCount++;
+        e.preventDefault();
+      });
+
+      // Custom single-select combobox: Country
+      const countryOptions = ["United States", "Canada", "United Kingdom", "Germany", "India", "Australia"];
+      const countryInput = document.getElementById("ns-country");
+      const countryList = document.getElementById("ns-country-list");
+      const countryValContainer = countryInput.closest(".select__value-container");
+      const renderCountryOptions = (query) => {
+        const q = (query || "").trim().toLowerCase();
+        countryList.textContent = "";
+        for (const optText of countryOptions) {
+          if (q && !optText.toLowerCase().includes(q)) continue;
+          const opt = document.createElement("div");
+          opt.setAttribute("role", "option");
+          opt.className = "select__option";
+          opt.textContent = optText;
+          const pick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            let sv = countryValContainer.querySelector(".select__single-value");
+            if (!sv) {
+              sv = document.createElement("div");
+              sv.className = "select__single-value";
+              countryValContainer.insertBefore(sv, countryValContainer.firstChild);
+            }
+            sv.textContent = optText;
+            countryInput.value = "";
+            countryList.hidden = true;
+            countryInput.setAttribute("aria-expanded", "false");
+            countryInput.dispatchEvent(new Event("input", { bubbles: true }));
+            countryInput.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          opt.addEventListener("mousedown", pick);
+          opt.addEventListener("click", pick);
+          countryList.appendChild(opt);
+        }
+        countryList.hidden = false;
+        countryInput.setAttribute("aria-expanded", "true");
+      };
+      countryInput.addEventListener("focus", () => renderCountryOptions(countryInput.value));
+      countryInput.addEventListener("click", () => renderCountryOptions(countryInput.value));
+      countryInput.addEventListener("input", () => renderCountryOptions(countryInput.value));
+
+      // Custom radiogroup + conditional reveal
+      const authGroup = document.getElementById("ns-auth-group");
+      const radios = [...authGroup.querySelectorAll('[role="radio"]')];
+      const condSlot = document.getElementById("ns-conditional-slot");
+      const revealConditional = () => {
+        if (document.getElementById("ns-reloc")) return;
+        const row = document.createElement("div");
+        row.className = "ns-row";
+        row.id = "ns-conditional-wrap";
+        const lbl = document.createElement("label");
+        lbl.setAttribute("for", "ns-reloc");
+        lbl.textContent = "Are you open to relocation?";
+        const sel = document.createElement("select");
+        sel.id = "ns-reloc";
+        sel.name = "relocation_pref";
+        for (const [val, text] of [["", "Select..."], ["Yes", "Yes"], ["No", "No"]]) {
+          const o = document.createElement("option");
+          o.value = val;
+          o.textContent = text;
+          sel.appendChild(o);
+        }
+        row.appendChild(lbl);
+        row.appendChild(sel);
+        condSlot.appendChild(row);
+        window.__conditionalRevealed = true;
+      };
+      for (const r of radios) {
+        r.addEventListener("click", () => {
+          for (const other of radios) {
+            other.setAttribute("aria-checked", other === r ? "true" : "false");
+          }
+          if (r.getAttribute("data-value") === "Yes") {
+            setTimeout(revealConditional, 30);
+          } else {
+            condSlot.textContent = "";
+            window.__conditionalRevealed = false;
+          }
+        });
+      }
+
+      // Custom multi-select combobox: Technical skills
+      const skillOptions = ["Go", "TypeScript", "Python", "Rust", "Kubernetes"];
+      const selectedSkills = [];
+      const skillsInput = document.getElementById("ns-skills");
+      const skillsList = document.getElementById("ns-skills-list");
+      const skillsValContainer = skillsInput.closest(".select__value-container");
+      const renderPills = () => {
+        for (const old of [...skillsValContainer.querySelectorAll(".select__multi-value")]) old.remove();
+        for (const item of selectedSkills) {
+          const chip = document.createElement("div");
+          chip.className = "select__multi-value pill";
+          const lbl = document.createElement("span");
+          lbl.className = "select__multi-value__label";
+          lbl.textContent = item;
+          const rm = document.createElement("button");
+          rm.type = "button";
+          rm.className = "select__multi-value__remove";
+          rm.setAttribute("aria-label", "Remove " + item);
+          rm.textContent = "x";
+          rm.addEventListener("click", (e) => {
+            e.stopPropagation();
+            const idx = selectedSkills.indexOf(item);
+            if (idx >= 0) selectedSkills.splice(idx, 1);
+            renderPills();
+          });
+          chip.appendChild(lbl);
+          chip.appendChild(rm);
+          skillsValContainer.insertBefore(chip, skillsInput);
+        }
+      };
+      const renderSkillOptions = (query) => {
+        const q = (query || "").trim().toLowerCase();
+        skillsList.textContent = "";
+        for (const optText of skillOptions) {
+          if (q && !optText.toLowerCase().includes(q)) continue;
+          const opt = document.createElement("div");
+          opt.setAttribute("role", "option");
+          opt.className = "select__option";
+          opt.setAttribute("aria-selected", String(selectedSkills.includes(optText)));
+          opt.textContent = optText;
+          const pick = (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!selectedSkills.includes(optText)) selectedSkills.push(optText);
+            skillsInput.value = "";
+            renderPills();
+            renderSkillOptions("");
+            skillsInput.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          opt.addEventListener("mousedown", pick);
+          opt.addEventListener("click", pick);
+          skillsList.appendChild(opt);
+        }
+        skillsList.hidden = false;
+        skillsInput.setAttribute("aria-expanded", "true");
+      };
+      skillsInput.addEventListener("focus", () => renderSkillOptions(skillsInput.value));
+      skillsInput.addEventListener("click", () => renderSkillOptions(skillsInput.value));
+      skillsInput.addEventListener("input", () => renderSkillOptions(skillsInput.value));
+    })();
+  </script>
+</body>
+</html>

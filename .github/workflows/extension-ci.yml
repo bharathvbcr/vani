@@ -117,6 +117,7 @@ jobs:
           go run ./cmd/autofill-eval \
             --run-browser \
             --with-live \
+            --with-scenarios \
             --chrome "${{ steps.chrome.outputs.path }}" \
             --fixtures extension/test/fixtures \
             --mode replay \
