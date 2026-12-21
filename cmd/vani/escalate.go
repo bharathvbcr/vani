@@ -119,13 +119,22 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 	if err != nil || ctx.Err() != nil {
 		return a, err
 	}
+	return e.escalate(ctx, q, a), nil
+}
+
+// escalate runs the escalation tier against an existing primary answer a
+// (either freshly returned by primary.Decide or served from ReadCache).
+func (e *escalator) escalate(ctx context.Context, q decide.Question, a decide.Answer) decide.Answer {
+	if ctx.Err() != nil {
+		return a
+	}
 	cands := e.candidates(q, a)
 	slots := e.reserve(cands)
 	if len(slots) < len(cands) {
 		a.EscalationCapped = true
 	}
 	if len(slots) == 0 {
-		return a, nil
+		return a
 	}
 	got := e.askSlots(ctx, q, slots)
 
@@ -139,7 +148,7 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 		shadow[name] = rd
 	}
 	a.Shadow = shadow
-	return a, nil
+	return a
 }
 
 // askSlots asks the escalation tier slots of q (already reserved from max_per_run)

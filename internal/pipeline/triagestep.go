@@ -35,6 +35,10 @@ type Funnel struct {
 	// Lexical is the optional Stage 1 pure-Go BM25/TF-IDF screening gate run
 	// before paid triage. nil disables lexical screening.
 	Lexical *LexicalGate
+	// Escalate, when non-nil, runs the escalation tier against a primary
+	// reading served from Cache. It only ever adds to Answer.Shadow and never
+	// alters primary Slots or DropPolicy verdicts (Rule 7).
+	Escalate func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer
 }
 
 // readResult is the outcome of the triage step for one live posting.
@@ -199,6 +203,9 @@ func (r *Runner) read(ctx context.Context, key posting.Key, rec ledger.Record) (
 			// would now call unsure, partial-outage, failed, or missing a required
 			// ranking slot is asked afresh.
 			if st, reason, _ := r.Policy.evaluate(cached, p.Description); cacheableAnswer(r.Policy, cached, st) {
+				if r.Escalate != nil {
+					cached = r.Escalate(ctx, p, cached)
+				}
 				ann := triageAnnotations(cached)
 				ann[AnnTriageInheritedFrom] = string(from)
 				ann[AnnTriageModel] = r.ModelID

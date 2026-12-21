@@ -341,26 +341,35 @@ type Triager struct {
 	FixtureVersion int
 }
 
-// Triage asks D about p.
-func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, error) {
-	if t.D == nil {
-		return decide.Answer{}, errors.New("jdtriage: no Decider")
-	}
+// Question builds the triage question for p with t's TargetSummary and ExtraSlots.
+func (t Triager) Question(p posting.Posting) (decide.Question, error) {
 	version := t.FixtureVersion
 	if version == 0 {
 		version = FixtureVersion2
 	}
 	f, _, err := FixtureByVersion(version)
 	if err != nil {
-		return decide.Answer{}, err
+		return decide.Question{}, err
 	}
 	s, err := NormalizeSummary(t.TargetSummary)
 	if err != nil {
-		return decide.Answer{}, err
+		return decide.Question{}, err
 	}
 	q := buildForFixture(f, p, s)
 	if len(t.ExtraSlots) > 0 {
 		q.Slots = append(append([]decide.Slot(nil), q.Slots...), t.ExtraSlots...)
+	}
+	return q, nil
+}
+
+// Triage asks D about p.
+func (t Triager) Triage(ctx context.Context, p posting.Posting) (decide.Answer, error) {
+	if t.D == nil {
+		return decide.Answer{}, errors.New("jdtriage: no Decider")
+	}
+	q, err := t.Question(p)
+	if err != nil {
+		return decide.Answer{}, err
 	}
 	return t.D.Decide(ctx, q)
 }

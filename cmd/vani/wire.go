@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/notify"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
+	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -621,9 +622,10 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		return nil, err
 	}
 	explainer, skipExplain := w.notes(d, nspend)
+	triager := &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)}
 	r := &pipeline.Runner{
 		Ledger:      w.led,
-		Triager:     &jdtriage.Triager{D: triage, TargetSummary: w.cfg.TargetSummary, ExtraSlots: triageExtraSlots(w.cfg.Decide)},
+		Triager:     triager,
 		Explainer:   explainer,
 		Policy:      dropPolicy(w.cfg, w.openRouterName()),
 		SkipExplain: skipExplain,
@@ -641,6 +643,15 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 	r.Funnel = buildFunnel(w.cfg, !r.SkipScoring, nspend, notesRelevance(w.cfg, w.stateDir, w.led.All, w.warnf))
 	if advance {
 		r.Funnel.Lexical = buildLexicalGate(ctx, w.cfg, w.warnf)
+	}
+	if e, ok := triage.(*escalator); ok {
+		r.Funnel.Escalate = func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer {
+			q, err := triager.Question(p)
+			if err != nil {
+				return ans
+			}
+			return e.escalate(ctx, q, ans)
+		}
 	}
 	if r.Funnel.Notes != nil {
 		r.Funnel.Notes.OnPause = func(reason string) {
