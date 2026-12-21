@@ -851,33 +851,45 @@ func isCountryRegion(part, c string) bool {
 	return foreignRegions[NormArea(t)] == c
 }
 
-// isCollidingCountry reports whether a state code (written as written) is
-// disambiguated as its colliding country or Australian state by the
-// accompanying parts before it: parts[0] is a listed city of that country or
-// subdivision, or written is a two-letter colliding code and an intermediate
-// part (parts[1:]) names a foreign region or Canadian province of that
+// isSubdivisionCode reports whether s is a short uppercase subdivision code
+// (2-4 letters, e.g. "MH" in "Pune, MH, IN") that is not a US city
+// abbreviation such as "SF" or "NYC".
+func isSubdivisionCode(s string) bool {
+	t := strings.TrimSuffix(strings.TrimSpace(s), ".")
+	if len(t) < 2 || len(t) > 4 || t != strings.ToUpper(t) || !isLetters(t) {
+		return false
+	}
+	return !usCityNames[NormArea(t)]
+}
+
+// isCollidingCountry reports whether a trailing state code (written as written)
+// is disambiguated as its colliding country or Australian state by the
+// immediately preceding city or region: parts[len(parts)-1] is a listed city of
+// that country or subdivision (or, when parts[len(parts)-1] is a short
+// subdivision code like "MH" in "Pune, MH, IN", parts[len(parts)-2] is that
+// city), or written is a two-letter colliding code and len(parts) > 1 with
+// parts[len(parts)-1] naming a foreign region or Canadian province of that
 // country. A region name in parts[0] alone ("Ontario, CA", "Victoria, TX") is
 // never treated as foreign evidence.
 func isCollidingCountry(code, written string, parts []string) bool {
 	if len(parts) == 0 {
 		return false
 	}
-	if isCountryCity(code, written, parts[0]) {
+	last := parts[len(parts)-1]
+	if isCountryCity(code, written, last) {
+		return true
+	}
+	if len(parts) > 1 && isSubdivisionCode(last) && isCountryCity(code, written, parts[len(parts)-2]) {
 		return true
 	}
 	c := collidingCountry[code]
 	if c == "" && auStateByCode[code] != nil {
 		c = "Australia"
 	}
-	if c == "" || !isTwoLetterCode(written) {
+	if c == "" || !isTwoLetterCode(written) || len(parts) < 2 {
 		return false
 	}
-	for _, p := range parts[1:] {
-		if isCountryRegion(p, c) {
-			return true
-		}
-	}
-	return false
+	return isCountryRegion(last, c)
 }
 
 // scopeOf reads a part as a remote scope or country from the short vocabulary.

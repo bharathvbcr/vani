@@ -454,3 +454,40 @@ func TestPlaceOptionsNLNTSK(t *testing.T) {
 		})
 	}
 }
+
+func TestPlaceOptionsMultiOfficeCollisionScope(t *testing.T) {
+	for _, tc := range []struct {
+		raw           string
+		wantInUS      bool
+		wantCountries []string
+	}{
+		{"San Francisco, CA, Toronto, Canada", true, []string{"United States", "Canada"}},
+		{"Toronto, San Francisco, CA", true, []string{"Canada", "United States"}},
+		{"Toronto, ON, San Francisco, CA", true, []string{"Canada", "United States"}},
+		{"Chicago, IL, Tel Aviv, Israel", true, []string{"United States", "Israel"}},
+		{"Denver, CO, Bogota, Colombia", true, []string{"United States", "Colombia"}},
+		{"Indianapolis, IN, Bangalore, India", true, []string{"United States", "India"}},
+		{"Wilmington, DE, Berlin, Germany", true, []string{"United States", "Germany"}},
+		{"San Francisco, CA, US, Toronto, Canada", true, []string{"United States", "Canada"}},
+		// Single-place foreign and country-first forms still resolve to the foreign country.
+		{"Munich, Bavaria, DE", false, []string{"Germany"}},
+		{"Halifax, Nova Scotia, CA", false, []string{"Canada"}},
+		{"Pune, MH, IN", false, []string{"India"}},
+		{"Georgia, Tbilisi", false, []string{"Georgia"}},
+		{"Georgia (Country)", false, []string{"Georgia"}},
+		// Single-place US forms keep their US verdict.
+		{"Ontario, CA", true, []string{"United States"}},
+		{"Downtown, San Jose, CA", true, []string{"United States"}},
+		{"Berlin, DE, USA", true, []string{"United States"}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			loc := Parse(tc.raw, false)
+			if got := InUS(loc); got != tc.wantInUS {
+				t.Errorf("InUS(Parse(%q)) = %v, want %v (places=%+v)", tc.raw, got, tc.wantInUS, loc.Places)
+			}
+			if got := Countries(loc); !slices.Equal(got, tc.wantCountries) {
+				t.Errorf("Countries(Parse(%q)) = %q, want %q (places=%+v)", tc.raw, got, tc.wantCountries, loc.Places)
+			}
+		})
+	}
+}
