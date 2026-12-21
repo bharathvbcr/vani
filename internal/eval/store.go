@@ -72,8 +72,8 @@ type Entry struct {
 	// sampling stratum the posting was drawn from ("decile:10",
 	// "dropped:title:role_fit") or SourceManual, and the posting's inclusion
 	// probability in that draw. A triage-slot label carries neither.
-	Source  string  `json:"source,omitempty"`
-	PSelect float64 `json:"p_select,omitempty"`
+	Source   string  `json:"source,omitempty"`
+	PSelect  float64 `json:"p_select,omitempty"`
 	DrawPool int     `json:"draw_pool,omitempty"`
 }
 

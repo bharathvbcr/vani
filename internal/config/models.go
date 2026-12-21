@@ -261,13 +261,13 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 				return fmt.Errorf("config models: triage model %q belongs to the %s provider, not %s", s.TriageModel, owner, p.ID)
 			}
 		}
-	
+
 		triageModel := s.TriageModel
 		needsDistinctTriage := next.Decide.EscalateEnabled() || (next.Decide.Shadow == "llm" && next.Decide.ShadowOnDropCandidates())
 		if triageModel == "" && needsDistinctTriage {
 			triageModel = p.distinctTriagePreset(s.Model)
 		}
-	
+
 		// Resolve conservative per-token pricing: explicit selection prices win;
 		// otherwise preset table (higher of draft & triage tiers); otherwise
 		// provider defaults; otherwise preserve existing positive config prices.
@@ -305,7 +305,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 				outPrice = next.LLM.OutputNanoUSDPerToken
 			}
 		}
-	
+
 		next.LLM.Provider, next.LLM.Model = p.ID, s.Model
 		next.LLM.TriageModel = ""
 		if triageModel != "" && triageModel != s.Model {
@@ -313,7 +313,7 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		}
 		next.LLM.InputNanoUSDPerToken = inPrice
 		next.LLM.OutputNanoUSDPerToken = outPrice
-	
+
 		if raw, ok := next.LookupProvider(p.ID); ok {
 			if host := ProviderHost(raw); host != "" && !slices.Contains(next.AllowedHosts, host) {
 				next.AllowedHosts = append(next.AllowedHosts, host)

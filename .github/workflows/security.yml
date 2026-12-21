@@ -17,19 +17,9 @@ on:
       - "scripts/deps.lock"
       - "extension/package.json"
       - "extension/bun.lock"
+      - ".bun-version"
       - ".github/workflows/security.yml"
   pull_request:
-    paths:
-      - "go.mod"
-      - "go.sum"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "rkb/go.mod"
-      - "rkb/go.sum"
-      - "scripts/deps.lock"
-      - "extension/package.json"
-      - "extension/bun.lock"
-      - ".github/workflows/security.yml"
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
@@ -42,7 +32,46 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.non-pr.outputs.run || steps.filter.outputs.run }}
+    steps:
+      - name: Run unconditionally outside pull_request events
+        id: non-pr
+        if: github.event_name != 'pull_request'
+        run: echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR merge commit
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Evaluate watched paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        env:
+          WATCH_PATHS: |
+            go.mod
+            go.sum
+            decide/go.mod
+            decide/go.sum
+            rkb/go.mod
+            rkb/go.sum
+            scripts/deps.lock
+            scripts/ci-path-filter.mjs
+            extension/package.json
+            extension/bun.lock
+            .bun-version
+            .github/workflows/security.yml
+        run: node scripts/ci-path-filter.mjs
+
   govulncheck:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -76,6 +105,8 @@ jobs:
           exit "$status"
 
   bun-audit:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -84,6 +115,8 @@ jobs:
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
 
       - name: Audit the extension's dependencies
         working-directory: extension

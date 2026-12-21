@@ -1,0 +1,107 @@
+# Cancels queued and in-progress workflow runs for a pull request as soon as it closes or merges,
+# preventing obsolete PR runs from blocking post-merge runs on main.
+name: cancel-closed-pr-runs
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  actions: write
+
+concurrency:
+  group: cancel-closed-pr-runs-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  cancel-stale-pr-runs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Cancel queued and in-progress runs for closed PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CURRENT_RUN_ID: ${{ github.run_id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_BRANCH: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          node -e '
+            const token = process.env.GH_TOKEN;
+            const repo = process.env.GITHUB_REPOSITORY;
+            const currentRunId = Number(process.env.CURRENT_RUN_ID);
+            const prNumber = Number(process.env.PR_NUMBER);
+            const prHeadSha = process.env.PR_HEAD_SHA || "";
+            const prHeadBranch = process.env.PR_HEAD_BRANCH || "";
+            const prHeadRepo = process.env.PR_HEAD_REPO || "";
+
+            const headers = {
+              Authorization: `Bearer ${token}`,
+              Accept: "application/vnd.github+json",
+              "X-GitHub-Api-Version": "2022-11-28",
+              "User-Agent": "vani-cancel-closed-pr-runs",
+            };
+
+            const statuses = ["queued", "in_progress", "pending", "waiting"];
+            const MAX_PAGES = 10;
+            const TIMEOUT_MS = 15_000;
+
+            async function api(url, init = {}) {
+              return fetch(url, {
+                ...init,
+                headers: { ...headers, ...(init.headers || {}) },
+                signal: AbortSignal.timeout(TIMEOUT_MS),
+              });
+            }
+
+            async function run() {
+              const toCancel = new Map();
+              for (const status of statuses) {
+                for (let page = 1; page <= MAX_PAGES; page++) {
+                  const url = `https://api.github.com/repos/${repo}/actions/runs?event=pull_request&status=${status}&per_page=100&page=${page}`;
+                  const res = await api(url);
+                  if (!res.ok) {
+                    throw new Error(`List runs (${status}, page ${page}) failed: HTTP ${res.status}`);
+                  }
+                  const data = await res.json();
+                  const runs = Array.isArray(data.workflow_runs) ? data.workflow_runs : [];
+                  for (const r of runs) {
+                    if (r.id === currentRunId) continue;
+                    const matchesSha = prHeadSha !== "" && r.head_sha === prHeadSha;
+                    const matchesBranch =
+                      prHeadBranch !== "" &&
+                      r.head_branch === prHeadBranch &&
+                      (!prHeadRepo || !r.head_repository?.full_name || r.head_repository.full_name === prHeadRepo);
+                    const matchesPr =
+                      Number.isFinite(prNumber) &&
+                      Array.isArray(r.pull_requests) &&
+                      r.pull_requests.some((p) => p.number === prNumber);
+                    if (matchesSha || matchesBranch || matchesPr) {
+                      toCancel.set(r.id, r);
+                    }
+                  }
+                  if (runs.length < 100) break;
+                }
+              }
+
+              console.log(`PR #${prNumber} (${prHeadBranch} @ ${prHeadSha.slice(0, 8)}): found ${toCancel.size} active run(s) to cancel.`);
+              for (const [id, r] of toCancel.entries()) {
+                const cancelUrl = `https://api.github.com/repos/${repo}/actions/runs/${id}/cancel`;
+                const res = await api(cancelUrl, { method: "POST" });
+                if (res.status === 202) {
+                  console.log(`Cancelled run ${id} (${r.name}, status=${r.status})`);
+                } else if (res.status === 409) {
+                  console.log(`Run ${id} (${r.name}) already completed or cancelled (HTTP 409)`);
+                } else {
+                  console.error(`Failed to cancel run ${id} (${r.name}): HTTP ${res.status}`);
+                }
+              }
+            }
+
+            run().catch((err) => {
+              console.error(err);
+              process.exit(1);
+            });
+          '

@@ -1,7 +1,10 @@
-// Guardrail preventing .github/workflows/extension-ci.yml trigger drift:
-// 1. main pushes must run unfiltered, nightly schedule must exist, and cancel-in-progress must apply only to PRs.
-// 2. Every non-extension/ repository file read or imported by extension/test/*.test.ts must match on.pull_request.paths.
-// 3. Every local Go package returned by `go list` for ./cmd/autofill-eval must match on.pull_request.paths.
+// Guardrail preventing .github/workflows/extension-ci.yml and CI governance drift:
+// 1. main pushes must run unfiltered, nightly schedule must exist, on.pull_request must have no paths filter
+//    (in-workflow `changes` job handles path filtering so required checks always report success or skipped),
+//    and cancel-in-progress must apply only to PRs.
+// 2. Every non-extension/ repository file read or imported by extension/test/*.test.ts must match WATCH_PATHS.
+// 3. Every local Go package returned by `go list` for ./cmd/autofill-eval must match WATCH_PATHS.
+// 4. All 5 core workflows, cancel-closed-pr-runs.yml, .bun-version, and .github/rulesets/main.json stay aligned.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -15,9 +18,11 @@ const WORKFLOW_PATH = join(REPO_ROOT, WORKFLOW_REL);
 interface ParsedWorkflow {
   pushHasPaths: boolean;
   pushBranches: string[];
+  prHasPaths: boolean;
   prPaths: string[];
   scheduleCrons: string[];
   cancelInProgress: string;
+  hasActionsWrite: boolean;
 }
 
 function unquoteYamlScalar(raw: string): string {
@@ -28,22 +33,33 @@ function unquoteYamlScalar(raw: string): string {
   return s;
 }
 
-/** Minimal strict parser for the top-level `on:` and `concurrency:` sections of a GitHub Actions workflow. */
+/** Minimal strict parser for top-level `on:`, `permissions:`, `concurrency:`, and `changes` `WATCH_PATHS`. */
 function parseWorkflow(yaml: string): ParsedWorkflow {
   const lines = yaml.split(/\r?\n/);
   let topSection = "";
   let onEvent = "";
   let onSubKey = "";
   let pushHasPaths = false;
+  let prHasPaths = false;
   const pushBranches: string[] = [];
   const prPaths: string[] = [];
   const scheduleCrons: string[] = [];
   let cancelInProgress = "";
+  let hasActionsWrite = false;
+  let watchPathsIndent = -1;
 
   for (const rawLine of lines) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#")) continue;
     const indent = rawLine.length - rawLine.trimStart().length;
+
+    if (watchPathsIndent >= 0) {
+      if (indent > watchPathsIndent) {
+        prPaths.push(unquoteYamlScalar(trimmed));
+        continue;
+      }
+      watchPathsIndent = -1;
+    }
 
     if (indent === 0) {
       topSection = trimmed.split(":")[0] ?? "";
@@ -52,9 +68,21 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
       continue;
     }
 
+    if (topSection === "permissions" && indent === 2) {
+      if (/^actions:\s*write\b/.test(trimmed)) hasActionsWrite = true;
+      continue;
+    }
+
     if (topSection === "concurrency" && indent === 2) {
       const m = trimmed.match(/^cancel-in-progress:\s*(.+)$/);
       if (m?.[1]) cancelInProgress = unquoteYamlScalar(m[1]);
+      continue;
+    }
+
+    if (topSection === "jobs") {
+      if (/^WATCH_PATHS:\s*\|/.test(trimmed)) {
+        watchPathsIndent = indent;
+      }
       continue;
     }
 
@@ -77,6 +105,7 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
         onSubKey = keyMatch[1];
         const rest = keyMatch[2].trim();
         if (onEvent === "push" && onSubKey === "paths") pushHasPaths = true;
+        if (onEvent === "pull_request" && onSubKey === "paths") prHasPaths = true;
         if (onEvent === "push" && onSubKey === "branches" && rest.startsWith("[") && rest.endsWith("]")) {
           for (const item of rest.slice(1, -1).split(",")) {
             const b = unquoteYamlScalar(item);
@@ -95,7 +124,7 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
     }
   }
 
-  return { pushHasPaths, pushBranches, prPaths, scheduleCrons, cancelInProgress };
+  return { pushHasPaths, pushBranches, prHasPaths, prPaths, scheduleCrons, cancelInProgress, hasActionsWrite };
 }
 
 /** Compile a GitHub Actions `paths` glob pattern to a RegExp. */
@@ -265,9 +294,10 @@ function discoverAutofillEvalLocalGoPackages(): string[] {
 describe("extension-ci.yml trigger and path drift guardrails", () => {
   const workflow = parseWorkflow(readFileSync(WORKFLOW_PATH, "utf8"));
 
-  test("main pushes are unfiltered, nightly schedule exists, and concurrency cancels only pull requests", () => {
+  test("main pushes are unfiltered, PR uses in-workflow path filter, nightly schedule exists, and concurrency cancels only pull requests", () => {
     expect(workflow.pushBranches).toContain("main");
     expect(workflow.pushHasPaths).toBe(false);
+    expect(workflow.prHasPaths).toBe(false);
     expect(workflow.scheduleCrons.length).toBeGreaterThanOrEqual(1);
     expect(workflow.cancelInProgress).toBe("${{ github.event_name == 'pull_request' }}");
     expect(workflow.prPaths.length).toBeGreaterThan(0);
@@ -279,6 +309,8 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
       "decide/go.sum",
       "scripts/bootstrap.sh",
       "scripts/deps.lock",
+      "scripts/ci-path-filter.mjs",
+      ".bun-version",
       WORKFLOW_REL,
     ]) {
       expect(matchesWorkflowPaths(required, workflow.prPaths), `missing PR path coverage for ${required}`).toBe(true);
@@ -334,5 +366,68 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
     expect(matchesWorkflowPaths("internal/a/b/c.go", ["internal/**"])).toBe(true);
     expect(matchesWorkflowPaths("decide/router.go", ["decide/**"])).toBe(true);
     expect(matchesWorkflowPaths("other/file.go", ["internal/**", "decide/**"])).toBe(false);
+  });
+
+  test("all 5 core workflows use in-workflow path filtering, least-privilege permissions, and PR concurrency", () => {
+    const coreWorkflows = [
+      ".github/workflows/extension-ci.yml",
+      ".github/workflows/fresh-install.yml",
+      ".github/workflows/go-quality.yml",
+      ".github/workflows/macos-swift-ci.yml",
+      ".github/workflows/security.yml",
+    ];
+    for (const rel of coreWorkflows) {
+      const raw = readFileSync(join(REPO_ROOT, rel), "utf8");
+      const parsed = parseWorkflow(raw);
+      expect(parsed.prHasPaths, `${rel} must not use on.pull_request.paths`).toBe(false);
+      expect(parsed.hasActionsWrite, `${rel} must not grant actions: write`).toBe(false);
+      expect(parsed.cancelInProgress, `${rel} must retain PR cancel-in-progress`).toBe(
+        "${{ github.event_name == 'pull_request' }}",
+      );
+      expect(matchesWorkflowPaths("scripts/ci-path-filter.mjs", parsed.prPaths), `${rel} must watch ci-path-filter.mjs`).toBe(
+        true,
+      );
+      expect(matchesWorkflowPaths("README.md", parsed.prPaths), `${rel} must skip README.md-only PRs`).toBe(false);
+    }
+
+    const cancelRaw = readFileSync(join(REPO_ROOT, ".github/workflows/cancel-closed-pr-runs.yml"), "utf8");
+    const cancelParsed = parseWorkflow(cancelRaw);
+    expect(cancelParsed.hasActionsWrite).toBe(true);
+    expect(cancelRaw).toContain("types: [closed]");
+  });
+
+  test("Bun is pinned via .bun-version in both extension-ci.yml and security.yml", () => {
+    const bunVersion = readFileSync(join(REPO_ROOT, ".bun-version"), "utf8").trim();
+    expect(bunVersion).toMatch(/^\d+\.\d+\.\d+$/);
+    for (const rel of [".github/workflows/extension-ci.yml", ".github/workflows/security.yml"]) {
+      const raw = readFileSync(join(REPO_ROOT, rel), "utf8");
+      expect(raw, `${rel} must pin bun-version-file: .bun-version`).toContain("bun-version-file: .bun-version");
+    }
+  });
+
+  test("main ruleset definition covers all required status checks and linear history", () => {
+    const ruleset = JSON.parse(readFileSync(join(REPO_ROOT, ".github/rulesets/main.json"), "utf8")) as {
+      target: string;
+      enforcement: string;
+      conditions: { ref_name: { include: string[] } };
+      rules: Array<{ type: string; parameters?: { strict_required_status_checks_policy?: boolean; required_status_checks?: Array<{ context: string }> } }>;
+    };
+    expect(ruleset.target).toBe("branch");
+    expect(ruleset.enforcement).toBe("active");
+    expect(ruleset.conditions.ref_name.include).toContain("~DEFAULT_BRANCH");
+    const ruleTypes = new Set(ruleset.rules.map(r => r.type));
+    for (const reqType of ["deletion", "non_fast_forward", "required_linear_history", "pull_request", "required_status_checks"]) {
+      expect(ruleTypes.has(reqType), `ruleset missing rule ${reqType}`).toBe(true);
+    }
+    const statusRule = ruleset.rules.find(r => r.type === "required_status_checks");
+    expect(statusRule?.parameters?.strict_required_status_checks_policy).toBe(true);
+    const contexts = (statusRule?.parameters?.required_status_checks ?? []).map(c => c.context).sort();
+    expect(contexts).toEqual([
+      "extension-browser-and-eval-gate",
+      "fresh-install",
+      "go-race",
+      "gofmt",
+      "macos-swift-ci",
+    ]);
   });
 });

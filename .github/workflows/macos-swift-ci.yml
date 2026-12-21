@@ -9,12 +9,6 @@ on:
   push:
     branches: [main]
   pull_request:
-    paths:
-      - "macos/**"
-      - "scripts/bootstrap.sh"
-      - "scripts/deps.lock"
-      - "scripts/test.sh"
-      - ".github/workflows/macos-swift-ci.yml"
   schedule:
     - cron: "0 7 * * *"
   workflow_dispatch:
@@ -27,7 +21,40 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.non-pr.outputs.run || steps.filter.outputs.run }}
+    steps:
+      - name: Run unconditionally outside pull_request events
+        id: non-pr
+        if: github.event_name != 'pull_request'
+        run: echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout PR merge commit
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Evaluate watched paths
+        id: filter
+        if: github.event_name == 'pull_request'
+        env:
+          WATCH_PATHS: |
+            macos/**
+            scripts/bootstrap.sh
+            scripts/deps.lock
+            scripts/test.sh
+            scripts/ci-path-filter.mjs
+            .github/workflows/macos-swift-ci.yml
+        run: node scripts/ci-path-filter.mjs
+
   macos-swift-ci:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: macos-latest
     timeout-minutes: 30
     env:
