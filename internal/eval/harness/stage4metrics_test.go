@@ -115,6 +115,21 @@ func TestExploreRowValidRequiresAnActiveRecordInItsStratum(t *testing.T) {
 	if _, ok := exploreRowValid(row("gh:x:3", digest.ExploreSourceDropped, posting.Dropped), rec("gh:x:3", posting.Digested, 0), true, nil, m, vis, 30*24*time.Hour, nil); ok {
 		t.Fatal("dropped stratum over a digested record counted valid")
 	}
+	triageExcl := rec("gh:x:4", posting.Dropped, 0)
+	triageExcl.Annotations = map[string]string{"triage.backend": pipeline.ExcludeBackend, pipeline.AnnExcluded: `company is "Initech"`}
+	if _, ok := exploreRowValid(row("gh:x:4", digest.ExploreSourceDropped, posting.Dropped), triageExcl, true, nil, m, vis, 30*24*time.Hour); ok {
+		t.Fatal("triage-excluded dropped draw counted valid")
+	}
+	postTriageExcl := rec("gh:x:5", posting.Dropped, 0)
+	postTriageExcl.Annotations = map[string]string{"triage.backend": "liquid/d1-ultra", "triage.role_fit": "mismatch_domain", pipeline.AnnExcluded: `excluded: title matches "sales"`}
+	if _, ok := exploreRowValid(row("gh:x:5", digest.ExploreSourceDropped, posting.Dropped), postTriageExcl, true, nil, m, vis, 30*24*time.Hour); ok {
+		t.Fatal("post-triage ApplyExclusions dropped draw counted valid")
+	}
+	backendOnlyExcl := rec("gh:x:6", posting.Dropped, 0)
+	backendOnlyExcl.Annotations = map[string]string{"triage.backend": pipeline.ExcludeBackend}
+	if _, ok := exploreRowValid(row("gh:x:6", digest.ExploreSourceDropped, posting.Dropped), backendOnlyExcl, true, nil, m, vis, 30*24*time.Hour); ok {
+		t.Fatal("exclude-backend dropped draw counted valid")
+	}
 }
 
 func TestExploreRowValidAndExceedsMaxAgeHonorAgeNeutral(t *testing.T) {

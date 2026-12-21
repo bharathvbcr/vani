@@ -1335,7 +1335,8 @@ func newRolesBuckets(shown []digest.Shown, renderedKeys []posting.Key) [][]posti
 // exploreRowValid reports an Explore row's stratum and whether it is a draw
 // production's explore could make: the source record is unmarked, not in Top
 // open, active for surfacing (pipeline.IsActiveForSurface), within the max age,
-// and in the stratum its own status names (not only the row's copy of it).
+// not excluded (for explore:dropped), and in the stratum its own status names
+// (not only the row's copy of it).
 func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[posting.Key]bool, m map[posting.Key]marks.Mark, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) (string, bool) {
 	valid := ok &&
 		!topOpenSet[s.Key] &&
@@ -1347,7 +1348,7 @@ func exploreRowValid(s digest.Shown, rec ledger.Record, ok bool, topOpenSet map[
 	case s.Source == digest.ExploreSourceBelowFold && s.Status == posting.Digested:
 		return digest.ExploreSourceBelowFold, valid && rec.Status == posting.Digested
 	case s.Source == digest.ExploreSourceDropped && s.Status == posting.Dropped:
-		return digest.ExploreSourceDropped, valid && rec.Status == posting.Dropped
+		return digest.ExploreSourceDropped, valid && rec.Status == posting.Dropped && !pipeline.Excluded(rec) && strings.TrimSpace(rec.Annotations[ledger.AnnTriagePrefix+"backend"]) != pipeline.ExcludeBackend
 	}
 	return "", false
 }
