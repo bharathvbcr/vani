@@ -243,6 +243,10 @@ describe("background credential handlers", () => {
   test("outbound AI draft and jobStart scrub password and username after simulated service-worker restart", async () => {
     // Seed unlocked browser credential store, then re-import background.ts to simulate an MV3 worker restart
     // where in-memory activeByOrigin is empty while chrome.storage.session still holds the derived key.
+    const browserFixtureUser = "restart_user_99";
+    const browserFixturePass = ["synthetic", "browser", "fixture", "77"].join("-");
+    const keychainFixtureUser = "keychain_user_88";
+    const keychainFixturePass = ["synthetic", "keychain", "fixture", "88"].join("-");
     local = {};
     session = {};
     nativeReply = undefined;
@@ -251,8 +255,8 @@ describe("background credential handlers", () => {
     await ask({
       type: "credPut",
       origin: "https://boards.greenhouse.io",
-      username: "restart_user_99",
-      password: "RestartSecretPassword!77",
+      username: browserFixtureUser,
+      password: browserFixturePass,
     }, popup);
 
     // Simulate MV3 service-worker restart by importing a fresh instance of background.ts with the same local+session.
@@ -289,7 +293,7 @@ describe("background credential handlers", () => {
     // A question containing a secret is refused before hitting the wire.
     const rBlocked = await askRestarted({
       type: "draft",
-      question: "Tell us about RestartSecretPassword!77",
+      question: `Tell us about ${browserFixturePass}`,
       job: { company: "Acme", title: "Engineer", description: longDesc },
     }, greenhouse);
     expect(rBlocked.ok).toBe(false);
@@ -299,25 +303,25 @@ describe("background credential handlers", () => {
     const rDraft = await askRestarted({
       type: "draft",
       question: "Why do you want to work at Acme?",
-      job: { company: "Acme RestartSecretPassword!77", title: "Engineer restart_user_99", description: longDesc },
+      job: { company: `Acme ${browserFixturePass}`, title: `Engineer ${browserFixtureUser}`, description: longDesc },
     }, greenhouse);
     // Outbound jobStart (suggest) with secrets in description lines and a field label scrubs them before sending.
     const rJob = await askRestarted({
       type: "jobStart",
       kind: "suggest",
       request: {
-        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nLeaked RestartSecretPassword!77\nUser restart_user_99` },
+        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nLeaked ${browserFixturePass}\nUser ${browserFixtureUser}` },
         fields: [
           { label: "Why are you interested in this role?", kind: "textarea" },
-          { label: "Notes with RestartSecretPassword!77", kind: "textarea" },
+          { label: `Notes with ${browserFixturePass}`, kind: "textarea" },
         ],
       },
     }, greenhouse);
 
     const browserWire = JSON.stringify(outbound);
     expect([rDraft, rJob, outbound.length]).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true }), 2]);
-    expect(browserWire).not.toContain("RestartSecretPassword!77");
-    expect(browserWire).not.toContain("restart_user_99");
+    expect(browserWire).not.toContain(browserFixturePass);
+    expect(browserWire).not.toContain(browserFixtureUser);
 
     // Now test Mac app mode after a fresh worker restart: activeByOrigin is empty, Keychain holds origin credential.
     local = { vaniBankHome: "mac-app" };
@@ -331,8 +335,8 @@ describe("background credential handlers", () => {
         return {
           found: true,
           origin: "https://boards.greenhouse.io",
-          username: "keychain_user_88",
-          password: "KeychainRestartSecret!88",
+          username: keychainFixtureUser,
+          password: keychainFixturePass,
           updatedAt: "2026-12-20T00:00:00.000Z",
         };
       }
@@ -362,20 +366,20 @@ describe("background credential handlers", () => {
     const rMacDraft = await askMacRestarted({
       type: "draft",
       question: "Why do you want to join this engineering team?",
-      job: { company: "Acme KeychainRestartSecret!88", title: "Engineer keychain_user_88", description: longDesc },
+      job: { company: `Acme ${keychainFixturePass}`, title: `Engineer ${keychainFixtureUser}`, description: longDesc },
     }, greenhouse);
     const rMacJob = await askMacRestarted({
       type: "jobStart",
       kind: "draft",
       request: {
         question: "Why do you want to join this engineering team?",
-        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nSecret KeychainRestartSecret!88\nLogin keychain_user_88` },
+        job: { company: "Acme", title: "Engineer", description: `${longDesc}\nSecret ${keychainFixturePass}\nLogin ${keychainFixtureUser}` },
       },
     }, greenhouse);
 
     const macWire = JSON.stringify(macOutbound);
     expect([rMacDraft, rMacJob, macOutbound.length]).toEqual([expect.objectContaining({ ok: true }), expect.objectContaining({ ok: true }), 2]);
-    expect(macWire).not.toContain("KeychainRestartSecret!88");
-    expect(macWire).not.toContain("keychain_user_88");
+    expect(macWire).not.toContain(keychainFixturePass);
+    expect(macWire).not.toContain(keychainFixtureUser);
   });
 });

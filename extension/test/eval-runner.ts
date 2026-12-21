@@ -688,8 +688,6 @@ export const WIDGET_SHIM_JS = `(() => {
     if (!group) return;
     const slug = desc.sectionSlug || "Work-Experience";
     const sectionName = desc.sectionName || "Work Experience";
-    const entryPrefix = desc.entryPrefix || "workExperience";
-    const fields = Array.isArray(desc.fields) ? desc.fields : [];
     const headingId = group.getAttribute("aria-labelledby") || "";
     if (!headingId.endsWith("-section")) {
       const targetId = slug + "-section";
@@ -1972,8 +1970,6 @@ async function main(): Promise<void> {
       let embSubmit = false;
       const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
       let embPrevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null = null;
-
-      let embPrevNav: BootedNav | null = null;
       for (const st of stepDefs) {
         const stepAttachments = browserAttachmentsForStep(entry.portal, entry.host, st.step, isMultiStep);
         await cdp.eval(sw, `(async () => {
@@ -2026,8 +2022,6 @@ async function main(): Promise<void> {
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
       let rewPrevNav: { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string } | null = null;
-
-      let rewPrevNav: BootedNav | null = null;
       for (let stepIdx = 0; stepIdx < stepDefs.length; stepIdx++) {
         const st = stepDefs[stepIdx]!;
         const prefix = isMultiStep ? `s${st.step}_` : "";
