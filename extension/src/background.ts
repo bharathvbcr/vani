@@ -24,6 +24,7 @@ import {
   replaceBank,
   resetEncryptedVault,
   resetHome,
+  isMacAppLinked,
   storageMode,
   unlockVault,
   updateBank,
@@ -33,7 +34,7 @@ import { CredentialOriginError, createCredentialStore, normalizeOrigin } from ".
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
 import { bankIdentifyingWords, credentialSecrets, scrub } from "./privacy";
-import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { ACCEPT, AUDIT_TAB_TIMEOUT_MS, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, auditTab, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
@@ -363,38 +364,18 @@ const browserAttachments = createBrowserAttachmentStore();
 export { browserAttachments };
 
 /**
- * True only when `storageMode()` confirms browser-only storage within `probeMs`.
- * Fails closed to false (`"mac-app"` native messaging isolation) on timeout, `BankUnreachableError`,
- * or protocol errors so a hanging Mac app never blocks a budgeted Fill call or falls back silently.
- */
-async function isBrowserAttachmentMode(probeMs?: number): Promise<boolean> {
-  const limit = probeMs !== undefined ? Math.max(20, Math.min(50, Math.floor(probeMs / 4))) : 1500;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    const mode = await Promise.race([
-      storageMode(),
-      new Promise<"timeout">(res => { timer = setTimeout(() => res("timeout"), limit); }),
-    ]);
-    return mode === "browser";
-  } catch {
-    return false;
-  } finally {
-    if (timer !== undefined) clearTimeout(timer);
-  }
-}
-
-/**
- * Attachment transport for resume/cover operations: IndexedDB in `"browser"` mode (zero native
- * messaging), or bounded `native(...)` in `"mac-app"` mode.
+ * Attachment transport for resume/cover operations: tries bounded `native(...)` first (avoiding
+ * unbudgeted `ping` probes), and falls back to browser-local `browserAttachments.dispatch` only
+ * when the native host is unreachable AND this install is not linked to the Mac app.
  */
 async function attachmentOp(budgetMs?: number, timeoutMs = NATIVE_OP_BUDGET_MS.default): Promise<(op: object) => Promise<unknown>> {
-  const t0 = Date.now();
-  if (await isBrowserAttachmentMode(budgetMs)) {
-    return (op: object) => browserAttachments.dispatch(op);
-  }
-  const rem = budgetMs !== undefined ? Math.max(0, budgetMs - (Date.now() - t0)) : undefined;
-  const call = budgeted(native, rem);
-  return (op: object) => call(op, timeoutMs);
+  const call = budgeted(native, budgetMs);
+  return async (op: object) => {
+    const r = await call(op, timeoutMs);
+    if (replyRecord(r)?.code !== "unreachable") return r;
+    try { if (await isMacAppLinked()) return r; } catch { return r; }
+    return browserAttachments.dispatch(op);
+  };
 }
 
 /**
@@ -892,6 +873,38 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         : "The last submit was not confirmed, so it will not be clicked again.",
     };
   }
+  // Read-only, bounded tab-wide readiness gate before dispatching any submitPage click across frames.
+  // Fails closed if any frame reports missed fields, visible validation banners, or fails to reply.
+  try {
+    const tabAudit = await auditTab(tabId, {
+      registered: id => frameRegistry.list(id),
+      timeoutMs: AUDIT_TAB_TIMEOUT_MS,
+    });
+    if (!tabAudit.ready) {
+      const timedOut = tabAudit.failed.some(f => /no answer in/.test(f.error));
+      void emitBackgroundSubmitReport(
+        tabId,
+        { outcome: "blocked", gate: "audit" },
+        timedOut ? "timeout" : "done",
+        undefined,
+        undefined,
+        tabAudit.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : [],
+      );
+      return {
+        sent: false,
+        code: "audit",
+        detail: tabAudit.reason ?? "The page did not pass the tab-wide readiness check.",
+      };
+    }
+  } catch (e) {
+    void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "audit" }, "threw");
+    return {
+      sent: false,
+      code: "audit",
+      detail: e instanceof Error ? e.message : String(e),
+    };
+  }
+
   // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
   // Require a post-submit "loading" event before "complete" marks the redirect finished.
   let sawLoading = false;

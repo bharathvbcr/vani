@@ -556,7 +556,7 @@ describe("Split-date combobox rollback, restoreFor, and ownedListbox preflight",
 
     const out = await fillRef(ref, makeMatch("graduation date", ["2026-03"]));
     expect(out.filled).toBe(false);
-    expect(out.reason).toBe("no_option");
+    expect(out.reason).toBe("manual");
     expect(monthOpened).toBe(false);
     expect(mo.valueSpan.textContent).toBe("");
   });

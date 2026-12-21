@@ -159,11 +159,11 @@ function isStepActive(el: StepElementLike): boolean {
   const ariaCurrent = el.getAttribute?.("aria-current");
   if (ariaCurrent === "step" || ariaCurrent === "true" || ariaCurrent === "page") return true;
   if (el.getAttribute?.("aria-selected") === "true") return true;
-  if (el.classList?.contains("active") || el.classList?.contains("current") || el.classList?.contains("is-active")) return true;
+  if (el.classList?.contains("active") || el.classList?.contains("current") || el.classList?.contains("is-active") || el.classList?.contains("activeStep") || el.classList?.contains("iCIMS_ActiveStep") || el.classList?.contains("sapMWizardProgressNavStepActive")) return true;
   const autoId = el.getAttribute?.("data-automation-id") ?? "";
   if (autoId.includes("active") || autoId.includes("current")) return true;
   const cls = el.getAttribute?.("class") ?? "";
-  return /\b(?:active|current|is-active|is-current|selected)\b/i.test(cls);
+  return /\b(?:active|current|is-active|is-current|selected|activeStep|iCIMS_ActiveStep|sapMWizardProgressNavStepActive)\b/i.test(cls);
 }
 
 function parseStepText(text: string): PortalInfo["stepInfo"] | undefined {
@@ -376,7 +376,7 @@ export function detectPortal(
 
   // 5. SmartRecruiters
   if (hostKind === "smartrecruiters" || q("[data-smartrecruiters]") !== null) {
-    const stepInfo = extractStepInfo(qa, q, "[data-test*='step'], .sr-step, [class*='stepper-step']");
+    const stepInfo = extractStepInfo(qa, q, "[data-test*='step'], .sr-step, [class*='stepper-step'], .step-indicator-item");
     return {
       id: "smartrecruiters",
       name: "SmartRecruiters",
@@ -472,7 +472,7 @@ export function detectPortal(
       url.searchParams.has("career_job_req_id") ||
       url.searchParams.has("jobId") ||
       path.includes("/job/");
-    const stepInfo = extractStepInfo(qa, q, ".rcmStep, .sapMWizardStepTitle, [class*='sapMWizardStep']");
+    const stepInfo = extractStepInfo(qa, q, ".rcmStep, .rcmProgressStep, .sapMWizardStepTitle, [class*='sapMWizardStep']");
     return {
       id: "successfactors",
       name: "SAP SuccessFactors",

@@ -79,15 +79,15 @@ describe("portal-step context on Workday fixtures and dom.html", () => {
     const automationId = match![1]!;
     const label = match![2]!.trim();
     expect(automationId).toBe("bottom-navigation-next-button");
-    expect(label).toBe("Submit");
+    expect(label).toBe("Save and Continue");
 
-    expect(classifyNavButton(label, { automationId, isMultiStep: true })).toBe("final_submit");
-    expect(classifyNavButton(label, {
+    expect(classifyNavButton("Submit", { automationId, isMultiStep: true })).toBe("final_submit");
+    expect(classifyNavButton("Submit", {
       automationId,
       isMultiStep: true,
       stepInfo: { currentStep: 1, totalSteps: 4, stepName: "My Information" },
     })).toBe("final_submit");
-    expect(classifyNavButton(label, {
+    expect(classifyNavButton("Submit", {
       automationId,
       isMultiStep: true,
       stepInfo: { currentStep: 4, totalSteps: 4, stepName: "Review" },

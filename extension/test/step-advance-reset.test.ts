@@ -161,7 +161,7 @@ describe("decideAdvance non-submit step gate", () => {
   test("refuses when multiple advance controls create ambiguity or none exist", () => {
     const multi = decideAdvance({
       missed: 0,
-      advances: ["Save", "Next"],
+      advances: ["Save and Continue", "Next"],
       finals: [],
       writes: [],
     });

@@ -362,6 +362,19 @@ describe("sender policy", () => {
     credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
     credMigrate: { passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: {},
+    flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
+    flowStatus: { tabId: 1 },
+    flowStepChanged: { stepSignature: "step-2" },
+    flowStop: { tabId: 1 },
+    signInStatus: {},
+    signInFill: {},
+    signInStoreStatus: {},
+    signInStoreEnable: { passphrase: "correct horse battery staple" },
+    signInStoreUnlock: { passphrase: "correct horse battery staple" },
+    signInStoreLock: {},
+    signInStoreReset: {},
+    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
+    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
 
   };
 
@@ -1390,6 +1403,20 @@ describe("sender context: no page message steers a native call", () => {
     credGet: {}, credPut: { username: "synthetic@example.test", password: "synthetic-password-123" }, credDelete: {},
     credStatus: {}, credListOrigins: {}, credUnlock: { passphrase: "correct horse battery staple" }, credLock: {},
     credMigrate: { passphrase: "correct horse battery staple" },
+    exportDiagnosticBundle: {},
+    flowStart: { tabId: 1, maxSteps: 5, maxSeconds: 60 },
+    flowStatus: { tabId: 1 },
+    flowStepChanged: { stepSignature: "step-2" },
+    flowStop: { tabId: 1 },
+    signInStatus: {},
+    signInFill: {},
+    signInStoreStatus: {},
+    signInStoreEnable: { passphrase: "correct horse battery staple" },
+    signInStoreUnlock: { passphrase: "correct horse battery staple" },
+    signInStoreLock: {},
+    signInStoreReset: {},
+    signInCredPut: { origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
+    signInCredDelete: { origin: "https://acme.myworkdayjobs.com" },
   };
   const WORDS: Record<SenderKind, string> = { popup: "the popup", extensionTab: "an extension page in a tab", topFrame: "a page", subframe: "a page", unknown: "an unrecognised sender" };
 

@@ -45,7 +45,7 @@ function labelTextOf(el: HTMLInputElement): string {
     }
   }
   if (el.id) {
-    const lbl = el.ownerDocument.querySelector(`label[for="${CSS?.escape ? CSS.escape(el.id) : el.id.replace(/"/g, '\\"')}"]`);
+    const lbl = el.ownerDocument.querySelector(`label[for="${typeof CSS !== "undefined" && CSS.escape ? CSS.escape(el.id) : el.id.replace(/"/g, '\\"')}"]`);
     if (lbl?.textContent) parts.push(lbl.textContent);
   }
   const parentLabel = el.closest("label");

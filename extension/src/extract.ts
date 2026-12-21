@@ -1117,7 +1117,8 @@ function walk(root: ParentNode, w: Walk, depth: number): void {
       visitMatched(matched[mi++]!, w, depth, false);
     } else if (mi >= matched.length) {
       const h = hosts[hi++]!;
-      if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+      const hsr = shadowOf(h);
+      if (hsr) walk(hsr, w, depth + 1);
     } else {
       const el = matched[mi]!;
       const h = hosts[hi]!;
@@ -1131,7 +1132,8 @@ function walk(root: ParentNode, w: Walk, depth: number): void {
         visitMatched(el, w, depth, true);
       } else {
         hi++;
-        if (h.shadowRoot) walk(h.shadowRoot, w, depth + 1);
+        const hsr = shadowOf(h);
+        if (hsr) walk(hsr, w, depth + 1);
       }
     }
     if (w.capped) return;

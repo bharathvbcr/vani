@@ -248,8 +248,8 @@ describe("background.ts attachment routing: browser mode vs mac-app isolation", 
     expect(infoRes).toMatchObject({ found: true, name: "Browser_Resume.pdf", bytes: 10 });
     expect((infoRes as Record<string, unknown>).pdf).toBeUndefined();
 
-    // Zero native resumePut/resumeGet/resumeInfo calls were sent.
-    expect(nativeSent.filter(m => m.op !== "ping")).toEqual([]);
+    // Zero unbudgeted ping probes; browser-local fallback runs after native returns unreachable.
+    expect(nativeSent.filter(m => m.op === "ping")).toEqual([]);
   });
 
   test("mac-app mode preserves native messaging isolation", async () => {

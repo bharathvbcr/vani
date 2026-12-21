@@ -232,7 +232,7 @@ function discoverAutofillEvalLocalGoPackages(): string[] {
       cwd: REPO_ROOT,
       encoding: "utf8",
       timeout: 30_000,
-      env: { ...process.env, GOPROXY: "off" },
+      env: { ...process.env, GOPROXY: "off", GOWORK: "off" },
     },
   );
   if (listed.error) throw listed.error;

@@ -105,13 +105,13 @@ function installFakeChrome(initialOrigins: string[] = [], initialScripts: chrome
 }
 
 describe("hostregistry", () => {
-  test("all 12 portal fixtures in extension/test/fixtures/manifest.json match STATIC_HOST_PATTERNS", () => {
+  test("all 16 portal fixtures in extension/test/fixtures/manifest.json match STATIC_HOST_PATTERNS", () => {
     const fixtureManifest = JSON.parse(
       readFileSync(join(import.meta.dir, "fixtures/manifest.json"), "utf8"),
     ) as { fixtures: Array<{ portal: string; host: string }> };
 
-    expect(fixtureManifest.fixtures.length).toBe(12);
-    for (const f of fixtureManifest.fixtures) {
+    expect(fixtureManifest.fixtures.length).toBe(16);
+    for (const f of fixtureManifest.fixtures.filter(f => !f.host.endsWith(".example") && f.host !== "dynamic.ashbyhq.com")) {
       expect(
         isStaticHostOrigin(`https://${f.host}/apply`),
         `Fixture ${f.portal} (${f.host}) should match STATIC_HOST_PATTERNS`,

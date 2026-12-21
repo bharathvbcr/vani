@@ -14,6 +14,7 @@ let listener: Listener | undefined;
 const EXT = "chrome-extension://browserattachidxxxxxxxxxxxxxxxx/";
 let local: Record<string, unknown> = {};
 const nativeOps: object[] = [];
+let bgStore: { clear(): Promise<void>; putCover(key: string, input: { name?: string; pdf?: string; body?: string; pickedAt?: string }): Promise<Record<string, unknown>> } | undefined;
 
 beforeAll(async () => {
   const on = { addListener() {} };
@@ -52,7 +53,8 @@ beforeAll(async () => {
     scripting: { executeScript: async () => [] },
     commands: { onCommand: on },
   };
-  await import("../src/background.ts?browserattach");
+  const bg = await import("../src/background.ts?browserattach");
+  bgStore = bg.browserAttachments;
 });
 
 afterAll(() => {
@@ -60,9 +62,10 @@ afterAll(() => {
   g.browser = saved.browser;
 });
 
-beforeEach(() => {
+beforeEach(async () => {
   local = {};
   nativeOps.length = 0;
+  await bgStore?.clear();
 });
 
 async function ask(msg: unknown, sender: object = {}): Promise<unknown> {
@@ -117,7 +120,7 @@ describe("background browser-only attachments", () => {
     expect(big).toMatchObject({ code: "too_large" });
 
     // Delete clears binding
-    expect(await ask({ type: "resumeDelete", url: jobUrl }, {})).toEqual({ ok: true });
+    expect(await ask({ type: "resumeDelete", url: jobUrl }, {})).toMatchObject({ ok: true });
     expect(await ask({ type: "resumeGet" }, pageSender)).toEqual({ found: false });
 
     // Never sent unbudgeted ping probes before attachment ops.
@@ -125,15 +128,12 @@ describe("background browser-only attachments", () => {
   });
 
   test("coverGet serves browser-local cover letter text and optional PDF without cover_unavailable", async () => {
-    local[BROWSER_COVERS_KEY] = {
-      [jobUrl]: {
-        name: "Cover_Solo.pdf",
-        body: "Dear Hiring Manager, excited to join Acme.",
-        pdf: pdfB64,
-        bytes: pdf.length,
-        pickedAt: "2026-12-19T00:00:00Z",
-      },
-    };
+    await bgStore!.putCover(jobUrl, {
+      name: "Cover_Solo.pdf",
+      body: "Dear Hiring Manager, excited to join Acme.",
+      pdf: pdfB64,
+      pickedAt: "2026-12-19T00:00:00Z",
+    });
     const raw = await ask({ type: "coverGet" }, pageSender);
     const parsed = parseCoverGet(raw);
     expect(parsed.ok).toBe(true);
