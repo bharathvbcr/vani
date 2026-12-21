@@ -236,7 +236,7 @@ struct OnboardingWizardSheet: View {
                 HStack {
                     Text("Configured boards (\(boards.count))").font(.subheadline.weight(.semibold))
                         .accessibleHeading(.h2)
-                    if boardsLoading { ProgressView().controlSize(.small) }
+                    if boardsLoading { AccessibleSpinner("Loading configured boards") }
                 }
                 if boards.isEmpty {
                     Text("No boards configured yet.").font(.callout).foregroundStyle(.secondary)
@@ -365,7 +365,7 @@ struct OnboardingWizardSheet: View {
                 .disabled(boards.isEmpty || pipeline.runBlocker != nil)
 
                 if pipeline.runInProgress || pipeline.startingRun {
-                    ProgressView().controlSize(.small)
+                    AccessibleSpinner("Running test fetch")
                 }
             }
 

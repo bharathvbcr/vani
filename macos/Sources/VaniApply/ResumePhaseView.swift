@@ -41,10 +41,11 @@ struct ResumePhaseView: View {
 
     private func progress(_ title: String, detail: String, stoppable: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             Spacer()
             if stoppable {

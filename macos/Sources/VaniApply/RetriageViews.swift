@@ -67,10 +67,11 @@ struct RetriageSection: View {
 
     private func progress(_ title: String, detail: String, stoppable: Bool, stopLabel: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+            InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if stoppable {

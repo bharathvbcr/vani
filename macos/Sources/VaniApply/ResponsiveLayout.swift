@@ -440,6 +440,99 @@ extension ScaledAnalyticsCard where HeaderAccessory == EmptyView {
     }
 }
 
+private struct ScaledNumericFieldWidthModifier: ViewModifier {
+    @ScaledMetric private var width: CGFloat
+    let alignment: Alignment
+
+    init(width: CGFloat, relativeTo textStyle: Font.TextStyle, alignment: Alignment) {
+        _width = ScaledMetric(wrappedValue: width, relativeTo: textStyle)
+        self.alignment = alignment
+    }
+
+    func body(content: Content) -> some View {
+        content.frame(width: width, alignment: alignment)
+    }
+}
+
+private struct ScaledPopoverFrameModifier: ViewModifier {
+    @ScaledMetric private var width: CGFloat
+    @ScaledMetric private var maxHeight: CGFloat
+    let hasMaxHeight: Bool
+
+    init(width: CGFloat, maxHeight: CGFloat?, relativeTo textStyle: Font.TextStyle) {
+        _width = ScaledMetric(wrappedValue: width, relativeTo: textStyle)
+        _maxHeight = ScaledMetric(wrappedValue: maxHeight ?? 0, relativeTo: textStyle)
+        self.hasMaxHeight = maxHeight != nil
+    }
+
+    func body(content: Content) -> some View {
+        if hasMaxHeight {
+            content
+                .frame(width: width)
+                .frame(maxHeight: maxHeight)
+        } else {
+            content
+                .frame(width: width)
+        }
+    }
+}
+
+private struct ScaledHeightModifier: ViewModifier {
+    @ScaledMetric private var height: CGFloat
+    let isMaxHeight: Bool
+
+    init(height: CGFloat, isMaxHeight: Bool, relativeTo textStyle: Font.TextStyle) {
+        _height = ScaledMetric(wrappedValue: height, relativeTo: textStyle)
+        self.isMaxHeight = isMaxHeight
+    }
+
+    func body(content: Content) -> some View {
+        if isMaxHeight {
+            content.frame(maxHeight: height)
+        } else {
+            content.frame(height: height)
+        }
+    }
+}
+
+extension View {
+    /// Applies a Dynamic Type-scaled width for compact numeric inputs (WCAG 2.2 SC 1.4.4),
+    /// preserving the base point width at default macOS text size.
+    func scaledNumericFieldWidth(
+        _ width: CGFloat,
+        relativeTo textStyle: Font.TextStyle = .body,
+        alignment: Alignment = .center
+    ) -> some View {
+        modifier(ScaledNumericFieldWidthModifier(width: width, relativeTo: textStyle, alignment: alignment))
+    }
+
+    /// Applies Dynamic Type-scaled width (and optional maxHeight) to a popover surface so
+    /// enlarged text resizes cleanly without clipping (WCAG 2.2 SC 1.4.4).
+    func scaledPopoverFrame(
+        width: CGFloat,
+        maxHeight: CGFloat? = nil,
+        relativeTo textStyle: Font.TextStyle = .body
+    ) -> some View {
+        modifier(ScaledPopoverFrameModifier(width: width, maxHeight: maxHeight, relativeTo: textStyle))
+    }
+
+    /// Applies a Dynamic Type-scaled fixed height to a scrollable region inside a popover.
+    func scaledFrameHeight(
+        _ height: CGFloat,
+        relativeTo textStyle: Font.TextStyle = .body
+    ) -> some View {
+        modifier(ScaledHeightModifier(height: height, isMaxHeight: false, relativeTo: textStyle))
+    }
+
+    /// Applies a Dynamic Type-scaled maximum height to a scrollable region inside a popover.
+    func scaledMaxHeight(
+        _ maxHeight: CGFloat,
+        relativeTo textStyle: Font.TextStyle = .body
+    ) -> some View {
+        modifier(ScaledHeightModifier(height: maxHeight, isMaxHeight: true, relativeTo: textStyle))
+    }
+}
+
 /// Enforced modal sheet wrapper that composes `AdaptiveSheetContainer` and a pinned footer with an
 /// Escape-bound dismiss button. Passing `error:` opts the sheet into an inline error slot and a
 /// `.sheetErrorScope` on that binding, so AppModel errors raised while the sheet is up land in it; a

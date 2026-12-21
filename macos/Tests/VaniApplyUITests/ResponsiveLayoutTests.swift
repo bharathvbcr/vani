@@ -241,4 +241,56 @@ final class ResponsiveLayoutTests: XCTestCase {
         XCTAssertTrue(seenLabel.contains("today"), seenLabel)
         XCTAssertTrue(seenLabel.contains("dated by first sight"), seenLabel)
     }
+
+    @MainActor
+    func testAccessibleSpinnerAndInlineLoadingStatusValidateNonEmptyLabels() {
+        XCTAssertNil(AccessibleSpinner.validatedLabel(""))
+        XCTAssertNil(AccessibleSpinner.validatedLabel("   \n\t  "))
+        XCTAssertEqual(AccessibleSpinner.validatedLabel("  Loading jobs  "), "Loading jobs")
+
+        let smallSpinner = AccessibleSpinner("Loading saved searches")
+        XCTAssertEqual(smallSpinner.label, "Loading saved searches")
+        XCTAssertEqual(smallSpinner.controlSize, .small)
+
+        let regularSpinner = AccessibleSpinner("Loading audit", controlSize: nil)
+        XCTAssertEqual(regularSpinner.label, "Loading audit")
+        XCTAssertNil(regularSpinner.controlSize)
+
+        let inlineStatus = InlineLoadingStatus("Saving…", font: .caption)
+        XCTAssertEqual(inlineStatus.content.message, "Saving…")
+        XCTAssertTrue(inlineStatus.content.secondary)
+    }
+
+    func testAccessibleLabeledFieldFallsBackToVerticalAtAccessibilitySizes() {
+        XCTAssertFalse(
+            AccessibleLabeledField<EmptyView>.usesVerticalFallback(
+                for: .horizontal(labelWidth: 90),
+                dynamicTypeSize: .large
+            )
+        )
+        XCTAssertFalse(
+            AccessibleLabeledField<EmptyView>.usesVerticalFallback(
+                for: .horizontal(labelWidth: 90),
+                dynamicTypeSize: .xxxLarge
+            )
+        )
+        XCTAssertTrue(
+            AccessibleLabeledField<EmptyView>.usesVerticalFallback(
+                for: .horizontal(labelWidth: 90),
+                dynamicTypeSize: .accessibility1
+            )
+        )
+        XCTAssertTrue(
+            AccessibleLabeledField<EmptyView>.usesVerticalFallback(
+                for: .horizontal(labelWidth: 90),
+                dynamicTypeSize: .accessibility5
+            )
+        )
+        XCTAssertTrue(
+            AccessibleLabeledField<EmptyView>.usesVerticalFallback(
+                for: .vertical,
+                dynamicTypeSize: .large
+            )
+        )
+    }
 }

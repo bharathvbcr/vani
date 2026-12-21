@@ -434,6 +434,77 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
 
         let retriage = try String(contentsOf: sourcesDir.appendingPathComponent("RetriageViews.swift"), encoding: .utf8)
         XCTAssertTrue(retriage.contains("InlineErrorBanner(") && retriage.contains("announce: false"), "RetriageViews failureView must render via InlineErrorBanner with announce: false")
+    func testBareProgressViewGuardrailRejectsUnlabeledAndAllowsLabeledHiddenAndDeterminate() {
+        let badBare = """
+        struct Loading: View {
+            var body: some View {
+                VStack {
+                    ProgressView()
+                    ProgressView().controlSize(.small)
+                }
+            }
+        }
+        """
+        let goodVariants = """
+        struct Loading: View {
+            var body: some View {
+                VStack {
+                    AccessibleSpinner("Loading jobs")
+                    InlineLoadingStatus("Saving…")
+                    ProgressView("Loading jobs…")
+                    ProgressView(value: 0.5, total: 1.0)
+                    ProgressView()
+                        .accessibilityLabel("Loading posting")
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
+                }
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.bareProgressViewViolations(in: badBare, fileName: "BadLoading.swift").count, 2)
+        XCTAssertTrue(Self.bareProgressViewViolations(in: goodVariants, fileName: "GoodLoading.swift").isEmpty)
+    }
+
+    func testFixedWidthTextFieldGuardrailRejectsNumericWidthAndAllowsScaledAndFlexibleWidths() {
+        let badFields = """
+        struct FormRow: View {
+            @State private var count = 10
+            @State private var budget = 1.0
+            var body: some View {
+                HStack {
+                    TextField("Words", value: $count, format: .number)
+                        .labelsHidden()
+                        .frame(width: 72)
+                    TextField("Budget", value: $budget, format: .number)
+                        .frame(width: 100.5, alignment: .trailing)
+                }
+            }
+        }
+        """
+        let goodFields = """
+        struct FormRow: View {
+            @ScaledMetric private var customWidth: CGFloat = 88
+            @State private var count = 10
+            @State private var text = ""
+            var body: some View {
+                HStack {
+                    TextField("Words", value: $count, format: .number)
+                        .labelsHidden()
+                        .scaledNumericFieldWidth(72)
+                    TextField("Limit", value: $count, format: .number)
+                        .frame(width: customWidth)
+                    TextField("ID", text: $text)
+                        .frame(minWidth: 160, maxWidth: 360)
+                }
+            }
+        }
+        """
+
+        XCTAssertEqual(Self.fixedWidthTextFieldViolations(in: badFields, fileName: "BadForm.swift").count, 2)
+        XCTAssertTrue(Self.fixedWidthTextFieldViolations(in: goodFields, fileName: "GoodForm.swift").isEmpty)
     }
 
     private static let analyticsViewFiles: Set<String> = [
@@ -462,6 +533,8 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
         violations.append(contentsOf: combinedInteractiveContainerViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: unpaddedPlainDismissButtonViolations(in: stripped, fileName: fileName))
         violations.append(contentsOf: focusableWithoutFocusRingViolations(in: stripped, fileName: fileName))
+        violations.append(contentsOf: bareProgressViewViolations(in: stripped, fileName: fileName))
+        violations.append(contentsOf: fixedWidthTextFieldViolations(in: stripped, fileName: fileName))
         if analyticsViewFiles.contains(fileName) {
             violations.append(contentsOf: analyticsPlainButtonWithoutHitTargetViolations(in: stripped, fileName: fileName))
         }
@@ -895,6 +968,156 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
                 continue
             }
             i += 1
+        }
+        return violations
+    }
+
+    /// Rejects bare `ProgressView()` calls lacking `.accessibilityLabel(...)` or `.accessibilityHidden(true)`.
+    /// Labeled (`ProgressView("…")`) and determinate (`ProgressView(value:...)`) variants are allowed.
+    private static func bareProgressViewViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let target: [Character] = Array("ProgressView")
+        var violations: [String] = []
+        var i = 0
+
+        while i + target.count <= chars.count {
+            if inString[i]
+                || (i > 0 && (isIdentifierContinue(chars[i - 1]) || chars[i - 1] == "."))
+                || Array(chars[i..<(i + target.count)]) != target {
+                i += 1
+                continue
+            }
+            let afterName = i + target.count
+            if afterName < chars.count, isIdentifierContinue(chars[afterName]) {
+                i += target.count
+                continue
+            }
+
+            let openParen = skipWhitespaceForward(in: chars, from: afterName)
+            guard openParen < chars.count, chars[openParen] == "(",
+                  let closeParen = matchForward(in: chars, openIndex: openParen, open: "(", close: ")", inString: inString) else {
+                i += target.count
+                continue
+            }
+
+            let args = String(chars[(openParen + 1)..<closeParen]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !args.isEmpty {
+                i = closeParen + 1
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            let chainStart = cursor
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterMod = skipWhitespaceForward(in: chars, from: cursor)
+                if afterMod < chars.count, chars[afterMod] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterMod, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            let chain = cursor > chainStart ? String(chars[chainStart..<cursor]) : ""
+            let hasLabel = chain.range(of: #"\.accessibilityLabel\s*\("#, options: .regularExpression) != nil
+            let isHidden = chain.range(of: #"\.accessibilityHidden\s*\(\s*true\s*\)"#, options: .regularExpression) != nil
+            if !hasLabel && !isHidden {
+                let lineNumber = lineNumberAt(index: i, in: chars)
+                violations.append("\(fileName):\(lineNumber): bare ProgressView() must use AccessibleSpinner(...), InlineLoadingStatus(...), or attach .accessibilityLabel(...) / .accessibilityHidden(true)")
+            }
+
+            i = closeParen + 1
+        }
+        return violations
+    }
+
+    /// Rejects `TextField(...)` modifier chains that apply an unscaled numeric `.frame(width: ...)`.
+    private static func fixedWidthTextFieldViolations(in stripped: String, fileName: String) -> [String] {
+        let chars = Array(stripped)
+        let inString = stringLiteralMask(for: chars)
+        let target: [Character] = Array("TextField")
+        var violations: [String] = []
+        var i = 0
+
+        while i + target.count <= chars.count {
+            if inString[i]
+                || (i > 0 && (isIdentifierContinue(chars[i - 1]) || chars[i - 1] == "."))
+                || Array(chars[i..<(i + target.count)]) != target {
+                i += 1
+                continue
+            }
+            let afterName = i + target.count
+            if afterName < chars.count, isIdentifierContinue(chars[afterName]) {
+                i += target.count
+                continue
+            }
+
+            let openParen = skipWhitespaceForward(in: chars, from: afterName)
+            guard openParen < chars.count, chars[openParen] == "(",
+                  let closeParen = matchForward(in: chars, openIndex: openParen, open: "(", close: ")", inString: inString) else {
+                i += target.count
+                continue
+            }
+
+            var cursor = skipWhitespaceForward(in: chars, from: closeParen + 1)
+            while cursor < chars.count {
+                if chars[cursor] == "{" {
+                    guard let closeBrace = matchForward(in: chars, openIndex: cursor, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = skipWhitespaceForward(in: chars, from: closeBrace + 1)
+                } else {
+                    break
+                }
+            }
+
+            let chainStart = cursor
+            while cursor < chars.count, chars[cursor] == "." {
+                cursor += 1
+                guard cursor < chars.count, isIdentifierStart(chars[cursor]) else { break }
+                while cursor < chars.count, isIdentifierContinue(chars[cursor]) {
+                    cursor += 1
+                }
+                let afterMod = skipWhitespaceForward(in: chars, from: cursor)
+                if afterMod < chars.count, chars[afterMod] == "(" {
+                    guard let modClose = matchForward(in: chars, openIndex: afterMod, open: "(", close: ")", inString: inString) else {
+                        break
+                    }
+                    cursor = modClose + 1
+                }
+                let afterArgs = skipWhitespaceForward(in: chars, from: cursor)
+                if afterArgs < chars.count, chars[afterArgs] == "{" {
+                    guard let modBraceClose = matchForward(in: chars, openIndex: afterArgs, open: "{", close: "}", inString: inString) else {
+                        break
+                    }
+                    cursor = modBraceClose + 1
+                }
+                cursor = skipWhitespaceForward(in: chars, from: cursor)
+            }
+
+            if cursor > chainStart {
+                let chain = String(chars[chainStart..<cursor])
+                if chain.range(of: #"\.frame\s*\([^)]*\bwidth\s*:\s*[0-9]+(?:\.[0-9]+)?\b"#, options: .regularExpression) != nil {
+                    let lineNumber = lineNumberAt(index: i, in: chars)
+                    violations.append("\(fileName):\(lineNumber): TextField must not use an unscaled numeric .frame(width:); use .scaledNumericFieldWidth(_:) or @ScaledMetric")
+                }
+            }
+
+            i = closeParen + 1
         }
         return violations
     }

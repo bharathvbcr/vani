@@ -17,7 +17,7 @@ struct ResumeStudioWindow: View {
             if let editor {
                 ResumeStudioContent(editor: editor, closer: closer)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                AccessibleSpinner("Loading Resume Studio").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 960, minHeight: 620)
@@ -273,8 +273,7 @@ struct ResumeStudioStatus: View {
         case let .fitting(cancelling): (cancelling ? "Stopping…" : "Fitting the page in Chrome…",
                                          "This can take up to \(Int(ResumeStudioClient.Timeouts.standard.renderFit / 60)) minutes. Your draft is kept if you stop.")
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
+        return InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -336,7 +335,7 @@ struct ResumeOutline: View {
                     ResumeSectionBlock(editor: editor, section: section)
                 }
             } else if editor.loading == .loading {
-                ProgressView().controlSize(.small)
+                AccessibleSpinner("Loading resume outline")
             } else {
                 Text(verbatim: editor.editBlockedReason ?? "There is nothing to edit yet.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -727,11 +726,11 @@ private struct SwapPopover: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .scaledMaxHeight(360)
             }
         }
         .padding(14)
-        .frame(width: 440)
+        .scaledPopoverFrame(width: 440)
     }
 }
 

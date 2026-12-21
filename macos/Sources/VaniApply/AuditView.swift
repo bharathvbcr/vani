@@ -109,7 +109,7 @@ struct AuditView: View {
                 Cards(session: s, seed: model.seed)
             }
         } else {
-            ProgressView().paneColumn(maxWidth: 760)
+            AccessibleSpinner("Loading audit", controlSize: nil).paneColumn(maxWidth: 760)
         }
     }
 }

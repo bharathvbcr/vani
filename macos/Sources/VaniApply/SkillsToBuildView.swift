@@ -41,7 +41,7 @@ struct SkillsToBuildCard: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            AccessibleSpinner("Loading skills to build").frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }

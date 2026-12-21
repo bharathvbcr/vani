@@ -160,6 +160,97 @@ struct AccessibleCopyButton: View {
     }
 }
 
+/// A standalone `ProgressView` spinner that requires an explicit non-empty
+/// accessibility label at initialization so loading indicators are never
+/// exposed unlabeled to VoiceOver (WCAG 2.2 SC 4.1.2, 4.1.3).
+struct AccessibleSpinner: View {
+    let label: String
+    let controlSize: ControlSize?
+
+    /// Returns the trimmed label when non-empty, or `nil` for blank strings.
+    nonisolated static func validatedLabel(_ label: String) -> String? {
+        let trimmed = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    init(_ label: String, controlSize: ControlSize? = .small) {
+        guard let validated = Self.validatedLabel(label) else {
+            preconditionFailure("AccessibleSpinner requires a non-empty accessibility label")
+        }
+        self.label = validated
+        self.controlSize = controlSize
+    }
+
+    var body: some View {
+        if let controlSize {
+            ProgressView()
+                .controlSize(controlSize)
+                .accessibilityLabel(label)
+        } else {
+            ProgressView()
+                .accessibilityLabel(label)
+        }
+    }
+}
+
+/// Text label used by the string-backed `InlineLoadingStatus` convenience initializer.
+struct InlineLoadingText: View {
+    let message: String
+    let font: Font?
+    let secondary: Bool
+
+    var body: some View {
+        Text(verbatim: message)
+            .font(font)
+            .foregroundStyle(secondary ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+    }
+}
+
+/// Pairs a decorative small `ProgressView` (hidden from VoiceOver via `.accessibilityHidden(true)`)
+/// with visible status text so assistive technologies announce each loading state once
+/// with full context (WCAG 2.2 SC 4.1.2, 4.1.3).
+struct InlineLoadingStatus<Content: View>: View {
+    let alignment: VerticalAlignment
+    let spacing: CGFloat
+    let content: Content
+
+    init(
+        alignment: VerticalAlignment = .center,
+        spacing: CGFloat = 8,
+        @ViewBuilder content: () -> Content
+    ) {
+        self.alignment = alignment
+        self.spacing = spacing
+        self.content = content()
+    }
+
+    var body: some View {
+        HStack(alignment: alignment, spacing: spacing) {
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityHidden(true)
+            content
+        }
+    }
+}
+
+extension InlineLoadingStatus where Content == InlineLoadingText {
+    init(
+        _ message: String,
+        font: Font? = nil,
+        secondary: Bool = true,
+        alignment: VerticalAlignment = .center,
+        spacing: CGFloat = 8
+    ) {
+        guard let validated = AccessibleSpinner.validatedLabel(message) else {
+            preconditionFailure("InlineLoadingStatus requires a non-empty status message")
+        }
+        self.init(alignment: alignment, spacing: spacing) {
+            InlineLoadingText(message: validated, font: font, secondary: secondary)
+        }
+    }
+}
+
 /// A labeled button that swaps its visual content for a small `ProgressView` while
 /// busy without losing its descriptive VoiceOver label.
 struct AccessibleBusyButton: View {
@@ -298,17 +389,36 @@ extension View {
 /// A text field paired with a visible label that always attaches `.accessibilityLabel(label)`
 /// so VoiceOver announces the field's purpose instead of an empty string or placeholder text.
 struct AccessibleLabeledField<TrailingLabel: View>: View {
-    enum Axis {
+    enum Axis: Equatable, Sendable {
         case horizontal(labelWidth: CGFloat? = nil)
         case vertical
     }
+
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat
 
     let label: String
     let prompt: String?
     @Binding var text: String
     let axis: Axis
+    let hasLabelWidth: Bool
     let fieldIdentifier: String?
     let trailingLabel: TrailingLabel
+
+    /// Returns true when `AccessibleLabeledField` should render vertically:
+    /// either `.vertical` was requested or `.horizontal` is promoted at
+    /// accessibility text sizes so the label never clips (WCAG 2.2 SC 1.4.4).
+    nonisolated static func usesVerticalFallback(
+        for axis: Axis,
+        dynamicTypeSize: DynamicTypeSize
+    ) -> Bool {
+        switch axis {
+        case .vertical:
+            return true
+        case .horizontal:
+            return dynamicTypeSize.isAccessibilitySize
+        }
+    }
 
     init(
         _ label: String,
@@ -323,19 +433,37 @@ struct AccessibleLabeledField<TrailingLabel: View>: View {
         self.prompt = prompt
         self._text = text
         self.axis = axis
+        switch axis {
+        case let .horizontal(labelWidth):
+            self.hasLabelWidth = labelWidth != nil
+            self._scaledLabelWidth = ScaledMetric(wrappedValue: labelWidth ?? 0, relativeTo: .caption)
+        case .vertical:
+            self.hasLabelWidth = false
+            self._scaledLabelWidth = ScaledMetric(wrappedValue: 0, relativeTo: .caption)
+        }
         self.fieldIdentifier = fieldIdentifier
         self.trailingLabel = trailingLabel()
     }
 
     var body: some View {
         switch axis {
-        case let .horizontal(labelWidth):
-            HStack {
-                Text(verbatim: label)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .frame(width: labelWidth, alignment: .leading)
-                field
+        case .horizontal:
+            if Self.usesVerticalFallback(for: axis, dynamicTypeSize: dynamicTypeSize) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(verbatim: label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    field
+                }
+            } else {
+                HStack {
+                    Text(verbatim: label)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(width: hasLabelWidth ? scaledLabelWidth : nil, alignment: .leading)
+                    field
+                }
             }
         case .vertical:
             VStack(alignment: .leading, spacing: 4) {
