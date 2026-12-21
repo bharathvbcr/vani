@@ -168,7 +168,9 @@ struct ResumeSection: View {
                     .accessibilityIdentifier("resume.openStudio")
             }
             if let previewError {
-                Text(verbatim: previewError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(message: previewError) {
+                    self.previewError = nil
+                }
             }
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

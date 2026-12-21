@@ -34,8 +34,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         jobs.feedback = feedback
         self.jobs = jobs
         // A saved exclusion re-lists Jobs, which hides the roles it matches.
-        exclusions = ExclusionsEditor(client: { model.draftSettings.exclusionsClient(vaniBinary: model.vaniBinary) },
-                                      onSaved: { jobs.reload() })
+        exclusions = ExclusionsEditor(
+            client: { model.draftSettings.exclusionsClient(vaniBinary: model.vaniBinary) },
+            onSaved: { jobs.reload() },
+            onStatusAnnouncement: { feedback.announceStatus($0) }
+        )
         let audit = AuditModel { model.auditClient }
         audit.feedback = feedback
         self.audit = audit
@@ -46,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let announcer = Bundle.main.bundleIdentifier == nil ? nil
             : RunAnnouncer(store: DefaultsAnnouncedRuns(), poster: UserNotificationPoster(), lock: NotifierLock(),
                            handoffGrace: AnnounceLaunch.handoffGrace(arguments: CommandLine.arguments))
-        pipeline = PipelineModel(client: { model.pipelineClient }, launcher: { model.manualRunLauncher }, announcer: announcer)
+        pipeline = PipelineModel(client: { model.pipelineClient }, launcher: { model.manualRunLauncher }, announcer: announcer, feedback: feedback)
         doctor = DoctorModel(client: { model.doctorClient })
         super.init()
     }

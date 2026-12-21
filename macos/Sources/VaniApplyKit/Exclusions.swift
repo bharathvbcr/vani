@@ -197,14 +197,20 @@ public final class ExclusionsEditor {
 
     @ObservationIgnored private let client: () -> ExclusionsClient
     @ObservationIgnored private let onSaved: @MainActor () -> Void
+    @ObservationIgnored public var onStatusAnnouncement: (@MainActor (String) -> Void)?
     @ObservationIgnored private var applying = false
     @ObservationIgnored private var saving: Task<Void, Never>?
     @ObservationIgnored private var loading: Task<Void, Never>?
 
     /// `onSaved` runs after each save Vani accepts (the app reloads Jobs).
-    public init(client: @escaping () -> ExclusionsClient, onSaved: @escaping @MainActor () -> Void = {}) {
+    public init(
+        client: @escaping () -> ExclusionsClient,
+        onSaved: @escaping @MainActor () -> Void = {},
+        onStatusAnnouncement: (@MainActor (String) -> Void)? = nil
+    ) {
         self.client = client
         self.onSaved = onSaved
+        self.onStatusAnnouncement = onStatusAnnouncement
     }
 
     /// The lists differ from the config's: a save is running or was refused.
@@ -235,7 +241,9 @@ public final class ExclusionsEditor {
             apply(lists == before ? x.lists : ExclusionLists.rebase(lists, from: before, onto: x.lists))
             if lists != x.lists { requestSave() }
         case let .failure(err):
-            problem = String(describing: err)
+            let message = String(describing: err)
+            problem = message
+            onStatusAnnouncement?(message)
         }
     }
 
@@ -306,7 +314,12 @@ public final class ExclusionsEditor {
         defer { busy = false; saving = nil }
         if let loading { await loading.value }
         var stale = 0
+        var announcedSaving = false
         while let base = saved, lists != base.lists {
+            if !announcedSaving {
+                announcedSaving = true
+                onStatusAnnouncement?("Saving exclusions…")
+            }
             let sending = lists
             let c = client()
             let result = await BlockingWork.run { try c.save(sending, revision: base.revision) }
@@ -316,12 +329,17 @@ public final class ExclusionsEditor {
                 self.saved = x
                 problem = nil
                 // Vani trims what it saves; show that, unless the owner edited meanwhile.
-                if lists == sending { apply(x.lists) }
+                if lists == sending {
+                    apply(x.lists)
+                    onStatusAnnouncement?("Exclusions saved.")
+                }
                 onSaved()
             case let .failure(err) where err is ExclusionsStale:
                 stale += 1
                 guard stale <= Self.maxStaleRetries else {
-                    problem = "the exclusions keep changing elsewhere; your edit was not saved. Try again."
+                    let message = "the exclusions keep changing elsewhere; your edit was not saved. Try again."
+                    problem = message
+                    onStatusAnnouncement?(message)
                     return
                 }
                 let current = await BlockingWork.run { try c.load() }
@@ -330,13 +348,19 @@ public final class ExclusionsEditor {
                     let merged = ExclusionLists.rebase(lists, from: base.lists, onto: x.lists)
                     saved = x
                     apply(merged)
-                    notice = "The exclusions were changed elsewhere; your edit was merged with them."
+                    let mergeNotice = "The exclusions were changed elsewhere; your edit was merged with them."
+                    notice = mergeNotice
+                    onStatusAnnouncement?(mergeNotice)
                 case let .failure(err):
-                    problem = String(describing: err)
+                    let message = String(describing: err)
+                    problem = message
+                    onStatusAnnouncement?(message)
                     return
                 }
             case let .failure(err):
-                problem = String(describing: err)
+                let message = String(describing: err)
+                problem = message
+                onStatusAnnouncement?(message)
                 return
             }
         }
