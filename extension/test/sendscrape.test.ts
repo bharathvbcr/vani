@@ -81,7 +81,7 @@ describe("sendScrape: Save sends every job, in bounded batches", () => {
   test("progress counts only the jobs a batch can carry, as the note before sending does", async () => {
     const jobs = [...scrapeOf(250).jobs, job(999, { title: "" })];
     const seen: string[] = [];
-    await sendScrape({ pageUrl: "https://a.com/s", pageTitle: "", jobs }, false, host().send, (from, to, total) => seen.push(`${from}-${to}/${total}`));
+    await sendScrape({ pageUrl: "https://careers.acme.com/s", pageTitle: "", jobs }, false, host().send, (from, to, total) => seen.push(`${from}-${to}/${total}`));
     expect(seen).toEqual(["1-200/250", "201-250/250"]);
     expect(sendable(jobs).count).toBe(250);
   });
@@ -96,7 +96,7 @@ describe("sendScrape: Save sends every job, in bounded batches", () => {
   test("an unusable job is counted as left out, the rest are sent", async () => {
     const jobs = [job(1), job(2, { url: "javascript:alert(1)" }), job(3)];
     const h = host();
-    const r = await sendScrape({ pageUrl: "https://a.com/s", pageTitle: "", jobs }, false, h.send);
+    const r = await sendScrape({ pageUrl: "https://careers.acme.com/s", pageTitle: "", jobs }, false, h.send);
     expect(h.sent.flatMap(m => m.jobs).length).toBe(2);
     expect(r).toEqual({ ok: true, text: `2 queued. ${leftOutText({ skipped: 1, overLimit: 0 })}` });
   });

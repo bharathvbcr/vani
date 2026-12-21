@@ -372,14 +372,15 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         expect(draftTa).toBeDefined();
         draftTa.value = "";
 
-        // Trigger the panel's Scrape button to build the Scraped Jobs drawer and its checkbox in extraEl.
+        // Trigger the panel's Scrape button to build the Scraped Jobs drawer in extraEl (without an on-page save-search checkbox).
         const scrapeBtn = page.made.find(e => e.localName === "button" && e.textContent === "Scrape");
         expect(scrapeBtn).toBeDefined();
         for (const fn of scrapeBtn.listeners?.click ?? []) fn({});
         // The drawer is built once crawler.js has loaded (bootCrawler), not synchronously in the click.
         await settle();
-        const scrapedCheckbox = page.made.find(e => e.localName === "input" && e.type === "checkbox");
-        expect(scrapedCheckbox).toBeDefined();
+        const saveToVaniBtn = page.made.find(e => e.localName === "button" && e.textContent === "Save to Vani");
+        expect(saveToVaniBtn).toBeDefined();
+        expect(page.made.find(e => e.localName === "input" && e.type === "checkbox")).toBeUndefined();
 
         // Wait for any pending live-input timer from earlier tests to drain before measuring.
         await new Promise(r => setTimeout(r, 350));
@@ -390,7 +391,7 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
         expect(host).toBeDefined();
         expect(shadowRoot).toBeDefined();
 
-        // Simulate real closed-shadow event dispatch for both controls (Draft textarea and Scraped Jobs checkbox):
+        // Simulate real closed-shadow event dispatch for controls inside the closed shadow root:
         // 1. Capture phase on document sees target retargeted to ui.host (onLiveInput).
         // 2. Bubble phase on closed shadow root runs root's stopPropagation listeners before any host bubble listener.
         let hostBubbleCount = 0;
@@ -409,8 +410,8 @@ describe("armed submitPage readback and cover-letter integration workflows", () 
 
         dispatchShadowEvent("input", draftTa);
         dispatchShadowEvent("change", draftTa);
-        dispatchShadowEvent("input", scrapedCheckbox);
-        dispatchShadowEvent("change", scrapedCheckbox);
+        dispatchShadowEvent("input", saveToVaniBtn);
+        dispatchShadowEvent("change", saveToVaniBtn);
 
         // Wait past the 300ms onLiveInput debounce window.
         await new Promise(r => setTimeout(r, 380));

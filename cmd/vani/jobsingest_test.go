@@ -410,7 +410,7 @@ func TestIngestPageBoardNeedsUsableJobLinks(t *testing.T) {
 	mustCode(t, 0, "init")
 	cases := map[string][]ij{
 		"one job":     ingestJobs("careers.acme.com", 1),
-		"two hosts":   {{"title": "a", "url": "https://careers.acme.com/jobs/1"}, {"title": "b", "url": "https://other.example/jobs/2"}},
+		"two hosts":   {{"title": "a", "url": "https://careers.acme.com/jobs/1"}, {"title": "b", "url": "https://jobs.acme.com/jobs/2"}},
 		"http link":   {{"title": "a", "url": "http://careers.acme.com/jobs/1"}, {"title": "b", "url": "http://careers.acme.com/jobs/2"}},
 		"long prefix": {{"title": "a", "url": "https://careers.acme.com/" + strings.Repeat("p/", 150) + "1"}, {"title": "b", "url": "https://careers.acme.com/" + strings.Repeat("p/", 150) + "2"}},
 	}
@@ -433,26 +433,89 @@ func TestLinkPattern(t *testing.T) {
 		}
 		return out
 	}
+	const page = "https://h.example/careers"
 	for _, tc := range []struct {
 		name    string
+		pageURL string
 		jobs    []inbox.Job
 		pattern string
 		reason  bool
 	}{
-		{"segment boundary", mk("https://h.example/jobs/123", "https://h.example/jobs/124"), `^https://h\.example/jobs/`, false},
-		{"deeper prefix", mk("https://h.example/en/jobs/a/1", "https://h.example/en/jobs/a/2", "https://h.example/en/jobs/b/3"), `^https://h\.example/en/jobs/`, false},
-		{"flat links", mk("https://h.example/123", "https://h.example/456"), "", true},
-		{"job under a job", mk("https://h.example/jobs/1", "https://h.example/jobs/1/apply"), `^https://h\.example/jobs/`, false},
-		{"metacharacters", mk("https://h.example/a+b(c)/1", "https://h.example/a+b(c)/2"), `^https://h\.example/a\+b\(c\)/`, false},
-		{"one link", mk("https://h.example/jobs/1"), "", true},
-		{"none", nil, "", true},
-		{"two hosts", mk("https://h.example/jobs/1", "https://g.example/jobs/2"), "", true},
-		{"http", mk("http://h.example/jobs/1", "http://h.example/jobs/2"), "", true},
+		{"segment boundary", page, mk("https://h.example/jobs/123", "https://h.example/jobs/124"), `^https://h\.example/jobs/`, false},
+		{"same-site subdomain", page, mk("https://jobs.h.example/roles/1", "https://jobs.h.example/roles/2"), `^https://jobs\.h\.example/roles/`, false},
+		{"recognized ATS host", page, mk("https://boards.greenhouse.io/acme/jobs/1", "https://boards.greenhouse.io/acme/jobs/2"), `^https://boards\.greenhouse\.io/acme/jobs/`, false},
+		{"foreign host refused", page, mk("https://evil.example/jobs/1", "https://evil.example/jobs/2"), "", true},
+		{"ATS lookalike refused", page, mk("https://greenhouse.io.evil.example/jobs/1", "https://greenhouse.io.evil.example/jobs/2"), "", true},
+		{"deeper prefix", page, mk("https://h.example/en/jobs/a/1", "https://h.example/en/jobs/a/2", "https://h.example/en/jobs/b/3"), `^https://h\.example/en/jobs/`, false},
+		{"flat links", page, mk("https://h.example/123", "https://h.example/456"), "", true},
+		{"job under a job", page, mk("https://h.example/jobs/1", "https://h.example/jobs/1/apply"), `^https://h\.example/jobs/`, false},
+		{"metacharacters", page, mk("https://h.example/a+b(c)/1", "https://h.example/a+b(c)/2"), `^https://h\.example/a\+b\(c\)/`, false},
+		{"one link", page, mk("https://h.example/jobs/1"), "", true},
+		{"none", page, nil, "", true},
+		{"two hosts", page, mk("https://h.example/jobs/1", "https://g.example/jobs/2"), "", true},
+		{"http", page, mk("http://h.example/jobs/1", "http://h.example/jobs/2"), "", true},
 	} {
-		p, reason := linkPattern(tc.jobs)
+		p, reason := linkPattern(tc.pageURL, tc.jobs)
 		if (reason != "") != tc.reason || p != tc.pattern {
 			t.Errorf("%s: pattern %q reason %q", tc.name, p, reason)
 		}
+	}
+}
+
+func TestSaveSearchRefusesForeignJobLinkHostAndLeavesConfigUnchanged(t *testing.T) {
+	stubPageRobots(t, true, nil)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	stateDir := filepath.Join(dir, "state")
+	initConfig := config.Default()
+	if err := config.Save(cfgPath, initConfig); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := &env{configPath: cfgPath, stateDir: stateDir, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	foreignJobs := []inbox.Job{
+		{Title: "Engineer 1", Company: "Acme", URL: "https://evil.example/jobs/1"},
+		{Title: "Engineer 2", Company: "Acme", URL: "https://evil.example/jobs/2"},
+	}
+	res, board, err := e.saveSearch(inbox.Page{URL: "https://careers.acme.com/openings", Title: "Acme Careers"}, foreignJobs, "Acme")
+	if err != nil {
+		t.Fatalf("saveSearch unexpected error: %v", err)
+	}
+	if res.Status != searchInvalid || board.ATS != "" {
+		t.Fatalf("saveSearch foreign links = (%+v, %+v), want status=invalid and empty board", res, board)
+	}
+	if strings.Contains(res.Reason, "evil.example") {
+		t.Errorf("reason must not quote foreign host: %q", res.Reason)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(before) != string(after) {
+		t.Fatalf("config.json changed after refused saveSearch:\nbefore: %s\nafter: %s", before, after)
+	}
+
+	// End-to-end CLI ingest with foreign job URLs rejects all jobs and leaves config.json unchanged.
+	cfgPath2, _ := setup(t)
+	mustCode(t, 0, "init")
+	_, stdout2, _ := ingestCLI(t, 2, ingestPayload(t, "https://careers.acme.com/openings", true, ingestJobs("evil.example", 2)))
+	var out ingestJSON
+	if err := json.Unmarshal([]byte(stdout2), &out); err != nil {
+		t.Fatalf("unmarshal exit-2 reply: %v\n%s", err, stdout2)
+	}
+	if out.Queued != 0 || len(out.Rejected) != 2 {
+		t.Fatalf("CLI foreign jobs = queued %d rejected %+v, want 0 and 2", out.Queued, out.Rejected)
+	}
+	if got := len(watchlistOf(t, cfgPath2).Watchlist); got != 0 {
+		t.Fatalf("watchlist grew to %d boards on foreign job URLs", got)
+	}
+	// Recognized ATS job links on a company careers page remain accepted.
+	outATS, _, _ := ingestCLI(t, 0, ingestPayload(t, "https://careers.acme.com/openings", true, ingestJobs("boards.greenhouse.io", 2)))
+	if outATS.Queued != 2 || outATS.Search.Status != searchAdded {
+		t.Fatalf("CLI ATS jobs = queued %d search %+v, want 2 and added", outATS.Queued, outATS.Search)
 	}
 }
 
@@ -1122,7 +1185,7 @@ func TestIngestScrubsJobAndPageURLs(t *testing.T) {
 		{"title": "Engineer 2", "company": "Acme", "url": "https://boards.acme.example/u/zqtrackowner/jobs/9"},
 		{"title": "Engineer 3", "company": "Acme", "url": "https://boards.acme.example/jobs/4567890123?ref=feed&gh_jid=4567890123&email=someone@other.test"},
 		{"title": "Engineer 4", "company": "Acme", "url": "https://boards.acme.example/jobs/77?note=ZqTrackOwner&dept=eng"},
-		{"title": "Engineer 5", "company": "Acme", "url": "https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs"},
+		{"title": "Engineer 5", "company": "Acme", "url": "https://boards.acme.example/jobs/view/3987654321?trk=public_jobs"},
 		{"title": "Engineer 6", "company": "Acme", "url": "https://boards.acme.example/jobs/88?contact=a.b@other.test"},
 	}
 	page := "https://boards.acme.example/search?q=eng&email=someone@other.test&mobile_number=5551234567"
@@ -1156,8 +1219,8 @@ func TestIngestScrubsJobAndPageURLs(t *testing.T) {
 			}
 		}
 	}
-	if len(got) != 1 || !got["https://www.linkedin.com/jobs/view/3987654321?trk=public_jobs"] {
-		t.Errorf("ledger postings %v, want only the LinkedIn link, tracker kept", got)
+	if len(got) != 1 || !got["https://boards.acme.example/jobs/view/3987654321?trk=public_jobs"] {
+		t.Errorf("ledger postings %v, want only the same-site 10-digit job link, tracker kept", got)
 	}
 
 	// A page URL whose path names the owner refuses the batch: nothing is spooled.

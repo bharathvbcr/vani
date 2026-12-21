@@ -92,7 +92,7 @@ final class JobIngestTests: XCTestCase {
         _ = try call(request { r in
             r["extra"] = "x"
             r["page"] = ["url": "https://careers.acme.com/s", "cookie": "secret"] as [String: Any]
-            r["jobs"] = [["title": "T", "url": "https://x.example/1", "salary": "9", "html": "<b>"]] as [[String: Any]]
+            r["jobs"] = [["title": "T", "url": "https://jobs.acme.com/1", "salary": "9", "html": "<b>"]] as [[String: Any]]
         }, jobs: backend)
         let sent = try object(try XCTUnwrap(backend.payloads.first))
         XCTAssertEqual(Set(sent.keys), ["page", "save_search", "jobs"])
@@ -105,7 +105,7 @@ final class JobIngestTests: XCTestCase {
         let reply = try call(request { r in
             r.removeValue(forKey: "save_search")
             r["page"] = ["url": "http://careers.acme.com/s", "title": NSNull()] as [String: Any]
-            r["jobs"] = [["title": "T", "url": "https://x.example/1", "company": NSNull(), "snippet": NSNull(), "posted": NSNull()]] as [[String: Any]]
+            r["jobs"] = [["title": "T", "url": "https://boards.greenhouse.io/acme/jobs/1", "company": NSNull(), "snippet": NSNull(), "posted": NSNull()]] as [[String: Any]]
         }, jobs: backend)
         XCTAssertNil(reply["error"], "\(reply)")
         let sent = try object(try XCTUnwrap(backend.payloads.first))
@@ -122,7 +122,7 @@ final class JobIngestTests: XCTestCase {
         let reply = try call(request { $0["jobs"] = [[String: Any]](repeating: job, count: 100); $0["page"] = ["url": "https://x.example/s", "title": String(repeating: "t", count: 300)] as [String: Any] }, jobs: backend)
         XCTAssertNil(reply["error"], "\(reply)")
         XCTAssertEqual(backend.payloads.count, 1)
-        let two: [[String: Any]] = [["title": "a", "url": "https://x.example/1"]]
+        let two: [[String: Any]] = [["title": "a", "url": "https://careers.acme.com/1"]]
         XCTAssertNil(try call(request { $0["jobs"] = [[String: Any]](repeating: two[0], count: 200) }, jobs: backend)["error"], "200 jobs is the bound")
     }
 
@@ -181,8 +181,56 @@ final class JobIngestTests: XCTestCase {
 
     func testARefusalNamesTheRuleNotTheText() throws {
         let secret = "SECRET-TITLE-" + String(repeating: "x", count: 400)
-        let reply = try call(request { $0["jobs"] = [["title": secret, "url": "https://x.example/1"]] as [[String: Any]] }, jobs: RecordingBackend())
+        let reply = try call(request { $0["jobs"] = [["title": secret, "url": "https://careers.acme.com/1"]] as [[String: Any]] }, jobs: RecordingBackend())
         XCTAssertFalse((reply["error"] as? String ?? "").contains("SECRET"), "\(reply)")
+    }
+
+    func testJobURLHostScopeAllowsSameSiteAndRecognizedATSAndRefusesForeignHosts() throws {
+        let allowed: [(String, String, String)] = [
+            ("same host", "https://careers.acme.com/search", "https://careers.acme.com/jobs/1"),
+            ("same registrable domain", "https://acme.com/careers", "https://jobs.acme.com/roles/1"),
+            ("ccTLD 2-part registrable domain", "https://careers.acme.co.uk/search", "https://jobs.acme.co.uk/roles/1"),
+            ("Greenhouse", "https://careers.acme.com/search", "https://boards.greenhouse.io/acme/jobs/1"),
+            ("Lever", "https://careers.acme.com/search", "https://jobs.lever.co/acme/1"),
+            ("Ashby", "https://careers.acme.com/search", "https://jobs.ashbyhq.com/acme/1"),
+            ("Workday", "https://careers.acme.com/search", "https://acme.wd5.myworkdayjobs.com/en-US/Careers/job/1"),
+            ("Workday shared", "https://careers.acme.com/search", "https://wd5.myworkdaysite.com/recruiting/acme/Careers/job/1"),
+            ("SmartRecruiters", "https://careers.acme.com/search", "https://jobs.smartrecruiters.com/Acme/1"),
+            ("Oracle HCM", "https://careers.acme.com/search", "https://acme.fa.oraclecloud.com/hcmUI/CandidateExperience/en/sites/CX/job/1"),
+            ("iCIMS", "https://careers.acme.com/search", "https://careers-acme.icims.com/jobs/1/eng/job"),
+            ("BambooHR", "https://careers.acme.com/search", "https://acme.bamboohr.com/careers/1"),
+            ("Rippling", "https://careers.acme.com/search", "https://ats.rippling.com/acme/jobs/1"),
+            ("SuccessFactors", "https://careers.acme.com/search", "https://jobs.sapsf.com/acme/job/1"),
+        ]
+        for (name, pageURL, jobURL) in allowed {
+            let backend = RecordingBackend()
+            let reply = try call(request {
+                $0["page"] = ["url": pageURL, "title": "Jobs"] as [String: Any]
+                $0["jobs"] = [["title": "Engineer", "url": jobURL]] as [[String: Any]]
+            }, jobs: backend)
+            XCTAssertNil(reply["error"], "\(name): \(reply)")
+            XCTAssertEqual(backend.payloads.count, 1, name)
+        }
+
+        let refused: [(String, String, String)] = [
+            ("foreign host", "https://careers.acme.com/search", "https://evil.example/jobs/1"),
+            ("foreign ccTLD", "https://careers.acme.co.uk/search", "https://evil.co.uk/jobs/1"),
+            ("ATS lookalike prefix", "https://careers.acme.com/search", "https://notgreenhouse.io/acme/jobs/1"),
+            ("ATS lookalike suffix", "https://careers.acme.com/search", "https://boards.greenhouse.io.evil.example/acme/jobs/1"),
+            ("same-site lookalike", "https://careers.acme.com/search", "https://acme.com.evil.example/jobs/1"),
+        ]
+        let backend = RecordingBackend()
+        for (name, pageURL, jobURL) in refused {
+            let reply = try call(request {
+                $0["page"] = ["url": pageURL, "title": "Jobs"] as [String: Any]
+                $0["jobs"] = [["title": "Engineer", "url": jobURL]] as [[String: Any]]
+            }, jobs: backend)
+            XCTAssertEqual(reply["code"] as? String, "bad_request", "\(name): \(reply)")
+            let errText = reply["error"] as? String ?? ""
+            XCTAssertTrue(errText.contains("host is not allowed"), "\(name): \(errText)")
+            XCTAssertFalse(errText.contains("evil.example") || errText.contains("notgreenhouse"), "\(name) must not quote host: \(errText)")
+        }
+        XCTAssertTrue(backend.payloads.isEmpty, "refused foreign job URLs never reach vani")
     }
 
     func testWithoutAJobsBackendTheOpIsUnsupported() throws {

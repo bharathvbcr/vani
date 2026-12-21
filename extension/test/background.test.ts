@@ -348,7 +348,8 @@ describe("sender policy", () => {
     jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" },
     similar: { texts: ["Notice period", "when can you start"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: { url: own }, appliedPending: {}, jobRow: { url: own }, jobKey: { url: own }, appliedMark: {}, appliedDismiss: {},
-    bootContent: {}, bootCrawler: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" }] },
+    bootContent: {}, bootCrawler: {}, frameReady: {}, frames: {}, ingestJobs: { page: { url: own, title: "Jobs at Acme" }, saveSearch: false, jobs: [{ title: "Staff Engineer", company: "Acme", location: "Remote", url: own, snippet: "Build things" }] },
+    armSaveSearch: { tabId: 3, origin: "https://boards.greenhouse.io" },
     coverGet: { url: own }, coverInfo: { url: own }, coverOpen: { url: own },
     resumeGet: { url: own }, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: { url: own }, resumeUseLegacy: { url: own }, resumeInfo: { url: own }, resumePut: { url: own, name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
     resumeDelete: { url: own }, resumePreview: {}, resumeShow: { name: "Resume_Synthetic.pdf", pdf: pdfOf(32) },
@@ -917,6 +918,18 @@ describe("ingestJobs", () => {
     expect(r.replies).toEqual([{ error: "malformed ingestJobs message" }]);
     expect(nativeSent.length).toBe(before);
   });
+
+  test("store build rejects ingestJobs with unavailable and reaches no host", async () => {
+    const before = nativeSent.length;
+    g.VANI_STORE_BUILD = true;
+    try {
+      const r = await ask({ type: "ingestJobs", page, saveSearch: false, jobs: [job] });
+      expect(r.replies).toEqual([{ error: "Job scraping is not part of this build.", code: "unavailable" }]);
+      expect(nativeSent.length).toBe(before);
+    } finally {
+      delete g.VANI_STORE_BUILD;
+    }
+  });
 });
 
 describe("message checks", () => {
@@ -1338,7 +1351,8 @@ describe("sender context: no page message steers a native call", () => {
   const keys = () => Object.keys(SENDER_POLICY) as PolicyKey[];
   const typeOf = (k: string) => k.split(".")[0]!;
   const pdf = btoa("%PDF-1.4\n%%EOF\n");
-  const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://careers.acme.com/jobs/1", snippet: "Build things" };
+  const job = { title: "Staff Engineer", company: "Acme", location: "Remote", url: "https://a.example/jobs/1", snippet: "Build things" };
+  const jobB = { title: "Staff Engineer", company: "Beta", location: "Remote", url: "https://b.example/jobs/1", snippet: "Build things" };
   /** One valid body per key; url and tabId fields are what a page must not send. */
   const body: Record<PolicyKey, Record<string, unknown>> = {
     getBank: {}, capture: { fields: [] }, filled: { keys: [] }, fillReport: { report: { v: 1, trigger: "fill", exit: "done", portal: "other", scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 }, filled: 0, rowsDropped: 0, rows: [] } }, setSettings: { settings: { captureSelfId: true } },
@@ -1349,6 +1363,7 @@ describe("sender context: no page message steers a native call", () => {
     contactsCopied: {}, jobStart: { kind: "suggest", request: {} }, jobPoll: { job: "j1" }, similar: { texts: ["A", "B"], split: 1, private: false, minCos: 0.95 },
     appliedSignal: {}, appliedPending: {}, jobRow: {}, jobKey: {}, appliedMark: {}, appliedDismiss: {}, bootContent: {}, bootCrawler: {}, frameReady: {}, frames: {},
     ingestJobs: { page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] },
+    armSaveSearch: { tabId: 77, origin: "https://a.example" },
     coverGet: {}, coverInfo: { url: A }, coverOpen: { url: A }, resumeGet: {}, resumeRecent: {}, resumeUseRecent: {}, resumeLegacyInfo: {}, resumeUseLegacy: {}, resumeInfo: { url: A }, resumePut: { name: "R.pdf", pdf },
     resumeDelete: { url: A }, resumePreview: {}, resumeShow: { name: "R.pdf", pdf }, attachResume: { name: "R.pdf", pdf, pickedAt: "" },
     fillHeartbeat: {}, fillSettled: {}, fillRun: {},
@@ -1433,16 +1448,20 @@ describe("sender context: no page message steers a native call", () => {
     }
   });
 
-  test("[101] ingestJobs from a page must name a page on the sender's origin; saveSearch for another site is refused and reaches no host", async () => {
+  test("[101] ingestJobs from a page must name a page on the sender's origin; subframe and unarmed saveSearch are refused; popup-armed grant succeeds once", async () => {
     nativeReply = () => ({ ok: true });
     try {
-      for (const kind of ["topFrame", "subframe"] as const) {
-        for (const saveSearch of [true, false]) {
-          const natives = nativeSent.length;
-          const r = (await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch, jobs: [job] }, senders[kind])).replies[0];
-          expect([kind, saveSearch, r]).toEqual([kind, saveSearch, { error: "ingestJobs page.url is not on the sender's origin", code: "bad_request" }]);
-          expect(nativeSent.length).toBe(natives);
-        }
+      // Subframe is refused on ingestJobs and bootCrawler before reaching native host.
+      const subNatives = nativeSent.length;
+      expect((await ask({ type: "ingestJobs", page: { url: A, title: "Jobs" }, saveSearch: false, jobs: [job] }, senders.subframe)).replies[0]).toMatchObject({ code: "bad_request" });
+      expect((await ask({ type: "bootCrawler" }, senders.subframe)).replies[0]).toMatchObject({ code: "bad_request" });
+      expect(nativeSent.length).toBe(subNatives);
+
+      for (const saveSearch of [true, false]) {
+        const natives = nativeSent.length;
+        const r = (await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch, jobs: [jobB] }, senders.topFrame)).replies[0];
+        expect([saveSearch, r]).toEqual([saveSearch, { error: "ingestJobs page.url is not on the sender's origin", code: "bad_request" }]);
+        expect(nativeSent.length).toBe(natives);
       }
       // Malformed, opaque and look-alike origins are refused too; the sender's own origin is accepted.
       for (const url of ["not a url", "about:blank", "https://a.example.evil.example/", "http://a.example/jobs/1", "https://a.example:8443/x"]) {
@@ -1452,14 +1471,26 @@ describe("sender context: no page message steers a native call", () => {
       }
       const noOrigin = { tab: { id: 5 }, frameId: 0, origin: "null", url: A };
       expect((await ask({ type: "ingestJobs", page: { url: A, title: "Jobs" }, saveSearch: true, jobs: [job] }, noOrigin)).replies[0]).toMatchObject({ code: "bad_request" });
+
+      // Unarmed topFrame saveSearch: true is refused with bad_request and reaches no host.
+      const beforeUnarmed = nativeSent.length;
+      expect((await ask({ type: "ingestJobs", page: { url: "https://a.example/search?q=eng", title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.topFrame)).replies[0]).toMatchObject({ code: "bad_request" });
+      expect(nativeSent.length).toBe(beforeUnarmed);
+
+      // Popup arms a single-use grant for (tabId=5, origin=https://a.example); topFrame succeeds once, then fails on replay.
+      tabsById = [{ id: 5, url: A }];
+      expect((await ask({ type: "armSaveSearch", tabId: 5, origin: "https://a.example" }, senders.popup)).replies[0]).toEqual({ ok: true });
       const natives = nativeSent.length;
       await ask({ type: "ingestJobs", page: { url: "https://a.example/search?q=eng", title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.topFrame);
       expect(nativeSent.slice(natives).map(m => (m as { op?: string; save_search?: boolean }))).toMatchObject([{ op: "jobsIngest", save_search: true }]);
-      // The popup is in no page: it names the page it means.
-      await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.popup);
+      expect((await ask({ type: "ingestJobs", page: { url: "https://a.example/search?q=eng", title: "Jobs" }, saveSearch: true, jobs: [job] }, senders.topFrame)).replies[0]).toMatchObject({ code: "bad_request" });
+
+      // The popup is in no page: it names the page it means and can set saveSearch: true directly.
+      await ask({ type: "ingestJobs", page: { url: B, title: "Jobs" }, saveSearch: true, jobs: [jobB] }, senders.popup);
       expect(nativeSent.at(-1)).toMatchObject({ op: "jobsIngest" });
     } finally {
       nativeReply = undefined;
+      tabsById = [];
     }
   });
 

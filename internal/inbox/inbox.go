@@ -173,9 +173,10 @@ func (p Page) check(saveSearch bool) error {
 // their canonical URL, in input order; a job whose canonical URL an earlier
 // valid one has counts once, as a duplicate. Rejections carry the input index.
 func (r Request) Validate() (jobs []Job, duplicates int, rejected []Rejection) {
+	pageHost, hasPage := pageHostScope(r.Page.URL)
 	seen := map[string]bool{}
 	for i, j := range r.Jobs {
-		v, reason := checkJob(j)
+		v, reason := checkJob(j, pageHost, hasPage)
 		if reason != "" {
 			rejected = append(rejected, Rejection{Index: i, Reason: reason})
 			continue
@@ -190,9 +191,24 @@ func (r Request) Validate() (jobs []Job, duplicates int, rejected []Rejection) {
 	return jobs, duplicates, rejected
 }
 
+// pageHostScope extracts the host from rawPageURL when a page URL is present.
+// When rawPageURL is non-empty, hasPage is true; an unparseable or non-http(s)
+// non-empty page URL yields pageHost == "" so checkJob fails closed.
+func pageHostScope(rawPageURL string) (pageHost string, hasPage bool) {
+	s := strings.TrimSpace(rawPageURL)
+	if s == "" {
+		return "", false
+	}
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
+		return "", true
+	}
+	return u.Hostname(), true
+}
+
 // checkJob returns the job as it is spooled (trimmed, canonical URL) or the
 // reason it is refused.
-func checkJob(j Job) (Job, string) {
+func checkJob(j Job, pageHost string, hasPage bool) (Job, string) {
 	j.Title, j.Company, j.Location = strings.TrimSpace(j.Title), strings.TrimSpace(j.Company), strings.TrimSpace(j.Location)
 	j.URL, j.Posted = strings.TrimSpace(j.URL), strings.TrimSpace(j.Posted)
 	switch {
@@ -219,6 +235,12 @@ func checkJob(j Job) (Job, string) {
 	}
 	if len(canon) > MaxURL {
 		return Job{}, fmt.Sprintf("url exceeds %d bytes", MaxURL)
+	}
+	if hasPage {
+		u, err := url.Parse(canon)
+		if err != nil || pageHost == "" || !AllowedJobHost(u.Hostname(), pageHost) {
+			return Job{}, "url host is not allowed for page"
+		}
 	}
 	j.URL = canon
 	return j, ""
@@ -265,9 +287,10 @@ func (b Batch) Validate() error {
 	if err := b.Page.check(false); err != nil {
 		return err
 	}
+	pageHost, hasPage := pageHostScope(b.Page.URL)
 	seen := map[string]bool{}
 	for i, j := range b.Jobs {
-		v, reason := checkJob(j)
+		v, reason := checkJob(j, pageHost, hasPage)
 		if reason != "" {
 			return fmt.Errorf("job %d: %s", i, reason)
 		}
