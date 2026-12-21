@@ -10,6 +10,24 @@ on:
   push:
     branches: [main]
   pull_request:
+    paths:
+      - "**/*.go"
+      - "go.mod"
+      - "go.sum"
+      - "decide/go.mod"
+      - "decide/go.sum"
+      - "rkb/go.mod"
+      - "rkb/go.sum"
+      - "scripts/bootstrap.sh"
+      - "scripts/deps.lock"
+      - "scripts/test.sh"
+      - "scripts/sync-aggregator-hosts.mjs"
+      - "extension/test/vectors/aggregator-hosts.json"
+      - "internal/eval/testdata/**"
+      - "internal/pipeline/testdata/**"
+      - ".github/workflows/fresh-install.yml"
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:
@@ -17,14 +35,14 @@ permissions:
 
 concurrency:
   group: fresh-install-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fresh-install:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
