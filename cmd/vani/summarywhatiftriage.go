@@ -37,6 +37,9 @@ type whatIfTriageOpts struct {
 	Cap       int
 	BudgetUSD float64
 	Timeout   time.Duration
+	// AllowMissingWords is --allow-missing-identifying-words: check the draft
+	// summary without a usable identifying-words list.
+	AllowMissingWords bool
 }
 
 // whatIfTriageChange records one judged posting whose role_fit reading changed
@@ -145,7 +148,7 @@ func (e *env) runWhatIfTriage(ctx context.Context, cfg config.Config, draft stri
 	}
 	dcfg := cfg
 	dcfg.TargetSummary = draft
-	if err := checkPromptSummary(dcfg, e.stateDir, true); err != nil {
+	if err := checkPromptSummary(dcfg, e.stateDir, opts.AllowMissingWords); err != nil {
 		out.Error = err.Error()
 		return out
 	}

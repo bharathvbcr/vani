@@ -204,6 +204,16 @@ func (e *env) doctor(ctx context.Context, o doctorOpts, plan *doctorPlanJSON) er
 	if hits := words.Found(summary); len(hits) > 0 {
 		return fmt.Errorf("doctor: target_summary holds %d identifying term(s); nothing is sent", len(hits))
 	}
+	// The letterhead and Jarvis identity too, as checkPromptSummary applies it.
+	jctx, jcancel, store := resolveOwnerIdentityStore(ctx)
+	defer jcancel()
+	ident, err := loadOwnerIdentity(jctx, cfg, e.stateDir, store)
+	if err != nil {
+		return fmt.Errorf("doctor: owner identity cannot be read, so nothing is sent: %w", err)
+	}
+	if ident.HasIdentifying(summary) {
+		return errors.New("doctor: target_summary holds an owner-identifying term; nothing is sent")
+	}
 	redact := doctorRedactor()
 	screen := func(s string) bool { return len(words.Found(s)) > 0 }
 
@@ -286,7 +296,7 @@ func (e *env) doctor(ctx context.Context, o doctorOpts, plan *doctorPlanJSON) er
 	if worst > limit {
 		return fmt.Errorf("doctor: the worst case %s is over --budget-usd %s; nothing was sent", usd(worst), usd(limit))
 	}
-	w := &wired{cfg: cfg, workflow: config.WorkflowDoctor, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, workflow: config.WorkflowDoctor, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	ledgerPath := w.budgetLedgerPath()
 	committed, err := doctorSpent(ctx, ledgerPath)
 	if err != nil {
