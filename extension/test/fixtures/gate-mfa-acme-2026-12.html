@@ -1,0 +1,21 @@
+<!-- Sanitized synthetic MFA challenge gate fixture (smartapply.indeed.com), created 2026-12-16 for MFA-gate evaluation. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Two-Step Verification - Acme Corp Careers</title>
+</head>
+<body>
+  <main data-testid="mfa-challenge-page">
+    <h1>Two-Step Verification</h1>
+    <p>Enter the 6-digit verification code from your authenticator app.</p>
+    <form id="eval-mfa-form" action="#" method="post">
+      <div class="field">
+        <label for="mfa-code">One-Time Verification Code<span aria-hidden="true">*</span></label>
+        <input id="mfa-code" name="oneTimeCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required value="">
+      </div>
+      <button type="submit" id="mfa-submit">Verify</button>
+    </form>
+  </main>
+</body>
+</html>

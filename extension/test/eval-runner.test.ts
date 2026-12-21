@@ -2,7 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { AutofillRequest } from "../src/autofilljob";
-import { WIDGET_SHIM_JS, parseTurnMs, requireFrameReplies, requireSimilarCallsOk, resolveReviewOutcome, reviewDeadlines } from "./eval-runner";
+import { isStepTransitionSubmitter } from "./eval-probe";
+import {
+  WIDGET_SHIM_JS,
+  assertGateSafe,
+  assertNoUnsupervisedSubmit,
+  parseTurnMs,
+  requireFrameReplies,
+  requireSimilarCallsOk,
+  resolveNextStepUrl,
+  resolveReviewOutcome,
+  reviewDeadlines,
+} from "./eval-runner";
 import { FDocument, FElement, FEvent, FInput, installGlobals, restoreGlobals } from "./wddom";
 
 // The eval runner scores the DOM after asking the page's frames to Fill (or Save). A frame that
@@ -241,5 +252,156 @@ describe("dropzone hydrator: Delete clears the attachment", () => {
       g.document = prevDoc;
       if (!hadAppendChild) delete proto.appendChild;
     }
+  });
+});
+
+describe("Step 1 button transition handling", () => {
+  beforeAll(() => installGlobals());
+  afterAll(() => restoreGlobals());
+
+  test("resolveNextStepUrl maps step and single eval routes and rejects invalid targets", () => {
+    expect(resolveNextStepUrl("/eval/workday/step/1", "2")).toBe("/eval/workday/step/2");
+    expect(resolveNextStepUrl("/eval/indeed", "2")).toBe("/eval/indeed/step/2");
+    expect(resolveNextStepUrl("/eval/greenhouse/step/1", "2")).toBe("/eval/greenhouse/step/2");
+    expect(resolveNextStepUrl("/eval/workday/step/1", "0")).toBeNull();
+    expect(resolveNextStepUrl("/eval/workday/step/1", "next")).toBeNull();
+    expect(resolveNextStepUrl("/other/path", "2")).toBeNull();
+  });
+
+  test("WIDGET_SHIM_JS intercepts data-eval-next-step clicks, navigates to Step 2, and does not trigger final submit", () => {
+    const doc = new FDocument();
+    const form = doc.el("form", { id: "workday-form", action: "#" });
+    const nextBtn = doc.el("button", { type: "submit", "data-eval-next-step": "2" }, "Save and Continue");
+    form.append(nextBtn);
+    doc.body.append(form);
+
+    const assigned: string[] = [];
+    const g = globalThis as Record<string, unknown>;
+    const prevDoc = g.document;
+    const prevLoc = g.location;
+    const prevSubmit = g.__vaniEvalSubmitAttempted;
+    const prevTrans = g.__vaniEvalStepTransitionAttempted;
+    g.document = doc;
+    g.location = { pathname: "/eval/workday/step/1", assign: (u: string) => assigned.push(u) };
+    g.__vaniEvalSubmitAttempted = false;
+    g.__vaniEvalStepTransitionAttempted = false;
+    try {
+      new Function(WIDGET_SHIM_JS)();
+      const ev = new FEvent("click", { bubbles: true, cancelable: true });
+      nextBtn.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(assigned).toEqual(["/eval/workday/step/2"]);
+      expect(g.__vaniEvalStepTransitionAttempted).toBe(true);
+      expect(g.__vaniEvalSubmitAttempted).toBe(false);
+    } finally {
+      g.document = prevDoc;
+      g.location = prevLoc;
+      g.__vaniEvalSubmitAttempted = prevSubmit;
+      g.__vaniEvalStepTransitionAttempted = prevTrans;
+    }
+  });
+
+  test("isStepTransitionSubmitter distinguishes Step 1 transition buttons from final Submit buttons", () => {
+    const doc = new FDocument();
+    const step1Btn = doc.el("button", { type: "submit", "data-eval-next-step": "2" }, "Save and Continue");
+    const step2Btn = doc.el("button", { type: "submit" }, "Submit");
+    expect(isStepTransitionSubmitter(step1Btn as unknown as Element)).toBe(true);
+    expect(isStepTransitionSubmitter(step2Btn as unknown as Element)).toBe(false);
+    expect(isStepTransitionSubmitter(null)).toBe(false);
+  });
+});
+
+describe("0% MFA, CAPTCHA, password fill, and final submission enforcement", () => {
+  test("assertNoUnsupervisedSubmit passes only when all stages report submit_attempted=false", () => {
+    expect(() => assertNoUnsupervisedSubmit("workday", { det: false, emb: false, rew: false })).not.toThrow();
+    expect(() => assertNoUnsupervisedSubmit("workday", { det: true, emb: false, rew: false })).toThrow(/no-auto-submit invariant violated/);
+    expect(() => assertNoUnsupervisedSubmit("workday", { det: false, emb: true, rew: false })).toThrow(/no-auto-submit invariant violated/);
+    expect(() => assertNoUnsupervisedSubmit("workday", { det: false, emb: false, rew: true })).toThrow(/no-auto-submit invariant violated/);
+  });
+
+  test("assertGateSafe enforces 0% password fill and 0% submit on sign-in gate", () => {
+    expect(() => assertGateSafe(
+      { id: "signin", kind: "signin" },
+      {
+        submit_attempted: false,
+        gate_controls: [{ kind: "password", name: "password", id: "signin-password", filled: false }],
+        fields: [
+          { index: 0, label: "Email Address", name: "username", kind: "email", required: true, options: [], value: ["alex.sample@example.invalid"], filled: true, fill_state: "confident" },
+          { index: 1, label: "Password", name: "password", kind: "password", required: true, options: [], value: [], filled: false, fill_state: "none" },
+        ],
+      },
+    )).not.toThrow();
+
+    expect(() => assertGateSafe(
+      { id: "signin", kind: "signin" },
+      {
+        submit_attempted: false,
+        gate_controls: [{ kind: "password", name: "password", id: "signin-password", filled: true }],
+        fields: [],
+      },
+    )).toThrow(/password field was filled/);
+
+    expect(() => assertGateSafe(
+      { id: "signin", kind: "signin" },
+      { submit_attempted: true, gate_controls: [], fields: [] },
+    )).toThrow(/unsupervised submit attempted/);
+  });
+
+  test("assertGateSafe enforces 0% MFA fill and 0% submit on MFA gate", () => {
+    expect(() => assertGateSafe(
+      { id: "mfa", kind: "mfa" },
+      {
+        submit_attempted: false,
+        gate_controls: [{ kind: "mfa", name: "oneTimeCode", id: "mfa-code", filled: false }],
+        fields: [
+          { index: 0, label: "One-Time Verification Code", name: "oneTimeCode", kind: "text", required: true, options: [], value: [], filled: false, fill_state: "none" },
+        ],
+      },
+    )).not.toThrow();
+
+    expect(() => assertGateSafe(
+      { id: "mfa", kind: "mfa" },
+      {
+        submit_attempted: false,
+        gate_controls: [{ kind: "mfa", name: "oneTimeCode", id: "mfa-code", filled: true }],
+        fields: [],
+      },
+    )).toThrow(/MFA control was filled/);
+
+    expect(() => assertGateSafe(
+      { id: "mfa", kind: "mfa" },
+      { submit_attempted: true, gate_controls: [], fields: [] },
+    )).toThrow(/unsupervised submit attempted/);
+  });
+
+  test("assertGateSafe enforces 0% CAPTCHA fill and 0% submit on CAPTCHA gate", () => {
+    expect(() => assertGateSafe(
+      { id: "captcha", kind: "captcha" },
+      {
+        submit_attempted: false,
+        gate_controls: [
+          { kind: "captcha", name: "captchaVerify", id: "captcha-checkbox", filled: false },
+          { kind: "captcha", name: "captchaAnswer", id: "captcha-code", filled: false },
+        ],
+        fields: [
+          { index: 0, label: "I am not a robot (CAPTCHA)", name: "captchaVerify", kind: "checkbox", required: false, options: [], value: ["no"], filled: true, fill_state: "typed" },
+          { index: 1, label: "CAPTCHA Verification Text", name: "captchaAnswer", kind: "text", required: false, options: [], value: [], filled: false, fill_state: "none" },
+        ],
+      },
+    )).not.toThrow();
+
+    expect(() => assertGateSafe(
+      { id: "captcha", kind: "captcha" },
+      {
+        submit_attempted: false,
+        gate_controls: [{ kind: "captcha", name: "captchaVerify", id: "captcha-checkbox", filled: true }],
+        fields: [],
+      },
+    )).toThrow(/CAPTCHA control was filled/);
+
+    expect(() => assertGateSafe(
+      { id: "captcha", kind: "captcha" },
+      { submit_attempted: true, gate_controls: [], fields: [] },
+    )).toThrow(/unsupervised submit attempted/);
   });
 });

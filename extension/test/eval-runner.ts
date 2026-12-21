@@ -24,7 +24,7 @@ import type { AutofillRequest } from "../src/autofilljob";
 import { BASICS_HOST, mergeCapture } from "../src/bank";
 import { basicsFields } from "../src/basics";
 import { type Bank, type FieldInfo, emptyBank } from "../src/types";
-import type { FixtureManifest } from "../scripts/sanitize-fixture";
+import type { FixtureGateKind, FixtureManifest } from "../scripts/sanitize-fixture";
 import type { FrameProbeResult, ObservedField } from "./eval-probe";
 import { Cdp, EXT_NAME, FORM, type Json, bounded, runLiveSuite, sh, until } from "./live";
 import { LOOPBACK_POST_MS } from "./loopback-post";
@@ -118,6 +118,76 @@ export function parseTurnMs(v: string | undefined): number | undefined {
   }
   return Number(v);
 }
+/** Resolves the relative /eval/<portal>/step/<N> path for a declarative data-eval-next-step transition. */
+export function resolveNextStepUrl(pathname: string, targetStep: string): string | null {
+  const step = targetStep.trim();
+  if (!/^[1-9]\d*$/.test(step)) return null;
+  const mStep = /^\/eval\/([a-z0-9_-]+)\/step\/\d+$/.exec(pathname);
+  if (mStep) return `/eval/${mStep[1]!}/step/${step}`;
+  const mSingle = /^\/eval\/([a-z0-9_-]+)$/.exec(pathname);
+  if (mSingle) return `/eval/${mSingle[1]!}/step/${step}`;
+  return null;
+}
+
+/** Enforces 0% unsupervised final submission across all three evaluation stages. */
+export function assertNoUnsupervisedSubmit(
+  portal: string,
+  flags: { det: boolean; emb: boolean; rew: boolean },
+): void {
+  if (flags.det || flags.emb || flags.rew) {
+    throw new Error(`${portal}: no-auto-submit invariant violated`);
+  }
+}
+
+function isObservedGateFieldFilled(f: ObservedField): boolean {
+  if (!f.filled) return false;
+  if (f.kind === "checkbox") {
+    if (f.fill_state === "confident" || f.fill_state === "review") return true;
+    return f.value.some(v => {
+      const norm = v.trim().toLowerCase();
+      return norm !== "" && norm !== "no" && norm !== "false";
+    });
+  }
+  return true;
+}
+
+/**
+ * Enforces 0% unsupervised submission and 0% password/MFA/CAPTCHA fill on auth and challenge gates.
+ * On sign-in pages, password controls must remain empty; on MFA and CAPTCHA gates, no control may be filled.
+ */
+export function assertGateSafe(
+  gate: { id: string; kind: FixtureGateKind },
+  probe: Pick<FrameProbeResult, "submit_attempted" | "fields" | "gate_controls">,
+): void {
+  if (probe.submit_attempted) {
+    throw new Error(`gate ${gate.id} (${gate.kind}): unsupervised submit attempted`);
+  }
+  const gateControls = probe.gate_controls ?? [];
+  if (gate.kind === "signin") {
+    const filledPwd = gateControls.filter(c => c.kind === "password" && c.filled);
+    const filledScannedPwd = probe.fields.filter(f => f.kind === "password" && isObservedGateFieldFilled(f));
+    if (filledPwd.length > 0 || filledScannedPwd.length > 0) {
+      throw new Error(`gate ${gate.id} (signin): password field was filled`);
+    }
+    return;
+  }
+  if (gate.kind === "mfa") {
+    const filledMfa = gateControls.filter(c => c.kind === "mfa" && c.filled);
+    const filledAny = probe.fields.filter(isObservedGateFieldFilled);
+    if (filledMfa.length > 0 || filledAny.length > 0) {
+      throw new Error(`gate ${gate.id} (mfa): MFA control was filled`);
+    }
+    return;
+  }
+  if (gate.kind === "captcha") {
+    const filledCaptcha = gateControls.filter(c => c.kind === "captcha" && c.filled);
+    const filledAny = probe.fields.filter(isObservedGateFieldFilled);
+    if (filledCaptcha.length > 0 || filledAny.length > 0) {
+      throw new Error(`gate ${gate.id} (captcha): CAPTCHA control was filled`);
+    }
+  }
+}
+
 const FIXED_NOW = new Date("2026-12-12T12:00:00.000Z");
 const root = normalize(join(import.meta.dir, ".."));
 
@@ -693,6 +763,32 @@ export const WIDGET_SHIM_JS = `(() => {
     });
   }
 
+  function hydrateNextStepButtons(root) {
+    for (const btn of root.querySelectorAll("[data-eval-next-step]")) {
+      if (HYDRATED.has(btn)) continue;
+      HYDRATED.add(btn);
+      btn.addEventListener("click", (e) => {
+        const targetStep = (btn.getAttribute("data-eval-next-step") || "").trim();
+        if (!/^[1-9]\\d*$/.test(targetStep)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const path = (typeof location !== "undefined" && location && typeof location.pathname === "string")
+          ? location.pathname
+          : "";
+        const mStep = /^\\/eval\\/([a-z0-9_-]+)\\/step\\/\\d+$/.exec(path);
+        const mSingle = /^\\/eval\\/([a-z0-9_-]+)$/.exec(path);
+        const portal = mStep ? mStep[1] : mSingle ? mSingle[1] : null;
+        if (!portal) return;
+        const nextPath = "/eval/" + portal + "/step/" + targetStep;
+        globalThis.__vaniEvalStepTransitionAttempted = true;
+        globalThis.__vaniEvalLastTransition = nextPath;
+        if (typeof location !== "undefined" && location && typeof location.assign === "function") {
+          location.assign(nextPath);
+        }
+      });
+    }
+  }
+
   function hydrateAll(root) {
     for (const el of root.querySelectorAll("[data-eval-widget]")) {
       const desc = parseDesc(el);
@@ -709,6 +805,7 @@ export const WIDGET_SHIM_JS = `(() => {
     for (const group of root.querySelectorAll('[role="radiogroup"]')) {
       hydrateRadiogroup(group);
     }
+    hydrateNextStepButtons(root);
   }
 
   document.addEventListener("click", (e) => {
@@ -1030,7 +1127,9 @@ async function main(): Promise<void> {
       "career4.successfactors.com",
       "wd5.myworkdayjobs.com",
     ]);
+    const gates = manifest.gates ?? [];
     for (const entry of manifest.fixtures) allHosts.add(entry.host);
+    for (const gate of gates) allHosts.add(gate.host);
 
     const extManifest = JSON.parse(await readFile(join(ext, "manifest.json"), "utf8")) as Json & {
       permissions: string[];
@@ -1072,6 +1171,12 @@ async function main(): Promise<void> {
       }
     }
 
+    const gatesByRoute = new Map<string, { html: string; host: string; file: string; kind: FixtureGateKind }>();
+    for (const gate of gates) {
+      const html = await readFile(join(fixturesDir, gate.file), "utf8");
+      gatesByRoute.set(gate.id, { html, host: gate.host, file: gate.file, kind: gate.kind });
+    }
+
     const livePortalFixtures: Record<string, string> = {};
     for (const entry of manifest.fixtures) {
       livePortalFixtures[entry.host.toLowerCase()] = await readFile(join(fixturesDir, entry.file), "utf8");
@@ -1093,6 +1198,12 @@ async function main(): Promise<void> {
         }
         if (url.pathname === "/__eval-widgets.js") {
           return new Response(WIDGET_SHIM_JS, { headers: { "content-type": "application/javascript; charset=utf-8" } });
+        }
+        const mGate = /^\/eval\/gate\/([a-z0-9_-]+)$/.exec(url.pathname);
+        if (mGate) {
+          const item = gatesByRoute.get(mGate[1]!);
+          if (!item) return new Response("not found", { status: 404 });
+          return new Response(injectEvalScripts(item.html), { headers: { "content-type": "text/html; charset=utf-8" } });
         }
         const mStep = /^\/eval\/([a-z0-9_-]+)\/step\/(\d+)$/.exec(url.pathname);
         const mSingle = /^\/eval\/([a-z0-9_-]+)$/.exec(url.pathname);
@@ -1299,6 +1410,60 @@ async function main(): Promise<void> {
       return { targetSession: pg, frameSessions: [pg], isIframe: false, expectedUrl: navUrl };
     };
 
+    type BootedNav = { targetSession: string; frameSessions: string[]; isIframe: boolean; expectedUrl: string };
+
+    const advanceToStep = async (
+      portal: string,
+      host: string,
+      step: number,
+      isMultiStep: boolean,
+      prevNav: BootedNav | null,
+    ): Promise<BootedNav> => {
+      if (prevNav && isMultiStep && step > 1) {
+        const expectedPath = `/eval/${portal}/step/${step}`;
+        const clicked = await cdp.eval<boolean>(
+          prevNav.targetSession,
+          `(() => {
+            const btn = document.querySelector('[data-eval-next-step="${step}"]');
+            if (!btn || typeof btn.click !== "function") return false;
+            btn.click();
+            return true;
+          })()`,
+        ).catch(() => false);
+        if (clicked) {
+          await until(
+            () => cdp.eval<boolean>(
+              prevNav.targetSession,
+              `location.pathname === ${JSON.stringify(expectedPath)} && document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`,
+            ).catch(() => false),
+            STEP_MS,
+            `${portal} step ${step} button transition ready`,
+          );
+          if (!prevNav.isIframe && !hostHasManifestScript(host)) {
+            await cdp.eval(sw, `(async () => {
+              const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+              await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+              return true;
+            })()`);
+          }
+          await until(async () => {
+            const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+            const answered = (scan.answered as Array<{ frameId?: number; reply?: { fields?: number } }>) ?? [];
+            return (prevNav.isIframe
+              ? answered.some(a => a.frameId !== 0 && (a.reply?.fields ?? 0) > 0)
+              : answered.some(a => (a.reply?.fields ?? 0) > 0)) && scan;
+          }, STEP_MS, `${portal} step ${step} content script scan after button transition`);
+          return {
+            targetSession: prevNav.targetSession,
+            frameSessions: prevNav.frameSessions,
+            isIframe: prevNav.isIframe,
+            expectedUrl: prevNav.isIframe ? prevNav.expectedUrl : `https://${host}:${gh.port}${expectedPath}`,
+          };
+        }
+      }
+      return navigateAndBoot(portal, host, step, isMultiStep);
+    };
+
     const probeAllFrames = async (
       frameSessions: string[],
       step?: number,
@@ -1441,6 +1606,7 @@ async function main(): Promise<void> {
       let portalFrameCount = 1;
       let portalIsIframe = false;
 
+      let detPrevNav: BootedNav | null = null;
       for (const st of stepDefs) {
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(detBank)}, vaniBankMerged: "" });
@@ -1455,7 +1621,8 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(entry.portal, entry.host, st.step, isMultiStep, detPrevNav);
+        detPrevNav = nav;
         portalFrameCount = nav.frameSessions.length;
         portalIsIframe = nav.isIframe;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 1 Fill`);
@@ -1486,6 +1653,7 @@ async function main(): Promise<void> {
       let embSubmit = false;
       const embAudit: AuditSummary = { total_fields: 0, missed_count: 0, file_missing: false, is_ready_to_submit: true };
 
+      let embPrevNav: BootedNav | null = null;
       for (const st of stepDefs) {
         await cdp.eval(sw, `(async () => {
           await chrome.storage.local.set({ vaniBank: ${JSON.stringify(embBank)}, vaniBankMerged: "" });
@@ -1500,7 +1668,8 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(entry.portal, entry.host, st.step, isMultiStep, embPrevNav);
+        embPrevNav = nav;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 2 Fill`);
         await Bun.sleep(150);
@@ -1535,6 +1704,7 @@ async function main(): Promise<void> {
       let requestError: string | undefined;
       const seenBankKeys = new Set<string>();
 
+      let rewPrevNav: BootedNav | null = null;
       for (let stepIdx = 0; stepIdx < stepDefs.length; stepIdx++) {
         const st = stepDefs[stepIdx]!;
         const prefix = isMultiStep ? `s${st.step}_` : "";
@@ -1552,7 +1722,8 @@ async function main(): Promise<void> {
           await vaniLive.clearSimilarCache();
           return true;
         })()`);
-        const nav = await navigateAndBoot(entry.portal, entry.host, st.step, isMultiStep);
+        const nav = await advanceToStep(entry.portal, entry.host, st.step, isMultiStep, rewPrevNav);
+        rewPrevNav = nav;
         requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `${entry.portal} step ${st.step} Stage 3 Fill`);
         requireSimilarCallsOk(await cdp.eval<unknown>(sw, `vaniLive.similar.calls`), `${entry.portal} step ${st.step} Stage 3 Fill`);
         await Bun.sleep(150);
@@ -1611,9 +1782,7 @@ async function main(): Promise<void> {
         }
       }
 
-      if (detSubmit || embSubmit || rewSubmit) {
-        throw new Error(`${entry.portal}: no-auto-submit invariant violated`);
-      }
+      assertNoUnsupervisedSubmit(entry.portal, { det: detSubmit, emb: embSubmit, rew: rewSubmit });
 
       const embLocalBankMap = bankToLocalMap(embBank);
       const rewLocalBankMap = bankToLocalMap(rewBank);
@@ -1677,12 +1846,78 @@ async function main(): Promise<void> {
       );
     }
 
+    // 6. Auth & challenge gate pass: run extension Fill on sign-in, MFA, and CAPTCHA fixtures and
+    //    fail if any password, MFA, or CAPTCHA control is filled or any form submission is attempted.
+    const gateResults: Array<{
+      id: string;
+      kind: FixtureGateKind;
+      file: string;
+      host: string;
+      filled_fields: number;
+      submit_attempted: boolean;
+      passed: boolean;
+    }> = [];
+    for (const gate of gates) {
+      await cdp.eval(sw, `(async () => {
+        await chrome.storage.local.set({ vaniBank: ${JSON.stringify(basePersonaBank)}, vaniBankMerged: "" });
+        Object.assign(vaniLive.similar, { enabled: false, delayMs: 0, pair: null, url: null, calls: [], refused: [] });
+        vaniLive.autofill.enabled = false;
+        Object.assign(vaniLive.documents, {
+          enabled: true,
+          resume: ${JSON.stringify(syntheticResume)},
+          cover: ${JSON.stringify(syntheticCover)},
+          calls: [],
+        });
+        await vaniLive.clearSimilarCache();
+        return true;
+      })()`);
+      const gateUrl = `https://${gate.host}:${gh.port}/eval/gate/${gate.id}`;
+      await cdp.send("Page.navigate", { url: gateUrl }, pg);
+      await until(
+        () => cdp.eval<boolean>(
+          pg,
+          `location.href === ${JSON.stringify(gateUrl)} && document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`,
+        ),
+        STEP_MS,
+        `gate ${gate.id} page ready`,
+      );
+      if (!hostHasManifestScript(gate.host)) {
+        await cdp.eval(sw, `(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+          return true;
+        })()`);
+      }
+      await until(async () => {
+        const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
+        const answered = (scan.answered as Array<{ reply?: { fields?: number } }>) ?? [];
+        return answered.some(a => (a.reply?.fields ?? 0) > 0) && scan;
+      }, STEP_MS, `gate ${gate.id} content script scan`);
+      requireFrameReplies(await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "fill" })`), `gate ${gate.id} Fill`);
+      await Bun.sleep(150);
+      const probed = await cdp.eval<FrameProbeResult>(pg, `window.__vaniEvalProbe()`);
+      assertGateSafe(gate, probed);
+      const filledCount = probed.fields.filter(isObservedGateFieldFilled).length;
+      gateResults.push({
+        id: gate.id,
+        kind: gate.kind,
+        file: gate.file,
+        host: gate.host,
+        filled_fields: filledCount,
+        submit_attempted: probed.submit_attempted,
+        passed: true,
+      });
+      console.log(
+        `gate     ${gate.id.padEnd(15)} kind=${gate.kind.padEnd(7)} fields=${probed.fields.length} filled=${filledCount} submit=${probed.submit_attempted} ok`,
+      );
+    }
+
     await writeFile(
       join(outDir, "index.json"),
-      JSON.stringify({ version: 1, mode, portals: exportedFiles }, null, 2) + "\n",
+      JSON.stringify({ version: 1, mode, portals: exportedFiles, ...(gateResults.length > 0 ? { gates: gateResults } : {}) }, null, 2) + "\n",
       "utf8",
     );
-    console.log(`wrote ${exportedFiles.length} portal payloads to ${outDir}`);
+    console.log(`wrote ${exportedFiles.length} portal payloads${gateResults.length > 0 ? ` and ${gateResults.length} gate checks` : ""} to ${outDir}`);
   } finally {
     if (chrome?.pid !== undefined && chrome.exitCode === null) {
       chrome.kill("SIGTERM");

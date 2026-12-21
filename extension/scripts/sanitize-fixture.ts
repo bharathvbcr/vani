@@ -97,9 +97,23 @@ export interface FixtureManifestEntry {
   steps?: FixtureStepEntry[];
 }
 
+export type FixtureGateKind = "signin" | "mfa" | "captcha";
+
+export interface FixtureGateEntry {
+  id: string;
+  kind: FixtureGateKind;
+  file: string;
+  host: string;
+  capturedAt: string;
+  sanitizedBy: string;
+  sourceKind?: FixtureSourceKind;
+  domFingerprint?: string;
+}
+
 export interface FixtureManifest {
   version: number;
   fixtures: FixtureManifestEntry[];
+  gates?: FixtureGateEntry[];
 }
 
 const CHOICE_INPUT_TYPES = new Set(["radio", "checkbox", "submit", "button", "reset", "image"]);
@@ -907,7 +921,11 @@ export async function updateFixtureManifest(
     try {
       const existing = JSON.parse(await readFile(manifestPath, "utf8")) as Partial<FixtureManifest>;
       if (Array.isArray(existing.fixtures)) {
-        manifest = { version: existing.version ?? 1, fixtures: existing.fixtures };
+        manifest = {
+          version: existing.version ?? 1,
+          fixtures: existing.fixtures,
+          ...(Array.isArray(existing.gates) ? { gates: existing.gates } : {}),
+        };
       }
     } catch {
       // Manifest does not exist yet; start a fresh one.
