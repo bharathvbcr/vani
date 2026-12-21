@@ -7,6 +7,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -16,9 +17,16 @@ func (e *env) heldoutExportPath() string {
 	return filepath.Join(e.stateDir, "export", "heldout", "owner_labels.jsonl")
 }
 
-// cmdExport is `vani export heldout` or `vani export posting-fingerprints`.
+// retriageExportPath is where the materialized manual-retriage export goes by
+// default: under Vani's state dir, never overwriting the live store.
+func (e *env) retriageExportPath() string {
+	return filepath.Join(e.stateDir, "export", "retriage", "readings.jsonl")
+}
+
+// cmdExport is `vani export heldout`, `vani export posting-fingerprints`,
+// `vani export pooled-vectors`, or `vani export retriage`.
 func (e *env) cmdExport(args []string) error {
-	const want = "export: want `export heldout`, `export posting-fingerprints` or `export pooled-vectors`"
+	const want = "export: want `export heldout`, `export posting-fingerprints`, `export pooled-vectors` or `export retriage`"
 	if len(args) == 0 {
 		return usagef(want)
 	}
@@ -29,6 +37,8 @@ func (e *env) cmdExport(args []string) error {
 		return e.cmdExportPostingFingerprints(args)
 	case "pooled-vectors":
 		return e.cmdExportPooledVectors(args[1:])
+	case "retriage":
+		return e.cmdExportRetriage(args)
 	default:
 		return usagef(want)
 	}
@@ -138,6 +148,56 @@ type heldoutReply struct {
 	Exported int           `json:"exported"`
 	Missing  []posting.Key `json:"missing"`
 	failure
+}
+
+// retriageExportReply is `vani export retriage --json`.
+type retriageExportReply struct {
+	Path           string `json:"path"`
+	SchemaVersion  string `json:"schema_version"`
+	Exported       int    `json:"exported"`
+	SkippedUnbound int    `json:"skipped_unbound"`
+	failure
+}
+
+// cmdExportRetriage is `vani export retriage [--json] [--out PATH]`. It folds
+// the manual retriage store via manualtriage.Read (removing all cleared keys)
+// and writes only live bound readings in the versioned teacher-compatible
+// `vani-retriage-export.v1` JSONL format.
+func (e *env) cmdExportRetriage(args []string) error {
+	if len(args) == 0 || args[0] != "retriage" {
+		return usagef("export: want `export retriage [--out PATH]`")
+	}
+	fs := e.newFlags("export retriage")
+	out := fs.String("out", "", "output file (default: <state dir>/export/retriage/readings.jsonl)")
+	asJSON := e.jsonFlag(fs, `{"path","schema_version","exported","skipped_unbound"} on stdout`)
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	path := *out
+	if path == "" {
+		path = e.retriageExportPath()
+	}
+	res, err := manualtriage.Export(manualtriage.Dir(e.stateDir))
+	if err != nil {
+		return e.reply(*asJSON, nil, err, nil)
+	}
+	if err := manualtriage.WriteExport(path, res.Data); err != nil {
+		return e.reply(*asJSON, nil, err, nil)
+	}
+	if *asJSON {
+		return e.reply(true, &retriageExportReply{
+			Path:           path,
+			SchemaVersion:  manualtriage.ExportSchemaVersion,
+			Exported:       res.Rows,
+			SkippedUnbound: res.SkippedUnbound,
+		}, nil, nil)
+	}
+	if res.SkippedUnbound > 0 {
+		fmt.Fprintf(e.stdout, "exported %d bound retriage reading(s) (%d unbound skipped) to %s\n", res.Rows, res.SkippedUnbound, path)
+	} else {
+		fmt.Fprintf(e.stdout, "exported %d bound retriage reading(s) to %s\n", res.Rows, path)
+	}
+	return nil
 }
 
 // exportHeldout writes the held-out export for s to path (atomically) and
