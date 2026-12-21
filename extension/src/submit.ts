@@ -942,3 +942,75 @@ export function isNotASubmit(label: string): boolean {
   const t = label.replace(/\s+/g, " ").trim();
   return /^(next|continue|save|review)\b/i.test(t) && !isFinalSubmit(t);
 }
+
+export interface AdvanceGate {
+  /** null when auditForm did not run. That is not a pass. */
+  missed: number | null;
+  /** Labels of controls that match isNotASubmit (and fail isFinalSubmit). */
+  advances: string[];
+  /** Labels of controls that match isFinalSubmit. Any final submit present blocks step advance. */
+  finals: string[];
+  /** Fields the extension wrote. held false means the page no longer has that value. */
+  writes: { label: string; held: boolean }[];
+  /** True when a sign-in, MFA, or CAPTCHA gate is present on the page. */
+  authOrCaptcha?: boolean;
+}
+
+export type AdvanceDecision =
+  | { click: false; code: "audit" | "final_present" | "controls" | "readback" | "manual_gate"; detail: string }
+  | { click: true; label: string };
+
+/**
+ * Pure gate for the explicit user-triggered Next step action. Strictly separate from Fill and
+ * Submit this page: never clicks any final submit control, ambiguous Apply control, or when
+ * required fields are missed, writes did not hold, or an auth/CAPTCHA gate is present.
+ */
+export function decideAdvance(g: AdvanceGate): AdvanceDecision {
+  if (g.authOrCaptcha) {
+    return { click: false, code: "manual_gate", detail: "Sign-in, MFA, or CAPTCHA gate detected. Complete it manually." };
+  }
+  if (g.finals.length > 0) {
+    return { click: false, code: "final_present", detail: "A final Submit control is present. Review and submit yourself." };
+  }
+  if (g.missed === null) {
+    return { click: false, code: "audit", detail: "The form was not checked, so Vani did not advance." };
+  }
+  if (g.missed > 0) {
+    return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
+  }
+  const valid = g.advances.filter(l => isNotASubmit(l) && !isFinalSubmit(l));
+  if (valid.length !== 1) {
+    const which = valid.length === 0 ? "none" : valid.join(", ");
+    return { click: false, code: "controls", detail: `Expected one step-advance control, found ${which}.` };
+  }
+  const bad = g.writes.find(w => !w.held);
+  if (bad) {
+    return { click: false, code: "readback", detail: `A value Vani wrote is no longer in "${bad.label}".` };
+  }
+  return { click: true, label: valid[0]! };
+}
+
+const AUTH_CAPTCHA_SEL = [
+  "input[type='password']",
+  "input[autocomplete='one-time-code']",
+  "iframe[src*='recaptcha']",
+  "iframe[src*='hcaptcha']",
+  "iframe[src*='turnstile']",
+  "[class*='g-recaptcha']",
+  "[class*='h-captcha']",
+  "[data-sitekey]",
+].join(", ");
+
+/** Bounded local check for sign-in, MFA, or CAPTCHA gates that require manual user action. */
+export function hasAuthOrCaptchaGate(roots: readonly ParentNode[]): boolean {
+  for (const root of roots) {
+    try {
+      if (typeof root.querySelector === "function" && root.querySelector(AUTH_CAPTCHA_SEL) !== null) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid roots in minimal test environments.
+    }
+  }
+  return false;
+}

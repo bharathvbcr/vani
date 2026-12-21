@@ -1236,6 +1236,7 @@ export interface PanelOptions {
   onClear: () => void;
   onSuggest: () => void;
   onReview: () => void;
+  onAdvance?: () => void;
   onUndo: () => void;
   onMinimize?: (minimized: boolean) => void;
   onClose: () => void;
@@ -1263,6 +1264,7 @@ export interface PanelHandle {
   clear: HTMLButtonElement;
   suggest: HTMLButtonElement;
   review: HTMLButtonElement;
+  advance: HTMLButtonElement;
   undo: HTMLButtonElement;
   minimize: HTMLButtonElement;
   close: HTMLButtonElement;
@@ -1270,6 +1272,7 @@ export interface PanelHandle {
   /** Two lines, in the role=status region; the title never carries status. */
   setStatus(main: string, sub?: string): void;
   setUndo(visible: boolean): void;
+  setAdvance(visible: boolean, label?: string): void;
   setMinimized(min: boolean): void;
   setBusy(busy: boolean): void;
   setPortal(portal: { text: string; tone?: BadgeTone } | null): void;
@@ -1348,15 +1351,18 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   row1.append(fill, save, clear);
   const suggest = button(doc, "sm accent", "Suggest", o.onSuggest);
   const review = button(doc, "sm", "Review", o.onReview);
+  const advance = button(doc, "sm", "Next step", o.onAdvance ?? (() => {}), trusted);
+  advance.setAttribute("title", "Advance to the next application step (never clicks final Submit)");
+  setHidden(advance, true);
   const row2 = make(doc, "div", "row");
-  row2.append(suggest, review);
+  row2.append(suggest, review, advance);
   body.append(status, row1, row2);
 
   const board = o.board ? boardCard(doc, o.board) : null;
   if (board) body.append(board.el);
   el.append(head, body);
 
-  const actionButtons = [fill, quickFill, save, clear, suggest, review];
+  const actionButtons = [fill, quickFill, save, clear, suggest, review, advance];
   let minimized = false;
   const setMinimized = (m: boolean): void => {
     minimized = m;
@@ -1391,12 +1397,16 @@ export function panel(doc: Document, o: PanelOptions): PanelHandle {
   });
 
   const handle: PanelHandle = {
-    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, undo, minimize: min, close, board,
+    el, dragHandle, move, fill, quickFill, save, clear, suggest, review, advance, undo, minimize: min, close, board,
     setStatus(m, s) {
       main.textContent = clip(m);
       subText.textContent = clip(s ?? "");
     },
     setUndo(visible) { setHidden(undo, !visible); },
+    setAdvance(visible, label) {
+      if (label) advance.textContent = clip(label, 32);
+      setHidden(advance, !visible);
+    },
     setMinimized,
     setBusy(busy) {
       for (const b of actionButtons) {
