@@ -251,6 +251,43 @@ func metadataProvider(name string) llm.Provider {
 	}
 }
 
+// sharedProvider returns the process/run's shared metered llm.Provider for
+// today's UTC budget ledger path, building it once on first use so parallel
+// callers (such as triage fallback and escalation) cannot open two ledgers on
+// the same file and double-spend.
+func (w *wired) sharedProvider(ctx context.Context) (llm.Provider, error) {
+	path := w.budgetLedgerPath()
+	w.mu.Lock()
+	if w.meteredProvider != nil && w.providerPath == path {
+		p := w.meteredProvider
+		w.mu.Unlock()
+		return p, nil
+	}
+	w.mu.Unlock()
+
+	w.providerLoad.Lock()
+	defer w.providerLoad.Unlock()
+
+	path = w.budgetLedgerPath()
+	w.mu.Lock()
+	if w.meteredProvider != nil && w.providerPath == path {
+		p := w.meteredProvider
+		w.mu.Unlock()
+		return p, nil
+	}
+	w.mu.Unlock()
+
+	p, err := w.provider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	w.providerPath = path
+	w.meteredProvider = p
+	w.mu.Unlock()
+	return p, nil
+}
+
 // pricedProvider meters the adapter at the configured prices for the configured
 // model (the operator's conservative figures, which win over any table the
 // adapter publishes) and at the adapter's table for any other model (pricing.go).

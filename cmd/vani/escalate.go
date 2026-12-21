@@ -8,7 +8,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
@@ -21,25 +21,64 @@ import (
 // gives an escalation's disagreement on it, so the two cannot drift.
 const escalateName = jobinsight.ShadowEscalate
 
-// escalateBackend is the Stage 2 escalation tier's backend: the Claude model
-// llm.triage_model (llm.model when empty) behind errorLogged, so its calls,
-// readings and errors land in the run's backend_stats under "escalate" and a
-// dead tier trips the same breaker as any backend.
-//
-// It is built on p, the run's single metered provider, never a second
-// w.provider(): that opens the day's budget ledger again, and two ledgers on
-// one file would each bound only themselves. With one provider the llm
-// daily_usd cap bounds every LLM token this run spends. It returns nil when
-// decide.escalate is off.
-func (w *wired) escalateBackend(p llm.Provider) (decide.Backend, error) {
+// escalateRouter builds the escalation tier's *decide.Router through the
+// central factory. When p is non-nil it routes to the metered LLM provider
+// (never opening a second budget ledger); callers may also supply a secondary
+// decision model via escalateProfile. It returns nil when decide.escalate is off.
+func (w *wired) escalateRouter(ctx context.Context, p llm.Provider, d egress.Doer) (*decide.Router, error) {
 	if !w.cfg.Decide.EscalateEnabled() {
 		return nil, nil
 	}
-	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.escalateModel(), Name: escalateName})
+	if p == nil {
+		return nil, nil
+	}
+	prof := w.escalateProfile(p, d)
+	rt, err := w.buildDecisionRouter(ctx, prof)
 	if err != nil {
 		return nil, fmt.Errorf("escalate backend: %w", err)
 	}
-	return logErrors(lb, w.warnf, w.backendErrs), nil
+	return rt, nil
+}
+
+// escalateProfile builds the declarative profile for low-confidence escalation.
+// By default it targets the metered LLM tier on p; if p is nil and a secondary
+// decision model is requested, it can target tierDecision under the shared cap.
+func (w *wired) escalateProfile(p llm.Provider, d egress.Doer) decisionProfile {
+	if p != nil {
+		return decisionProfile{
+			Name:              "escalate",
+			Tiers:             []decisionTier{tierLLM},
+			Provider:          p,
+			LLMModel:          w.escalateModel(),
+			LLMName:           escalateName,
+			LogErrors:         true,
+			RecordBackendErrs: true,
+		}
+	}
+	return decisionProfile{
+		Name:              "escalate",
+		Tiers:             []decisionTier{tierDecision},
+		Descriptions:      triageDescriptions(w.cfg.Decide),
+		Instructions:      triageInstructions(w.cfg.Decide),
+		Doer:              d,
+		LogErrors:         true,
+		RecordBackendErrs: true,
+	}
+}
+
+// escalating is the Decider the triager asks: router itself unless
+// decide.escalate is on, so a disabled run is exactly the plain router.
+func (w *wired) escalating(router decide.Decider, esc decide.Decider) decide.Decider {
+	if !w.cfg.Decide.EscalateEnabled() {
+		return router
+	}
+	if esc == nil {
+		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
+		w.warnf("%s", msg)
+		w.noteShadow(msg)
+		return router
+	}
+	return newEscalator(router, esc, w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
 }
 
 // escalateModel is the model the escalation tier asks: llm.triage_model, or

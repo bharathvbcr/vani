@@ -87,17 +87,25 @@ func teacherWorstNano(p budget.Prices, q decide.Question) int64 {
 
 // The seams tests replace.
 var (
-	// teacherDecider builds the decider that asks the model.
+	// teacherDecider builds the decider that asks the model through the central
+	// router factory, supporting both LLM reference runs and configured decision
+	// model evaluation runs.
 	teacherDecider = func(ctx context.Context, w *wired, model string) (decide.Decider, error) {
-		p, err := w.provider(ctx)
-		if err != nil {
-			return nil, err
+		if w.cfg.DecisionConfigured() && (model == w.cfg.Decide.DecisionModel() || model == w.cfg.Decide.DecisionName()) {
+			return w.buildDecisionRouter(ctx, decisionProfile{
+				Name:         "teacher-decision",
+				Tiers:        []decisionTier{tierDecision},
+				Descriptions: triageDescriptions(w.cfg.Decide),
+				Instructions: triageInstructions(w.cfg.Decide),
+				LogErrors:    true,
+			})
 		}
-		lb, err := llmbackend.New(p, llmbackend.Config{Model: model})
-		if err != nil {
-			return nil, fmt.Errorf("llm backend: %w", err)
-		}
-		return lb, nil
+		return w.buildDecisionRouter(ctx, decisionProfile{
+			Name:      "teacher",
+			Tiers:     []decisionTier{tierLLM},
+			LLMModel:  model,
+			LogErrors: true,
+		})
 	}
 	// teacherSpent reads the day's committed llm spend (nano-USD) from the
 	// budget ledger at path, which every llm call is metered into: everything

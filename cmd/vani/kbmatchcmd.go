@@ -26,7 +26,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/semantic"
 	"github.com/bharathvbcr/Vani/internal/track"
 	"github.com/bharathvbcr/decide"
-	"github.com/bharathvbcr/decide/jev"
 )
 
 // `vani kbmatch` asks a model, for the postings that lead the Jobs list, whether
@@ -73,38 +72,27 @@ var (
 		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 	// kbmatchDecider builds the decision chain for backend (config.KBMatchLLM or
-	// config.KBMatchOpenRouter).
+	// config.KBMatchOpenRouter) through the central router factory.
 	kbmatchDecider = func(ctx context.Context, w *wired, backend string) (decide.Decider, error) {
 		switch backend {
 		case config.KBMatchLLM:
-			p, err := kbmatchProvider(ctx, w)
-			if err != nil {
-				return nil, err
-			}
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.KBMatchModel()})
-			if err != nil {
-				return nil, fmt.Errorf("llm backend: %w", err)
-			}
-			return decide.NewRouter(logErrors(lb, w.warnf, nil)), nil
+			return w.buildDecisionRouter(ctx, decisionProfile{
+				Name:         "kbmatch-llm",
+				Tiers:        []decisionTier{tierLLM},
+				ProviderFunc: kbmatchProvider,
+				LLMModel:     w.cfg.KBMatchModel(),
+				LogErrors:    true,
+			})
 		case config.KBMatchOpenRouter:
-			spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
-			if err != nil {
-				return nil, fmt.Errorf("openrouter budget: %w", err)
-			}
-			d, err := kbmatchDoer(w.cfg)
-			if err != nil {
-				return nil, err
-			}
-			jb, err := w.decisionBackend(ctx, jev.Config{
+			return w.buildDecisionRouter(ctx, decisionProfile{
+				Name:         "kbmatch-decision",
+				Tiers:        []decisionTier{tierDecision},
 				Descriptions: kbmatch.Descriptions(),
 				Instructions: kbmatch.Instructions(),
-				Spend:        spend,
-				SpendKey:     openRouterSpendKey,
-			}, kbmatchEndpoint, d)
-			if err != nil {
-				return nil, fmt.Errorf("decision model: %w", err)
-			}
-			return decide.NewRouter(logErrors(jb, w.warnf, nil)), nil
+				Endpoint:     kbmatchEndpoint,
+				DoerFunc:     kbmatchDoer,
+				LogErrors:    true,
+			})
 		}
 		return nil, fmt.Errorf("kbmatch: unknown backend %q", backend)
 	}
