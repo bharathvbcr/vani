@@ -1,0 +1,146 @@
+# Unified required status check (`ci-gate`) for pull requests and GitHub Merge Queue groups.
+# Evaluates changed paths once on ubuntu-latest, invokes only affected reusable workflows
+# (skipping macos-swift-ci when no macos/** or bootstrap/test files change), and publishes
+# one final `ci-gate` summary job for branch protection / repository rulesets.
+name: ci-gate
+
+on:
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      extension_ci: ${{ steps.filter.outputs.extension_ci }}
+      fresh_install: ${{ steps.filter.outputs.fresh_install }}
+      go_quality: ${{ steps.filter.outputs.go_quality }}
+      macos_swift_ci: ${{ steps.filter.outputs.macos_swift_ci }}
+      security: ${{ steps.filter.outputs.security }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify path filter self-tests
+        run: node --test scripts/ci-gate-paths.test.mjs
+
+      - name: Evaluate changed paths
+        id: filter
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MG_BASE_SHA: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "merge_group" ]; then
+            BASE_SHA="$MG_BASE_SHA"
+          else
+            BASE_SHA="$PR_BASE_SHA"
+          fi
+          if [ -z "$BASE_SHA" ]; then
+            echo "Could not determine base SHA for event '$EVENT_NAME'" >&2
+            exit 1
+          fi
+          git cat-file -e "${BASE_SHA}^{commit}"
+          echo "Comparing ${BASE_SHA}..HEAD"
+          git diff --name-only "$BASE_SHA" HEAD | tee /tmp/ci-gate-changed-files.txt
+          node scripts/ci-gate-paths.mjs --github-output "$GITHUB_OUTPUT" < /tmp/ci-gate-changed-files.txt
+
+  extension-ci:
+    needs: changes
+    if: needs.changes.outputs.extension_ci == 'true'
+    uses: ./.github/workflows/extension-ci.yml
+
+  fresh-install:
+    needs: changes
+    if: needs.changes.outputs.fresh_install == 'true'
+    uses: ./.github/workflows/fresh-install.yml
+
+  go-quality:
+    needs: changes
+    if: needs.changes.outputs.go_quality == 'true'
+    uses: ./.github/workflows/go-quality.yml
+
+  macos-swift-ci:
+    needs: changes
+    if: needs.changes.outputs.macos_swift_ci == 'true'
+    uses: ./.github/workflows/macos-swift-ci.yml
+
+  security:
+    needs: changes
+    if: needs.changes.outputs.security == 'true'
+    uses: ./.github/workflows/security.yml
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - changes
+      - extension-ci
+      - fresh-install
+      - go-quality
+      - macos-swift-ci
+      - security
+    steps:
+      - name: Evaluate CI gate results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          EXTENSION_CI_RESULT: ${{ needs.extension-ci.result }}
+          FRESH_INSTALL_RESULT: ${{ needs.fresh-install.result }}
+          GO_QUALITY_RESULT: ${{ needs.go-quality.result }}
+          MACOS_SWIFT_CI_RESULT: ${{ needs.macos-swift-ci.result }}
+          SECURITY_RESULT: ${{ needs.security.result }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## CI Gate Summary"
+            echo ""
+            echo "| Check | Result |"
+            echo "| --- | --- |"
+            echo "| changes | \`${CHANGES_RESULT}\` |"
+            echo "| extension-ci | \`${EXTENSION_CI_RESULT}\` |"
+            echo "| fresh-install | \`${FRESH_INSTALL_RESULT}\` |"
+            echo "| go-quality | \`${GO_QUALITY_RESULT}\` |"
+            echo "| macos-swift-ci | \`${MACOS_SWIFT_CI_RESULT}\` |"
+            echo "| security | \`${SECURITY_RESULT}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          failed=0
+          if [ "$CHANGES_RESULT" != "success" ]; then
+            echo "ci-gate FAILED: changes job result is '${CHANGES_RESULT}'" >&2
+            failed=1
+          fi
+
+          for pair in \
+            "extension-ci:${EXTENSION_CI_RESULT}" \
+            "fresh-install:${FRESH_INSTALL_RESULT}" \
+            "go-quality:${GO_QUALITY_RESULT}" \
+            "macos-swift-ci:${MACOS_SWIFT_CI_RESULT}" \
+            "security:${SECURITY_RESULT}"; do
+            name="${pair%%:*}"
+            result="${pair#*:}"
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "ci-gate FAILED: ${name} result is '${result}'" >&2
+                failed=1
+                ;;
+            esac
+          done
+
+          if [ "$failed" -ne 0 ]; then
+            exit 1
+          fi
+          echo "ci-gate: ok"
