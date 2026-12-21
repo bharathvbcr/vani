@@ -40,8 +40,10 @@ func storeMarshalling(t *testing.T, path string, want int) *Store {
 	if step > maxKeyBytes-1 {
 		t.Fatalf("setup: step %d", step)
 	}
-	for n := (want - 50000) / step; i < n; {
-		put()
+	if target := 1 + (want-one-t0)/step; target > i {
+		for i < target {
+			put()
+		}
 	}
 	for {
 		x := want - marshalLen(s) - t0 + 1

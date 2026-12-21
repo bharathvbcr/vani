@@ -94,7 +94,9 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           go test -p "$VANI_TEST_GO_P" -timeout 15m -count=1 -race \
+            ./cmd/vani \
             ./internal/daemon \
+            ./internal/draft \
             ./internal/pipeline \
             ./internal/localserver \
             ./internal/kbsync \
