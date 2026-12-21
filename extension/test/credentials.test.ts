@@ -702,3 +702,36 @@ describe("outbound scrubbing after a service-worker restart", () => {
     expect(passwords(await creds.hydrateActiveSecrets())).toEqual([PASS_A, PASS_B]);
   });
 });
+
+describe("reset discards a legacy store whose passphrase is lost", () => {
+  test("in the browser, reset removes the current and legacy stores", async () => {
+    const local = memLocal({ [LEGACY_SIGNIN_CREDS_KEY]: { v: 1 }, vaniSigninRevoked: true });
+    const session = memSession({ vaniSigninSessionKey: { keyB64: "" } });
+    const creds = createCredentialStore({ storageMode: async () => "browser", nativeCall: async () => ({}), local, session, iterations: 1_000 });
+    await creds.unlock(PHRASE);
+    await creds.reset();
+    expect(local.data).toEqual({});
+    expect(session.data).toEqual({});
+    expect(await creds.status()).toEqual({ mode: "browser", locked: true, initialized: false, migrationPending: false });
+  });
+
+  test("with the Mac app, reset removes only the browser copies and sends the Keychain nothing", async () => {
+    const f = await macFixture({ held: [[ORIGIN_A, PASS_A]], legacy: [[ORIGIN_B, PASS_B]], legacyPhrase: LEGACY_PHRASE });
+    await f.creds.reset();
+    expect(f.local.data[LEGACY_SIGNIN_CREDS_KEY]).toBeUndefined();
+    expect((await f.creds.status()).migrationPending).toBe(false);
+    expect(f.ops).toEqual([]);
+    expect([...f.keychain]).toEqual([[ORIGIN_A, PASS_A]]);
+  });
+
+  test("a legacy store that could not be removed is not reported as reset", async () => {
+    const local = memLocal({ [LEGACY_SIGNIN_CREDS_KEY]: { v: 1 } });
+    const remove = local.remove;
+    local.remove = async k => {
+      if (k === LEGACY_SIGNIN_CREDS_KEY) throw new Error("storage unavailable");
+      return remove(k);
+    };
+    const creds = createCredentialStore({ storageMode: async () => "browser", nativeCall: async () => ({}), local, session: memSession() });
+    await expect(creds.reset()).rejects.toThrow("storage unavailable");
+  });
+});

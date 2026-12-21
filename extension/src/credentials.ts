@@ -196,6 +196,7 @@ export interface CredentialStore {
   status(): Promise<CredentialStoreStatus>;
   unlock(passphrase: string): Promise<void>;
   lock(): Promise<void>;
+  /** Delete the browser-held sign-in stores, current and legacy. Only on the user's explicit Reset. */
   reset(): Promise<void>;
   put(origin: string, username: string, password: string): Promise<{ origin: string; updatedAt: string }>;
   get(origin: string): Promise<CredentialRecord | null>;
@@ -349,7 +350,8 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
   }
 
   async function clearLegacySignInArtifacts(): Promise<void> {
-    await local.remove(LEGACY_SIGNIN_CREDS_KEY).catch(() => undefined);
+    // Not caught: a store that is still there must not read as migrated or reset.
+    await local.remove(LEGACY_SIGNIN_CREDS_KEY);
     await local.remove(LEGACY_SIGNIN_REVOKED_KEY).catch(() => undefined);
     if (!session) return;
     try {
@@ -422,12 +424,12 @@ export function createCredentialStore(opts: CredentialStoreOptions): CredentialS
       return serialize(() => clearSessionKey());
     },
 
+    // Discards what this browser holds, the legacy store included (there is no recovering a forgotten
+    // passphrase). Keychain entries are never touched, so this applies with the Mac app too.
     async reset(): Promise<void> {
       return serialize(async () => {
-        if ((await storageMode()) === "mac-app") {
-          throw new Error("Browser credential reset applies only when credentials are stored in this browser.");
-        }
         await local.remove(CREDENTIALS_KEY);
+        await clearLegacySignInArtifacts();
         await clearSessionKey().catch(() => undefined);
       });
     },
