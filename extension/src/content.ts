@@ -2764,15 +2764,15 @@ async function runSignInAction(): Promise<void> {
   }
   signInPillH.setBusy(true);
   try {
-    const r = await send<{ state?: string; username?: string; password?: string; error?: string }>({ type: "signInFill" });
+    const r = await send<{ found?: boolean; username?: string; password?: string; error?: string; code?: string }>({ type: "credGet" });
     if (!signInPillH) return;
-    if (r?.state === "locked") {
+    if (r?.code === "vault_locked") {
       signInPillState = { kind: "locked" };
       signInPillH.setState(signInPillState);
       signInPillH.setNote("Open the Vani popup to unlock sign-in credentials.");
       return;
     }
-    if (r?.state === "ready" && typeof r.username === "string" && typeof r.password === "string") {
+    if (r?.found === true && typeof r.username === "string" && typeof r.password === "string") {
       const filled = fillLoginForm(match, { username: r.username, password: r.password });
       signInPillH.setNote(filled.filledCount > 0 ? "Filled sign-in fields. Review and sign in." : "Could not write to sign-in fields.");
       return;
@@ -2786,6 +2786,10 @@ async function runSignInAction(): Promise<void> {
 }
 
 async function syncSignInPill(disabled: boolean): Promise<void> {
+  if (window !== window.top) {
+    removeSignInPill();
+    return;
+  }
   const href = location.href;
   if (disabled || signInDismissedHref === href) {
     removeSignInPill();
@@ -2799,7 +2803,7 @@ async function syncSignInPill(disabled: boolean): Promise<void> {
   const seq = ++signInCheckSeq;
   let r: { state?: string; username?: string } | undefined;
   try {
-    r = await send<{ state?: string; username?: string }>({ type: "signInStatus" });
+    r = await send<{ state?: string; username?: string }>({ type: "credCheck" });
   } catch {
     return;
   }

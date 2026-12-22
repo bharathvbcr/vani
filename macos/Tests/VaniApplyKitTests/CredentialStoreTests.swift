@@ -114,6 +114,12 @@ final class CredentialStoreTests: XCTestCase {
 
         let list1 = NativeProtocol.handle(["op": "credListOrigins"], store: bankStore, source: .safari, credentials: credStore)
         XCTAssertEqual(list1["origins"] as? [String], ["https://acme.myworkdayjobs.com"])
+        let items1 = try XCTUnwrap(list1["items"] as? [[String: Any]])
+        XCTAssertEqual(items1.count, 1)
+        XCTAssertEqual(items1[0]["origin"] as? String, "https://acme.myworkdayjobs.com")
+        XCTAssertEqual(items1[0]["username"] as? String, "candidate@example.test")
+        XCTAssertNil(items1[0]["password"])
+        XCTAssertFalse((items1[0]["updatedAt"] as? String ?? "").isEmpty)
 
         // Delete removes item.
         let del = NativeProtocol.handle(
