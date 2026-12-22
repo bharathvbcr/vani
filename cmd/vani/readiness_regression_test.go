@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
@@ -15,8 +16,11 @@ import (
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
 
-// Regression test: a configured backend with zero judged postings ("d1-3-ultra"
-// from default config) must appear in `vani rankfit --dry-run` with 0/100
+// defaultBackend is the name the default config's decision model answers under.
+func defaultBackend() string { return config.Default().Decide.DecisionName() }
+
+// Regression test: a configured backend with zero judged postings (the default
+// config's decision model) must appear in `vani rankfit --dry-run` with 0/100
 // (deficit 100) rather than being hidden.
 func TestRankfitDryRunShowsZeroLabelConfiguredBackend(t *testing.T) {
 	_, stateDir := setup(t)
@@ -24,11 +28,11 @@ func TestRankfitDryRunShowsZeroLabelConfiguredBackend(t *testing.T) {
 	seedEval(t, stateDir, 10)
 
 	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
-	if !strings.Contains(o, "d1-3-ultra") {
-		t.Fatalf("configured zero-label backend d1-3-ultra missing from rankfit --dry-run:\n%s", o)
+	if !strings.Contains(o, defaultBackend()) {
+		t.Fatalf("configured zero-label backend %s missing from rankfit --dry-run:\n%s", defaultBackend(), o)
 	}
 	if !strings.Contains(o, "0/100") && !strings.Contains(o, "0 of 100") {
-		t.Fatalf("expected 0/100 or 0 of 100 deficit for d1-3-ultra:\n%s", o)
+		t.Fatalf("expected 0/100 or 0 of 100 deficit for %s:\n%s", defaultBackend(), o)
 	}
 	for _, sl := range jdtriage.AllSlots() {
 		want := fmt.Sprintf("slot %s: 0/100 judged postings (would refuse: 0/100, deficit 100)", sl.Name)
@@ -142,7 +146,7 @@ func TestSharedReadinessConsistentAcrossCLI(t *testing.T) {
 		"relevance": relText,
 		"audit":     audText,
 	} {
-		for _, frag := range []string{"4/150", "d1-3-ultra", "d1-ultra", "45/100"} {
+		for _, frag := range []string{"4/150", defaultBackend(), "d1-3-ultra", "d1-ultra", "45/100"} {
 			if !strings.Contains(out, frag) {
 				t.Errorf("%s text output missing %q:\n%s", name, frag, out)
 			}
@@ -154,7 +158,7 @@ func TestSharedReadinessConsistentAcrossCLI(t *testing.T) {
 	if !strings.Contains(blindText, "readiness (blind): weight fit 4/150 usable audit judgments (deficit 146)") {
 		t.Errorf("audit --blind text missing blind weight-fit readiness:\n%s", blindText)
 	}
-	for _, forbidden := range []string{"d1-3-ultra", "d1-ultra", "jev", "role_fit", "work_mode", "sponsorship", "seniority", "domain_fit"} {
+	for _, forbidden := range []string{defaultBackend(), "d1-3-ultra", "d1-ultra", "jev", "role_fit", "work_mode", "sponsorship", "seniority", "domain_fit"} {
 		if strings.Contains(blindText, forbidden) {
 			t.Errorf("audit --blind text leaked %q:\n%s", forbidden, blindText)
 		}
@@ -169,7 +173,7 @@ func TestSharedReadinessConsistentAcrossCLI(t *testing.T) {
 	if blindReply.Readiness.WeightFit != want.WeightFit {
 		t.Errorf("audit --blind --json weight_fit = %+v, want %+v", blindReply.Readiness.WeightFit, want.WeightFit)
 	}
-	for _, forbidden := range []string{"d1-3-ultra", "d1-ultra", "role_fit", "work_mode", "legacy_primary"} {
+	for _, forbidden := range []string{defaultBackend(), "d1-3-ultra", "d1-ultra", "role_fit", "work_mode", "legacy_primary"} {
 		if strings.Contains(blindJSON, forbidden) {
 			t.Errorf("audit --blind --json raw output leaked %q:\n%s", forbidden, blindJSON)
 		}

@@ -107,7 +107,7 @@ func TestRankfitDryRunPrintsCounts(t *testing.T) {
 	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
 	for _, want := range []string{
 		"legacy primary readings normalized (jev -> d1-ultra): 23",
-		"platt d1-3-ultra: 0 judged postings (would refuse: 0 of 100, deficit 100)",
+		"platt " + defaultBackend() + ": 0 judged postings (would refuse: 0 of 100, deficit 100)",
 		"platt d1-ultra: 45 judged postings (would refuse: 45 of 100, deficit 55)",
 		"slot work_mode: 45/100 judged postings (would refuse: 45/100, deficit 55)",
 		"weight fit: 0 usable audit judgments (would refuse: 0 of 150, deficit 150)",
