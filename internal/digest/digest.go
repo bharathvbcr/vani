@@ -124,49 +124,6 @@ type Options struct {
 	// the ledger records, marks, and digest date.
 	RankContext *jobinsight.RankContext
 
-	// Semantic returns a role's calibrated 0-1 similarity to the knowledge
-	// base, or false when none is cached for it (the ranker then takes its
-	// prior: unknown is never scored as 0). Nil means no embeddings.
-	Semantic func(r ledger.Record) (float64, bool)
-	// Rules demote a kept role whose triage reading matches one (drop rules
-	// it passed under their threshold, and rank penalties); TitleRank is the
-	// title signals' Rank, nil for none. The same as `vani jobs` applies.
-	Rules     []jobinsight.DropRule
-	TitleRank func(title string) int
-	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
-	// target summary is configured and the distinct boilerplate-stripped target
-	// terms a posting's title and further body name. Zero values leave the
-	// keyword part unknown (its prior).
-	Target bool
-	Hits   func(r ledger.Record) (title, body int)
-	// BelowStaff is jobinsight.RankContext.BelowStaff: the seniority level r's
-	// stated years imply when a staff reading is contradicted by them, read from
-	// stored job facts when r's body is evicted or expyears.BelowStaff otherwise.
-	BelowStaff func(r ledger.Record) (string, bool)
-	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
-	// postings are not aged.
-	AgeNeutral map[string]bool
-	// KBMatch is jobinsight.RankContext.KBMatch: the language model's read of a
-	// role's work, where it was asked.
-	KBMatch func(r ledger.Record) (jobinsight.Slot, bool)
-
-	// Manual is jobinsight.RankContext.Manual: the owner's current manual
-	// readings, which outrank the primary's and the escalation's.
-	Manual func(r ledger.Record, slot string) (string, bool)
-
-	// EscalateBelowP is jobinsight.RankContext.EscalateBelowP: the escalation
-	// threshold under which a slot is ranked on the escalation tier's reading; 0
-	// ranks on the primary's alone.
-	EscalateBelowP float64
-
-	// HalfLifeDays is jobinsight.RankContext.HalfLifeDays: the age that halves
-	// the freshness bonus, as `vani jobs --half-life`. Outside (0, MaxHalfLifeDays]
-	// means the default.
-	HalfLifeDays float64
-	// Weights is jobinsight.RankContext.Weights: the fitted rank weights, nil
-	// for the hand weights.
-	Weights *jobinsight.Weights
-
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
 	Quiet *Quiet
@@ -291,11 +248,6 @@ func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time,
 		rc.Company = c.Company
 		rc.Marks = c.Marks
 		c = rc
-	} else {
-		c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
-		c.Target, c.Hits = o.Target, o.Hits
-		c.BelowStaff = o.BelowStaff
-		c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
 	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
@@ -325,7 +277,7 @@ func selectWith(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, 
 	stale := 0
 	for _, r := range recs {
 		if (r.Status == posting.Explained || r.Status == posting.Unsure) && Listable(m[r.Key]) && pipeline.IsActiveForSurface(r, vis) {
-			if topOpenTooOld(r, vis.Now, maxAge, ageNeutral) {
+			if newRoleTooOld(r, vis.Now, maxAge, ageNeutral) {
 				stale++
 				continue
 			}
@@ -344,8 +296,13 @@ func (o Options) newRolesMaxAge() time.Duration {
 	return o.TopOpenMaxAge
 }
 
-// newRoleTooOld is topOpenTooOld for a new role, except that an undated
-// posting (aged from FirstSeen) from an AgeNeutral employer is never too old.
+// newRoleTooOld reports whether r is older than maxAge at now
+// (pipeline.NewRoleTooOld), measured from the date ranking reads
+// (jobinsight.FreshAge: a plausible PostedAt, never later than FirstSeen, else
+// FirstSeen), so a placeholder PostedAt (1970) or a board's refreshed PostedAt
+// on an old repost cannot move a posting's age. An undated posting (aged from
+// FirstSeen) from an AgeNeutral employer is never too old, and a zero or future
+// reference fails safe and returns false.
 func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
 	return pipeline.NewRoleTooOld(r, now, maxAge, ageNeutral)
 }
@@ -365,13 +322,11 @@ func formatAgeCap(d time.Duration) string {
 	return d.String()
 }
 
-// topOpenTooOld reports whether r is older than maxAge at now, measured from
-// the date ranking reads (jobinsight.FreshAge: a plausible PostedAt, never
-// later than FirstSeen, else FirstSeen), so a placeholder PostedAt (1970) or a
-// board's refreshed PostedAt on an old repost cannot move a posting's age. A
-// zero or future reference fails safe and returns false.
-func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
-	return pipeline.PostingTooOld(r, now, maxAge)
+// excludedDrop reports whether a user exclusion dropped r, by ApplyExclusions or
+// at triage (which records only the exclude backend).
+func excludedDrop(r ledger.Record) bool {
+	_, ok := eval.ExclusionDropClass(r)
+	return ok
 }
 
 // topOpen is up to n roles already digested, still listed, verified active,
@@ -416,7 +371,7 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 // under Saved), verified active, within maxAge (Top open's cap, with undated
 // postings from AgeNeutral employers exempt: a role older than that is likely
 // filled, and its p_select counts only the roles inside it), not hard-excluded
-// (pipeline.Excluded), and none in skip, each pool ordered by a hash of the
+// (excludedDrop), and none in skip, each pool ordered by a hash of the
 // date and the key: random to the ranking, the same for a given day.
 func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []explored {
 	var fold, drop []ledger.Record
@@ -424,7 +379,7 @@ func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time,
 		switch {
 		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && !pipeline.Excluded(r) && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
+		case r.Status == posting.Dropped && !excludedDrop(r) && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			drop = append(drop, r)
 		}
 	}
@@ -651,7 +606,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnranked)
 		}
 	}
-	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge, o.AgeNeutral)
+	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge, sc.c.AgeNeutral)
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
@@ -665,7 +620,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range top {
 		skip[r.Key] = true
 	}
-	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge, o.AgeNeutral); len(ex) > 0 {
+	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge, sc.c.AgeNeutral); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
 		b.WriteString("Picked at random from roles ranked lower and roles that were dropped, so Vani can learn what it misses. Judge one with `vani audit answer --key KEY --verdict yes|maybe|no --source STRATUM --p-select P`, using the stratum and p_select on its row.\n\n")
 		for _, x := range ex {

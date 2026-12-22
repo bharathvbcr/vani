@@ -137,9 +137,9 @@ func TestOfflineEvalHarnessGate(t *testing.T) {
 			t.Errorf("scorecard missing required metric %q", req)
 		}
 	}
-	md := sc.Markdown()
+	scMD := sc.Markdown()
 	for _, col := range []string{"| 95% CI |", "| SampleN |"} {
-		if !strings.Contains(md, col) {
+		if !strings.Contains(scMD, col) {
 			t.Errorf("Scorecard.Markdown() missing %q column", col)
 		}
 	}

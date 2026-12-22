@@ -273,6 +273,7 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	desc := map[string]map[string]string{contacts.Slot: contacts.Descriptions}
 	rt, err := w.buildDecisionRouter(ctx, decisionProfile{
 		Name:             "contacts",
+		Workflow:         config.WorkflowContacts,
 		Tiers:            []decisionTier{tierFM, tierDecision},
 		Descriptions:     desc,
 		Endpoint:         contactsDecisionEndpoint,
@@ -286,12 +287,13 @@ func (e *env) contactModels(ctx context.Context) (contacts.Asker, contacts.Asker
 	}
 	var claude contacts.Asker
 	claudeRT, err := w.buildDecisionRouter(ctx, decisionProfile{
-		Name:     "contacts-llm",
-		Tiers:    []decisionTier{tierLLM},
-		LLMModel: w.cfg.LLM.EffectiveTriageModel(),
+		Name:            "contacts-llm",
+		Workflow:        config.WorkflowContacts,
+		Tiers:           []decisionTier{tierLLM},
+		AllowNoneOption: true,
 	})
 	if err != nil {
-		w.warnf("contacts: claude is not available: %v", err)
+		w.warnf("contacts: llm provider is not available: %v", err)
 	} else {
 		claude = slotAsker{claudeRT}
 	}

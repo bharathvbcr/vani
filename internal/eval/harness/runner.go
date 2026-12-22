@@ -1108,7 +1108,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// TopOpen by sorting the eligible Digested pool by ComparePriority instead
 	// of CompareRelevance.
 	if runOpts.SimulateTopOpenAgeDecay {
-		topOpenShown = buildAgeDecayedTopOpen(g.recs, g.marksMap, rc, opts.Companies, min(opts.TopOpen, digest.MaxTopOpen), vis, opts.TopOpenMaxAge, opts.AgeNeutral)
+		topOpenShown = buildAgeDecayedTopOpen(g.recs, g.marksMap, rc, opts.Companies, min(opts.TopOpen, digest.MaxTopOpen), vis, opts.TopOpenMaxAge, rc.AgeNeutral)
 	}
 
 	topOpenKeys := make([]posting.Key, len(topOpenShown))
@@ -1121,7 +1121,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// Build the eligible TopOpen Digested grade pool for NDCG IDCG.
 	topOpenPoolGrades := make(map[posting.Key]int)
 	for _, r := range g.recs {
-		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
+		if r.Status == posting.Digested && g.marksMap[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, rc.AgeNeutral) {
 			if gr, ok := g.grades[r.Key]; ok {
 				topOpenPoolGrades[r.Key] = gr
 			}
@@ -1162,7 +1162,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// 2. SectionTopOpen fit-only ordering via jobinsight.CompareRelevance.
 	// The expected list is production's: the eligible pool by CompareRelevance,
 	// diversified, cut to Top open's length.
-	fitPool, _ := topOpenPoolOrder(g.recs, g.marksMap, rc, opts.Companies, vis, opts.TopOpenMaxAge, opts.AgeNeutral, jobinsight.CompareRelevance)
+	fitPool, _ := topOpenPoolOrder(g.recs, g.marksMap, rc, opts.Companies, vis, opts.TopOpenMaxAge, rc.AgeNeutral, jobinsight.CompareRelevance)
 	fitPoolKeys := make([]posting.Key, len(fitPool))
 	for i, r := range fitPool {
 		fitPoolKeys[i] = r.Key
@@ -1181,7 +1181,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	// 3. SectionTopOpen max-age filtering via TopOpenMaxAge.
 	expiredInTopOpen := 0
 	for _, s := range topOpenShown {
-		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
+		if r, ok := g.recByKey[s.Key]; ok && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, rc.AgeNeutral) {
 			expiredInTopOpen++
 		}
 	}
@@ -1217,7 +1217,7 @@ func runStage4DigestAssembly(suite Suite, g *goldenCorpus, weights jobinsight.We
 	exploreBelowFold, exploreDropped, exploreValid := 0, 0, 0
 	for _, s := range exploreShown {
 		rec, ok := g.recByKey[s.Key]
-		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge, opts.AgeNeutral)
+		stratum, valid := exploreRowValid(s, rec, ok, topOpenSet, g.marksMap, vis, opts.TopOpenMaxAge, rc.AgeNeutral)
 		switch stratum {
 		case digest.ExploreSourceBelowFold:
 			exploreBelowFold++

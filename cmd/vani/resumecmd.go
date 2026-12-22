@@ -233,8 +233,10 @@ func (e *env) resumeConfig(ctx context.Context, withModel bool) (resumeWiring, e
 	return resumeWiring{RC: rc, Cfg: cfg, VMNote: vmNote}, nil
 }
 
+// resumeModelName is the model of the tailoring turn: workflows.resume's when it
+// is configured, else config.ResumeModel.
 func resumeModelName(cfg config.Config) string {
-	return strings.TrimSpace(cfg.LLM.Model)
+	return strings.TrimSpace(cfg.ResolveLLMWorkflow(config.WorkflowResume).Model)
 }
 
 func reasonSuffix(reason string) string {
@@ -245,18 +247,16 @@ func reasonSuffix(reason string) string {
 }
 
 // resumeModel is the provider for the tailoring turn, or why there is none: a
-// resume is then built from the base selection. The model is always
-// rkbresume.Model (the owner's decision), never llm.model; the resolved resume
-// workflow provider (workflows.resume, else llm.provider) must be anthropic,
-// and the provider must serve and price that model, checked before any turn is
-// spent. Nothing about the owner reaches the reason.
-func (e *env) resumeModel(ctx context.Context, cfg config.Config, jarvisStrings []string) (llm.Provider, string) {
-	rl := cfg.ResolveLLMWorkflow(config.WorkflowResume)
-	if !rl.Configured() {
+// resume is then built from the base selection. The provider is the resume
+// workflow's (workflows.resume, else anthropic) and must serve and price
+// model (resumeModelName), checked before any turn is spent. Nothing about the
+// owner reaches the reason.
+func (e *env) resumeModel(ctx context.Context, cfg config.Config, model string, jarvisStrings []string) (llm.Provider, string) {
+	if !cfg.ResolveLLMWorkflow(config.WorkflowResume).Configured() || model == "" {
+		if cfg.LLM.Provider != "" && cfg.LLM.Provider != "anthropic" {
+			return nil, "resumes use " + config.ResumeModel + ", which needs llm.provider anthropic; set workflows.resume to use another"
+		}
 		return nil, "no llm provider is configured"
-	}
-	if rl.Provider != "anthropic" {
-		return nil, "resumes use " + rkbresume.Model + ", which needs llm.provider anthropic"
 	}
 	w := &wired{cfg: cfg, workflow: config.WorkflowResume, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
 	p, err := resumeProvider(ctx, w)

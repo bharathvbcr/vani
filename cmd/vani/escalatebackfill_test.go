@@ -127,10 +127,16 @@ func itemKeys(items []backfillItem) []string {
 // a candidate; the order is the caller's.
 func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 	want := map[string]bool{"role_fit": true, "work_mode": true}
-	withShadow := func(slot, reading, backend string) map[string]string {
+	withShadowModel := func(slot, reading, backend, model string) map[string]string {
 		a := bfPrimary(map[string]float64{"role_fit": 0.3})
 		a["triage."+slot+".shadow_reading"], a["triage."+slot+".shadow_backend"] = reading, backend
+		if model != "" {
+			a["triage."+slot+".shadow_model"] = model
+		}
 		return a
+	}
+	withShadow := func(slot, reading, backend string) map[string]string {
+		return withShadowModel(slot, reading, backend, "claude-haiku-5-5")
 	}
 	nan := bfPrimary(nil)
 	nan["triage.role_fit.p"] = "NaN"
@@ -156,6 +162,8 @@ func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 		{"no p (not Liquid D's reading)", noP, ""},
 		{"primary not an answer", unanswered, ""},
 		{"tier already answered", withShadow("role_fit", "answered", "escalate"), ""},
+		{"tier stale model is asked again", withShadowModel("role_fit", "answered", "escalate", "claude-haiku-4-5"), "role_fit"},
+		{"tier missing model is asked again", withShadowModel("role_fit", "answered", "escalate", ""), "role_fit"},
 		{"tier failed", withShadow("role_fit", "failed", "escalate"), ""},
 		{"tier outage is asked again", withShadow("role_fit", "unavailable", "escalate"), "role_fit"},
 		{"another shadow's outage", withShadow("role_fit", "unavailable", "lappi"), ""},
@@ -165,7 +173,7 @@ func TestBackfillItemsPicksOnlyUnsureUnescalatedSlots(t *testing.T) {
 	for i, c := range cases {
 		recs = append(recs, ledger.Record{Key: bfKey(i), Status: posting.Explained, Annotations: c.ann})
 	}
-	items := backfillItems(recs, 0.5, want)
+	items := backfillItems(recs, 0.5, "claude-haiku-5-5", want)
 	got := map[string]string{}
 	for _, it := range items {
 		names := make([]string, len(it.slots))
@@ -199,7 +207,7 @@ func seedUnsure(t *testing.T, l ledger.Ledger, n int) []posting.Key {
 func itemsOf(l ledger.Ledger) []backfillItem {
 	recs := l.All()
 	slices.SortFunc(recs, func(a, b ledger.Record) int { return strings.Compare(string(a.Key), string(b.Key)) })
-	return backfillItems(recs, 0.5, map[string]bool{"role_fit": true})
+	return backfillItems(recs, 0.5, "", map[string]bool{"role_fit": true})
 }
 
 // The pass asks the tier about the unsure slots only, records the readings beside
@@ -287,7 +295,7 @@ func TestBackfillPassSplitsAPostingAtTheCap(t *testing.T) {
 	k := bfSeed(t, l, 1, posting.Explained, bfPrimary(map[string]float64{"role_fit": 0.2, "work_mode": 0.2}), "50")
 	f := &escFake{reply: answerWith(lastOption)}
 	recs := l.All()
-	items := backfillItems(recs, 0.5, map[string]bool{"role_fit": true, "work_mode": true})
+	items := backfillItems(recs, 0.5, "", map[string]bool{"role_fit": true, "work_mode": true})
 	rep := backfillPass(context.Background(), bfRunner(l), escalatorFor(t, f, 0.5, 1), items, "", 1)
 	if rep.Slots != 1 || rep.Deferred != 1 || rep.Recorded != 1 || !slices.Equal(asked(f), []string{"role_fit"}) {
 		t.Fatalf("report %+v asked %v", rep, asked(f))
@@ -484,6 +492,7 @@ func TestEscalateBackfillStageAsksOnlyBrowsableUnsureUnescalated(t *testing.T) {
 		"confident": bfSeed(t, l, 8, posting.Explained, bfPrimary(nil), "70"),
 	}
 	done := maps.Clone(unsure)
+	done["triage.role_fit.shadow_model"] = escalatorFor(t, &escFake{}, 0.5, 1).model
 	done["triage.role_fit.shadow_reading"], done["triage.role_fit.shadow_backend"], done["triage.role_fit.shadow"] = "answered", "escalate", "adjacent"
 	not["escalated"] = bfSeed(t, l, 9, posting.Explained, done, "70")
 	// A closed posting the owner marked is still closed: it is not written.
@@ -674,11 +683,11 @@ func TestBackfillSlotsAndItemsDomainFit(t *testing.T) {
 	ann["triage.domain_fit.p"] = "0.3000"
 	recs := []ledger.Record{{Key: bfKey(1), Status: posting.Explained, Annotations: ann}}
 
-	if items := backfillItems(recs, 0.5, backfillSlots(cfgOff)); len(items) != 0 {
+	if items := backfillItems(recs, 0.5, "", backfillSlots(cfgOff)); len(items) != 0 {
 		t.Fatalf("backfillItems(off) = %+v, want none", items)
 	}
 	for _, cfg := range []config.Config{cfgDF, cfgUse} {
-		items := backfillItems(recs, 0.5, backfillSlots(cfg))
+		items := backfillItems(recs, 0.5, "", backfillSlots(cfg))
 		if len(items) != 1 || len(items[0].slots) != 1 || items[0].slots[0].Name != jdtriage.SlotDomainFit {
 			t.Fatalf("backfillItems(DomainFit=%v,UseDomainFit=%v) = %+v, want [domain_fit]", cfg.Decide.DomainFit, cfg.Decide.UseDomainFit, items)
 		}

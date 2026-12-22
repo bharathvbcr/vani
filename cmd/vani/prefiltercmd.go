@@ -161,38 +161,42 @@ func prefilterOf(recs []ledger.Record, p pipeline.DropPolicy, protect func(posti
 			rep.ByReason[reason]++
 			rep.Rows = append(rep.Rows, row)
 		}
-		isFit := false
-		if s := ctx.SlotFor(r, "role_fit"); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
-			rep.Read++
-			rep.RoleFit[s.Value]++
-			if s.Value == "strong_fit" || s.Value == "partial_fit" {
-				row.RoleFit = s.Value
-				isFit = true
+		// A slot counts when a model (not the title rules) answered it.
+		read := func(slot string) string {
+			if s := ctx.SlotFor(r, slot); s.Answered && s.Backend != pipeline.TitleBackend {
+				return s.Value
 			}
+			return ""
 		}
-		if s := ctx.SlotFor(r, jdtriage.SlotDomainFit); s.Answered && s.Value != "" && s.Backend != pipeline.TitleBackend {
-			if rep.DomainFit == nil {
-				rep.DomainFit = map[string]int{}
-			}
-			rep.DomainFit[s.Value]++
-			if s.Value == "strong_fit" || s.Value == "partial_fit" {
-				row.DomainFit = s.Value
-				isFit = true
-			}
-		}
+		roleFit, domainFit, kbMatch := read("role_fit"), read(jdtriage.SlotDomainFit), ""
 		if ctx.KBMatch != nil {
-			if s, ok := ctx.KBMatch(r); ok && s.Answered && s.Value != "" {
-				if rep.KBMatch == nil {
-					rep.KBMatch = map[string]int{}
-				}
-				rep.KBMatch[s.Value]++
-				if s.Value == "core" || s.Value == "partial" {
-					row.KBMatch = s.Value
-					isFit = true
-				}
+			if s, ok := ctx.KBMatch(r); ok && s.Answered {
+				kbMatch = s.Value
 			}
 		}
-		if isFit {
+		if kbMatch == "" {
+			kbMatch = read("kb_match")
+		}
+		tally := func(m *map[string]int, v string) {
+			if v == "" {
+				return
+			}
+			if *m == nil {
+				*m = map[string]int{}
+			}
+			(*m)[v]++
+		}
+		tally(&rep.RoleFit, roleFit)
+		tally(&rep.DomainFit, domainFit)
+		tally(&rep.KBMatch, kbMatch)
+		if roleFit == "" && domainFit == "" && kbMatch == "" {
+			continue
+		}
+		rep.Read++
+		if roleFit == "strong_fit" || roleFit == "partial_fit" ||
+			domainFit == "strong_fit" || domainFit == "partial_fit" ||
+			kbMatch == "core" || kbMatch == "partial" {
+			row.RoleFit, row.DomainFit, row.KBMatch = roleFit, domainFit, kbMatch
 			rep.Fits = append(rep.Fits, row)
 		}
 	}
@@ -236,15 +240,14 @@ func (e *env) cmdPrefilter(args []string) error {
 		fmt.Fprintln(e.stderr, "vani: prefilter: the ledger ends in a torn line; it was left out")
 	}
 	warnf := func(f string, a ...any) { fmt.Fprintf(e.stderr, "vani: prefilter: "+f+"\n", a...) }
-	protect := protectMarked(e.stateDir, warnf)
 	mk := readMarksForRanking(e.stateDir, warnf)
 	built := newScoringService(cfg, e.stateDir).rankContext(snap.Records, mk, rankContextOpts{IncludeSemantic: false})
 	if warn := built.warningString(); warn != "" {
 		warnf("%s", warn)
 	}
-	sc := reopenScope(cfg)
+	sc := reopenScope(cfg, e.stateDir, warnf)
 	sc.Defer = sc.Watched // as the run's exclusion pass has it (applyExclusions)
-	rep := prefilterOf(snap.Records, p, protect, sc, &built.rc)
+	rep := prefilterOf(snap.Records, p, sc.Protect, sc, &built.rc)
 	jr := rep
 	jr.Fits = nonNil(jr.Fits)
 	if !*list {
@@ -304,18 +307,7 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 	}
 	fmt.Fprintf(w, "  read strong_fit or partial_fit (false drops): %d\n", len(rep.Fits))
 	for _, f := range rep.Fits {
-		var sigs []string
-		if f.RoleFit != "" {
-			sigs = append(sigs, f.RoleFit)
-		}
-		if f.DomainFit != "" {
-			sigs = append(sigs, "domain_fit:"+f.DomainFit)
-		}
-		if f.KBMatch != "" {
-			sigs = append(sigs, "kb_match:"+f.KBMatch)
-		}
-		sigs = append(sigs, f.Stage)
-		fmt.Fprintf(w, "    %s  %s [%s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), strings.Join(sigs, ", "), f.Reason)
+		fmt.Fprintf(w, "    %s  %s [%s, %s] %s\n", f.Key, jobview.CleanText(f.Title, 120, false), prefilterFitLabel(f), f.Stage, f.Reason)
 	}
 	if rep.Read == 0 && len(rep.DomainFit) == 0 && len(rep.KBMatch) == 0 {
 		fmt.Fprintln(w, "  no model reading to compare against: precision is unmeasured, not perfect")
@@ -351,4 +343,23 @@ func writePrefilter(w io.Writer, rep prefilterReport, total int, list bool) {
 			fmt.Fprintf(w, "%s\t%s\t%s (was %s)\n", r.Key, jobview.CleanText(r.Title, 120, false), what, r.Reason)
 		}
 	}
+}
+
+// prefilterFitLabel names the readings behind a false drop: role_fit alone is
+// printed bare, and several are each named by their slot.
+func prefilterFitLabel(f prefilterRow) string {
+	if f.RoleFit != "" && f.DomainFit == "" && f.KBMatch == "" {
+		return f.RoleFit
+	}
+	var parts []string
+	if f.RoleFit != "" {
+		parts = append(parts, "role_fit:"+f.RoleFit)
+	}
+	if f.DomainFit != "" {
+		parts = append(parts, "domain_fit:"+f.DomainFit)
+	}
+	if f.KBMatch != "" {
+		parts = append(parts, "kb_match:"+f.KBMatch)
+	}
+	return strings.Join(parts, ", ")
 }

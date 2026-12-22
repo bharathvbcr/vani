@@ -161,24 +161,24 @@ func TestNewScorerAppliesBelowStaffToEvictedBody(t *testing.T) {
 	evicted.BodyEvicted = true
 
 	// Hydrated record triggers expyears.BelowStaff ("mid", true) and avoids the staff_plus penalty.
-	want := newScorer([]ledger.Record{hydrated}, nil, day, Options{Rules: rules}).score(hydrated)
+	want := newScorer([]ledger.Record{hydrated}, nil, day, Options{RankContext: &jobinsight.RankContext{DropRules: rules}}).score(hydrated)
 
 	// Without BelowStaff, the evicted record cannot inspect its description and takes the penalty.
-	withoutHook := newScorer([]ledger.Record{evicted}, nil, day, Options{Rules: rules}).score(evicted)
+	withoutHook := newScorer([]ledger.Record{evicted}, nil, day, Options{RankContext: &jobinsight.RankContext{DropRules: rules}}).score(evicted)
 	if !(want.Score > withoutHook.Score) {
 		t.Fatalf("expected hydrated score (%v) > evicted without BelowStaff (%v)", want.Score, withoutHook.Score)
 	}
 
 	// With BelowStaff wired, the evicted record matches the hydrated score exactly.
-	withHook := newScorer([]ledger.Record{evicted}, nil, day, Options{
-		Rules: rules,
+	withHook := newScorer([]ledger.Record{evicted}, nil, day, Options{RankContext: &jobinsight.RankContext{
+		DropRules: rules,
 		BelowStaff: func(r ledger.Record) (string, bool) {
 			if r.Key == evicted.Key {
 				return "mid", true
 			}
 			return "", false
 		},
-	}).score(evicted)
+	}}).score(evicted)
 	if withHook.Score != want.Score || withHook.Relevance != want.Relevance {
 		t.Fatalf("evicted with BelowStaff = (score=%v rel=%v), want hydrated (score=%v rel=%v)",
 			withHook.Score, withHook.Relevance, want.Score, want.Relevance)

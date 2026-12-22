@@ -50,17 +50,9 @@ func TestPrefilterOfProtectsMarkedLivePostings(t *testing.T) {
 	if rep.Live != 3 {
 		t.Fatalf("rep.Live = %d, want 3", rep.Live)
 	}
-	// unmarkedLive drops by exclusion, markedBoth drops by title rule; markedLive is spared.
-	if rep.Dropped != 2 || len(rep.Rows) != 2 {
-		t.Fatalf("rep.Dropped=%d rows=%+v, want 2 (unmarkedLive + markedBoth)", rep.Dropped, rep.Rows)
-	}
-	for _, row := range rep.Rows {
-		if row.Key == markedLive {
-			t.Errorf("markedLive unexpectedly appeared in rep.Rows: %+v", row)
-		}
-		if row.Key == markedBoth && strings.HasPrefix(row.Reason, "excluded:") {
-			t.Errorf("markedBoth dropped by exclusion instead of title rule: %+v", row)
-		}
+	// Only unmarkedLive drops; markedLive and markedBoth are both spared.
+	if rep.Dropped != 1 || len(rep.Rows) != 1 || rep.Rows[0].Key != unmarkedLive {
+		t.Fatalf("rep.Dropped=%d rows=%+v, want 1 (unmarkedLive only)", rep.Dropped, rep.Rows)
 	}
 	// Only unmarkedKept is in rep.Kept; markedKept is protected.
 	if len(rep.Kept) != 1 || rep.Kept[0].Key != unmarkedKept {
@@ -80,11 +72,11 @@ func TestPrefilterOfProtectsMarkedLivePostings(t *testing.T) {
 		t.Errorf("precision reporting changed: Read=%d RoleFit=%v Fits=%+v", rep.Read, rep.RoleFit, rep.Fits)
 	}
 
-	// Fail-open protect (all keys true): only title-rule drop remains for Live postings,
+	// Fail-open protect (all keys true): zero Live prefilter drops,
 	// no kept drops, and zero unrecognised location drops.
 	failOpen := prefilterOf(recs, p, func(posting.Key) bool { return true }, pipeline.ReopenScope{}, nil)
-	if failOpen.Dropped != 1 || len(failOpen.Rows) != 1 || failOpen.Rows[0].Key != markedBoth {
-		t.Errorf("fail-open Dropped=%d Rows=%+v, want only markedBoth title drop", failOpen.Dropped, failOpen.Rows)
+	if failOpen.Dropped != 0 || len(failOpen.Rows) != 0 {
+		t.Errorf("fail-open Dropped=%d Rows=%+v, want 0 live drops", failOpen.Dropped, failOpen.Rows)
 	}
 	if len(failOpen.Kept) != 0 || failOpen.Unrecognised != 0 || len(failOpen.UnrecognisedRows) != 0 {
 		t.Errorf("fail-open Kept=%+v Unrecognised=%d", failOpen.Kept, failOpen.Unrecognised)
@@ -104,7 +96,7 @@ func markProtectConfig(t *testing.T) config.Config {
 }
 
 func TestRunOnceProtectsMarkedAndUnreadableMarks(t *testing.T) {
-	t.Run("marked Live postings skip exclusions in runOnce while title rules still drop", func(t *testing.T) {
+	t.Run("marked Live postings skip exclusions and title drops in runOnce", func(t *testing.T) {
 		w, warn := openWired(t, markProtectConfig(t))
 		unmarkedKey := posting.Key("gh:acme:1")
 		markedKey := posting.Key("gh:acme:2")
@@ -142,12 +134,12 @@ func TestRunOnceProtectsMarkedAndUnreadableMarks(t *testing.T) {
 			t.Errorf("marked exclusion-only posting was dropped: status=%s ann=%v", marked.Status, marked.Annotations)
 		}
 		both, _ := w.led.Get(markedBothKey)
-		if both.Status != posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] != pipeline.TitleBackend {
-			t.Errorf("marked exclusion+title posting: status=%s ann=%v, want Dropped via TitleBackend without AnnExcluded", both.Status, both.Annotations)
+		if both.Status == posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] == pipeline.TitleBackend {
+			t.Errorf("marked exclusion+title posting was dropped: status=%s ann=%v", both.Status, both.Annotations)
 		}
 	})
 
-	t.Run("unreadable marks directory fails open in runOnce while title rules still drop", func(t *testing.T) {
+	t.Run("unreadable marks directory fails open in runOnce for exclusions and title rules", func(t *testing.T) {
 		w, warn := openWired(t, markProtectConfig(t))
 		exclOnlyKey := posting.Key("gh:acme:1")
 		bothKey := posting.Key("gh:acme:2")
@@ -175,17 +167,9 @@ func TestRunOnceProtectsMarkedAndUnreadableMarks(t *testing.T) {
 			t.Errorf("expected unreadable marks warning, got:\n%s", warn.String())
 		}
 		for _, r := range w.led.All() {
-			if pipeline.Excluded(r) || r.Annotations[pipeline.AnnExcluded] != "" {
-				t.Errorf("%s dropped with AnnExcluded despite unreadable marks: %v", r.Key, r.Annotations)
+			if pipeline.Excluded(r) || r.Annotations[pipeline.AnnExcluded] != "" || r.Status == posting.Dropped {
+				t.Errorf("%s dropped despite unreadable marks: status=%s ann=%v", r.Key, r.Status, r.Annotations)
 			}
-		}
-		exclOnly, _ := w.led.Get(exclOnlyKey)
-		if exclOnly.Status == posting.Dropped {
-			t.Errorf("exclOnly dropped under unreadable marks: status=%s ann=%v", exclOnly.Status, exclOnly.Annotations)
-		}
-		both, _ := w.led.Get(bothKey)
-		if both.Status != posting.Dropped || both.Annotations["triage.backend"] != pipeline.TitleBackend {
-			t.Errorf("both: status=%s ann=%v, want Dropped via TitleBackend", both.Status, both.Annotations)
 		}
 	})
 }
@@ -241,8 +225,8 @@ func TestPollInboxProtectsMarkedAndUnreadableMarks(t *testing.T) {
 			t.Errorf("unmarked excluded inbox posting not dropped with AnnExcluded: ok=%v status=%s ann=%v", ok, unmarked.Status, unmarked.Annotations)
 		}
 		both, ok := w.led.Get(markedBothKey)
-		if !ok || both.Status != posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] != pipeline.TitleBackend {
-			t.Errorf("marked exclusion+title inbox posting: ok=%v status=%s ann=%v", ok, both.Status, both.Annotations)
+		if !ok || both.Status == posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] == pipeline.TitleBackend {
+			t.Errorf("marked exclusion+title inbox posting dropped: ok=%v status=%s ann=%v", ok, both.Status, both.Annotations)
 		}
 	})
 
@@ -276,8 +260,41 @@ func TestPollInboxProtectsMarkedAndUnreadableMarks(t *testing.T) {
 			t.Errorf("exclOnly dropped under unreadable marks: ok=%v status=%s ann=%v", ok, excl.Status, excl.Annotations)
 		}
 		both, ok := w.led.Get(bothKey)
-		if !ok || both.Status != posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] != pipeline.TitleBackend {
-			t.Errorf("both: ok=%v status=%s ann=%v, want Dropped via TitleBackend", ok, both.Status, both.Annotations)
+		if !ok || both.Status == posting.Dropped || pipeline.Excluded(both) || both.Annotations["triage.backend"] == pipeline.TitleBackend {
+			t.Errorf("both dropped under unreadable marks: ok=%v status=%s ann=%v", ok, both.Status, both.Annotations)
 		}
 	})
+}
+
+func TestReopenScopeWiresProtectMarked(t *testing.T) {
+	stateDir := t.TempDir()
+	markedKey := posting.Key("gh:acme:1")
+	unmarkedKey := posting.Key("gh:acme:2")
+	if _, err := marks.SetMark(marks.Dir(stateDir), markedKey, marks.Saved, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	sc := reopenScope(config.Default(), stateDir, nil)
+	if sc.Protect == nil {
+		t.Fatal("reopenScope did not wire Protect")
+	}
+	if !sc.Protect(markedKey) {
+		t.Error("marked key must be protected")
+	}
+	if sc.Protect(unmarkedKey) {
+		t.Error("unmarked key must not be protected")
+	}
+
+	// Unreadable marks directory fails open to protect every key and warns.
+	badState := t.TempDir()
+	if err := os.WriteFile(marks.Dir(badState), []byte("not a dir"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var warned bool
+	failOpen := reopenScope(config.Default(), badState, func(string, ...any) { warned = true })
+	if !warned {
+		t.Error("expected warning when marks directory is unreadable")
+	}
+	if failOpen.Protect == nil || !failOpen.Protect(unmarkedKey) {
+		t.Error("unreadable marks directory must fail open to protect all keys")
+	}
 }

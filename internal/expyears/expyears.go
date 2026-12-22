@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -57,18 +59,22 @@ var figure = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(\d{1,2})\s*(?:\+|plus\b
 // "20 years of leadership"), which is not an ask either, unless an experience
 // ask shares the figure's clause ("8+ years of leadership experience",
 // "experience for more than 5 years"): askBefore and askAfter. Bare "over" is
-// no longevity cue: "over 5 years of experience" asks.
+// no longevity cue: "over 5 years of experience" asks. "in business" is one
+// only at a phrase boundary or before a connector, so "5+ years in business
+// analysis" stays an ask.
 var (
 	before             = regexp.MustCompile(`(?i)\b(?:within|past|last|next|over\s+the|in\s+the|for\s+the)\s*$`)
 	after              = regexp.MustCompile(`(?i)^\s+(?:ago|old)\b`)
 	longevityBefore    = regexp.MustCompile(`(?i)\b(?:for\s+over|for\s+more\s+than|for\s+nearly|for\s+almost|celebrating(?:\s+(?:over|more\s+than|nearly|almost))?)\s*$`)
-	longevityAfter     = regexp.MustCompile(`(?i)^\s+(?:in\s+business|serving|helping|strong|of\s+(?:history|innovation|excellence|pioneering))\b`)
+	longevityAfter     = regexp.MustCompile(`(?i)^\s+(?:in\s+business(?:\s*(?:$|[.,;:!?()–—\n\r]|-(?:\s|$))|\s+(?:and|with|for|as|in|across|serving|helping|building|delivering|providing|supporting|creating)\b)|(?:serving|helping|strong|of\s+(?:history|innovation|excellence|pioneering))\b)`)
 	longevityAfterBare = regexp.MustCompile(`(?i)^\s+of\s+leadership\b`)
 	askBefore          = regexp.MustCompile(`(?i)\b(?:experience|exp|requires?|required|minimum|at\s+least|must\s+(?:have|possess|bring)|should\s+have|you\s+(?:have|bring|need)|needs?)\b`)
 	askAfter           = regexp.MustCompile(`(?i)\b(?:experience|exp|required|minimum)\b`)
 	// roleTenure is time spent in a role ("8 years serving as a technical
 	// lead"), which is an ask even where a longevity cue ("serving") matched.
 	roleTenure = regexp.MustCompile(`(?i)^\s+(?:serving|working)\s+as\b`)
+	// rangeTo is the "to" of a range, whatever space surrounds it.
+	rangeTo = regexp.MustCompile(`(?i)\bto\b`)
 	// listTail is the last item of a comma list that runs on to the clause's
 	// end ("leadership, management, or mentoring experience"): a conjunction
 	// and at most four words. Each item before it is at most four words too
@@ -191,6 +197,126 @@ func askIn(text string, start, end int) bool {
 	return bcut || acut || askBefore.MatchString(b) || askAfter.MatchString(a)
 }
 
+// companyOverviewHeadings open a section about the employer: a figure there
+// that is no range, no role tenure and shares no clause with an experience ask
+// is company history.
+var companyOverviewHeadings = map[string]bool{
+	"about us": true, "about the company": true, "about our company": true,
+	"who we are": true, "company overview": true, "our story": true,
+	"our company": true, "company background": true, "our mission": true, "our values": true,
+}
+
+// roleHeadings end a company-overview section.
+var roleHeadings = map[string]bool{
+	"requirements": true, "minimum requirements": true, "basic requirements": true,
+	"preferred requirements": true, "qualifications": true, "minimum qualifications": true,
+	"basic qualifications": true, "preferred qualifications": true,
+	"what you bring": true, "what you'll bring": true,
+	"what we're looking for": true, "what we are looking for": true,
+	"about the role": true, "about this role": true,
+	"about the position": true, "about this position": true,
+	"the role": true, "role overview": true,
+	"experience": true, "required experience": true,
+	"responsibilities": true, "key responsibilities": true,
+	"what you'll do": true, "who you are": true,
+	"skills": true, "skills & experience": true, "skills and experience": true,
+	"your background": true, "ideal candidate": true,
+	"what you'll need": true, "what you will need": true, "what you need": true,
+	"job description": true, "position summary": true, "must have": true, "must haves": true,
+}
+
+// maxHeadingBytes bounds a heading line, and the "Heading:" prefix of a line.
+const maxHeadingBytes = 80
+
+// headingName is line as the heading maps spell it, or "" when it is too long
+// to be a heading.
+func headingName(line string) string {
+	s := strings.TrimSpace(line)
+	if len(s) > maxHeadingBytes {
+		return ""
+	}
+	s = strings.TrimRight(strings.TrimLeft(s, "#*_ \t"), "#*_: \t")
+	s = strings.ReplaceAll(s, "\u2019", "'")
+	return strings.ToLower(strings.Join(strings.Fields(s), " "))
+}
+
+// classifyHeading reports whether line, whole or up to its first colon, is a
+// known heading, and if so whether it opens a company overview.
+func classifyHeading(line string) (overview, known bool) {
+	names := [2]string{headingName(line)}
+	if colon := strings.IndexByte(line[:min(len(line), maxHeadingBytes+1)], ':'); colon > 0 {
+		names[1] = headingName(line[:colon])
+	}
+	for _, h := range names {
+		if companyOverviewHeadings[h] {
+			return true, true
+		}
+		if roleHeadings[h] {
+			return false, true
+		}
+	}
+	return false, names[0] != "" && markedHeading(line)
+}
+
+// plainHeading reports whether line, set off by a blank line, reads as an
+// unmarked heading: at most six words, opening with a capital, with no figure
+// and no sentence punctuation.
+func plainHeading(line string) bool {
+	s := strings.TrimSpace(line)
+	first, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsUpper(first) && len(s) <= maxHeadingBytes && len(strings.Fields(s)) <= 6 &&
+		!strings.ContainsAny(s, ".,;!?0123456789")
+}
+
+// markedHeading reports whether line is written as a heading: a Markdown "#",
+// a whole line in bold, or a trailing colon. An unlisted one ends a company
+// overview, since what follows it is no longer known to be company history.
+func markedHeading(line string) bool {
+	s := strings.TrimSpace(line)
+	return strings.HasPrefix(s, "#") || strings.HasSuffix(s, ":") ||
+		(strings.HasPrefix(s, "**") && strings.HasSuffix(s, "**"))
+}
+
+// sectionTracker reports whether an offset of text sits in a company-overview
+// section. Offsets must not decrease; each line is read once.
+type sectionTracker struct {
+	text     string
+	pos      int // start of the first line not yet folded in
+	lineEnd  int // that line's newline, or len(text); 0 before it is found
+	overview bool
+	afterGap bool // the line before pos is blank
+}
+
+func (s *sectionTracker) at(offset int) bool {
+	for {
+		if s.lineEnd <= s.pos {
+			s.lineEnd = len(s.text)
+			if nl := strings.IndexByte(s.text[s.pos:], '\n'); nl >= 0 {
+				s.lineEnd = s.pos + nl
+			}
+		}
+		if s.lineEnd >= offset || s.lineEnd == len(s.text) {
+			break
+		}
+		line := s.text[s.pos:s.lineEnd]
+		if overview, known := classifyHeading(line); known {
+			s.overview = overview
+		} else if s.afterGap && plainHeading(line) {
+			s.overview = false
+		}
+		s.afterGap = strings.TrimSpace(line) == ""
+		s.pos = s.lineEnd + 1
+	}
+	// The offset's own line may open with an inline "Heading:".
+	prefix := s.text[s.pos:offset]
+	if colon := strings.IndexByte(prefix[:min(len(prefix), maxHeadingBytes+1)], ':'); colon > 0 {
+		if overview, known := classifyHeading(prefix[:colon]); known {
+			return overview
+		}
+	}
+	return s.overview
+}
+
 // Required returns the most years of experience text asks for: the largest
 // lower bound among its year figures ("2 to 10+ years" asks for 2). ok is
 // false when it states none.
@@ -198,6 +324,7 @@ func Required(text string) (years int, ok bool) {
 	if len(text) > MaxScanBytes {
 		text = text[:MaxScanBytes]
 	}
+	sections := sectionTracker{text: text}
 	for _, m := range figure.FindAllStringSubmatchIndex(text, -1) {
 		n, err := strconv.Atoi(text[m[2]:m[3]])
 		if err != nil || n <= 0 || n > maxYears {
@@ -213,9 +340,11 @@ func Required(text string) (years int, ok bool) {
 		// unless the figure is a range ("8-10 years serving enterprise teams
 		// as a lead") or role tenure ("serving as"). "of leadership" is
 		// company history only for a bare count so "8+ years of leadership in
-		// engineering teams" stays an ask.
+		// engineering teams" stays an ask. In a company-overview section every
+		// bare or plus figure is history, cue or not.
 		fig := text[m[2]:m[1]]
-		histAfter := !roleTenure.MatchString(next) && ((longevityAfter.MatchString(next) && !rangeShape(fig)) || (longevityAfterBare.MatchString(next) && !requirementShape(fig)))
+		histAfter := !roleTenure.MatchString(next) && !rangeShape(fig) &&
+			(sections.at(m[2]) || longevityAfter.MatchString(next) || (longevityAfterBare.MatchString(next) && !requirementShape(fig)))
 		if (longevityBefore.MatchString(prev) || histAfter) && !askIn(text, m[2], m[1]) {
 			continue
 		}
@@ -229,8 +358,7 @@ func Required(text string) (years int, ok bool) {
 // rangeShape reports whether a figure match (from its digits) is a range
 // ("8-10", "8 to 10"), which company history does not state.
 func rangeShape(fig string) bool {
-	f := strings.ToLower(fig)
-	return strings.ContainsAny(f, "-–—") || strings.Contains(f, " to ")
+	return strings.ContainsAny(fig, "-–—") || rangeTo.MatchString(fig)
 }
 
 // requirementShape reports whether a figure match (from its digits) is a

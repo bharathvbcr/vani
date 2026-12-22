@@ -403,8 +403,6 @@ func localBackendNamed(decideCfg config.Decide, l *config.Local, endpoint, name 
 	if err != nil {
 		return nil, err
 	}
-	desc := jobcategory.UnifiedDescriptions()
-	desc[jdtriage.SlotDomainFit] = jdtriage.DomainFitDescriptions()
 	var instr map[string]string
 	if l.Questions == "per_slot" {
 		instr = triagePerSlotInstructions(decideCfg)
@@ -439,6 +437,10 @@ var errNoBackend = errors.New("no decision backend is available (configure decid
 // asked about would read unsure and stay Live. A pass that advances still fails here, before any board
 // is read, when no backend can be built.
 func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pipeline.Runner, error) {
+	w.mu.Lock()
+	w.escalator = nil
+	w.mu.Unlock()
+
 	// One cap for every OpenRouter client this run (triage and notes): two
 	// DailyCaps on one file would each lock only themselves. The spend key keeps its
 	// pre-rename name "jev" (jev.Config's default SpendKey), so renaming the
@@ -453,45 +455,58 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		}
 	}
 
-	// Build the shared metered LLM provider once so triage fallback and
-	// escalation share one daily budget ledger.
-	var sharedLLM llm.Provider
-	var esc decide.Decider
-	if w.cfg.LLM.Provider != "" {
-		p, err := w.sharedProvider(ctx)
+	// Stage 1 triage never asks a paid language model: that is reserved for an
+	// explicit LLM shadow (decide.shadow "llm") and the Stage 2 post-screening
+	// escalation backfill (decide.escalate). Unless their workflows name other
+	// providers, both share one metered provider, so one daily cap bounds them.
+	var llmShadow decide.Backend
+	if w.cfg.Decide.Shadow == "llm" && w.cfg.ResolveLLMWorkflow(config.WorkflowTriage).Configured() {
+		bs, err := w.buildDecisionBackends(ctx, decisionProfile{
+			Name:              "triage-llm-shadow",
+			Workflow:          config.WorkflowTriage,
+			Tiers:             []decisionTier{tierLLM},
+			TagLLMModel:       true,
+			LogErrors:         true,
+			RecordBackendErrs: true,
+			OptionalLLM:       true,
+		})
 		if err != nil {
-			w.warnf("llm disabled: %v", err)
-		} else {
-			sharedLLM = p
-			if esc, err = w.escalateRouter(ctx, p, d); err != nil {
-				return nil, err
-			}
+			return nil, err
+		}
+		if len(bs) > 0 {
+			llmShadow = bs[0]
 		}
 	}
+	if w.cfg.Decide.EscalateEnabled() {
+		runEsc, err := w.buildEscalator(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		if runEsc == nil && advance {
+			msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
+			w.warnf("%s", msg)
+			w.noteShadow(msg)
+		}
+		w.mu.Lock()
+		w.escalator = runEsc
+		w.mu.Unlock()
+	}
 
+	triageProvider, _ := triageDec.DecisionProvider()
 	triageProf := decisionProfile{
 		Name:              "triage",
-		Tiers:             []decisionTier{tierDecision, tierLLM, tierLocal},
+		Workflow:          config.WorkflowTriage,
+		Tiers:             []decisionTier{tierDecision, tierLocal},
 		Descriptions:      triageDescriptions(w.cfg.Decide),
-		Instructions:      triageInstructions(w.cfg.Decide),
+		Instructions:      triageInstructionsFor(triageProvider, w.cfg.Decide.DomainFit),
 		Spend:             spend,
 		SpendKey:          openRouterSpendKey,
 		Doer:              d,
-		Provider:          sharedLLM,
-		LLMModel:          w.cfg.LLM.EffectiveTriageModel(),
-		TagLLMModel:       true,
 		LogErrors:         true,
 		RecordBackendErrs: true,
 		OptionalDecision:  true,
-		OptionalLLM:       true,
 		AllowShadow:       true,
-		AllowEscalate:     true,
 		Advance:           advance,
-	}
-	// If LLM was configured but failed to build above, omit tierLLM so we do not
-	// retry and double-warn.
-	if sharedLLM == nil {
-		triageProf.Tiers = []decisionTier{tierDecision, tierLocal}
 	}
 	backends, err := w.buildDecisionBackends(ctx, triageProf)
 	if err != nil {
@@ -632,15 +647,6 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 				return ans
 			}
 			return ds.ShadowAnswer(ctx, q, ans)
-		}
-	}
-	if e, ok := triage.(*escalator); ok {
-		r.Funnel.Escalate = func(ctx context.Context, p posting.Posting, ans decide.Answer) decide.Answer {
-			q, err := triager.Question(p)
-			if err != nil {
-				return ans
-			}
-			return e.escalate(ctx, q, ans)
 		}
 	}
 	if asyncShadow != nil {

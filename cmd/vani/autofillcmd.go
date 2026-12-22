@@ -48,7 +48,7 @@ var autofillSpecProvider = func(ctx context.Context, w *wired, spec config.Resol
 var (
 	autofillDecisionEndpoint string
 	autofillDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 

@@ -131,8 +131,7 @@ func TestReconcileReanchorHookBranches(t *testing.T) {
 		seedDigested(t, l, p1)
 
 		p2 := p1
-		p2.Title = "Staff ML Engineer" // refreshFields keeps stored Title
-		p2.Location = "San Francisco, CA; New York, NY"
+		p2.Location = "San Francisco, California"
 
 		var calls []reanchorUpdate
 		rc := NewReconciler(l)
@@ -178,9 +177,9 @@ func TestReconcileReanchorHookBranches(t *testing.T) {
 		}
 
 		p1Upd := p1
-		p1Upd.Location = "San Francisco, CA; Remote"
+		p1Upd.Location = "San Francisco, California"
 		pDeadUpd := pDead
-		pDeadUpd.Location = "Seattle, WA; Bellevue, WA"
+		pDeadUpd.Location = "Seattle, Washington"
 
 		var calls []reanchorUpdate
 		rc := NewReconciler(l)
@@ -329,7 +328,7 @@ func TestReconcileReanchorSkippedOnFailedSync(t *testing.T) {
 	}
 
 	p2 := p1
-	p2.Location = "San Francisco, CA; Remote"
+	p2.Location = "San Francisco, California"
 
 	syncErr := errors.New("simulated fsync failure")
 	rc := NewReconciler(failingSyncLedger{Ledger: base, syncErr: syncErr})

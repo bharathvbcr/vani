@@ -440,6 +440,36 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
     }
 
     func testWorkflowStatusAnnouncementsAndNonColorLimitCountersAreEnforced() throws {
+        let sourcesDir = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/VaniApply")
+
+        let coordinator = try String(contentsOf: sourcesDir.appendingPathComponent("FeedbackCoordinator.swift"), encoding: .utf8)
+        XCTAssertTrue(coordinator.contains("func announceStatus("), "FeedbackCoordinator must expose announceStatus(_:)")
+
+        let onboarding = try String(contentsOf: sourcesDir.appendingPathComponent("OnboardingWizardSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(onboarding.contains("feedback?.announceStatus("), "OnboardingWizardSheet must announce notices and step transitions via FeedbackCoordinator")
+        XCTAssertTrue(onboarding.contains("InlineErrorBanner(message: err, announce: false)"), "OnboardingWizardSheet must render pipeline.runError via InlineErrorBanner without double-announcing")
+        XCTAssertTrue(onboarding.contains("over limit by"), "OnboardingWizardSheet target summary counter must show non-color error text when over limit")
+        XCTAssertTrue(onboarding.contains(".disabled(summaryBusy || overLimit)"), "OnboardingWizardSheet must disable Save when target summary exceeds maxBytes")
+
+        let settings = try String(contentsOf: sourcesDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
+        XCTAssertTrue(settings.contains("InlineErrorBanner(message: problem, announce: false)"), "SettingsView must render exclusions.problem via InlineErrorBanner without double-announcing")
+        XCTAssertTrue(settings.contains("InlineErrorBanner(message: refused)"), "SettingsView ExclusionField must render refused errors via InlineErrorBanner")
+        XCTAssertTrue(settings.contains("notesOverLimit"), "SettingsView motivation notes must disable Save and show non-color error text over maxBytes")
+
+        let draft = try String(contentsOf: sourcesDir.appendingPathComponent("DraftSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(draft.contains("feedback?.announceStatus("), "DraftSheet must announce async draft completion status")
+
+        let resume = try String(contentsOf: sourcesDir.appendingPathComponent("ResumeViews.swift"), encoding: .utf8)
+        XCTAssertTrue(resume.contains("InlineErrorBanner(message: previewError)"), "ResumeViews must render previewError via InlineErrorBanner")
+
+        let retriage = try String(contentsOf: sourcesDir.appendingPathComponent("RetriageViews.swift"), encoding: .utf8)
+        XCTAssertTrue(retriage.contains("InlineErrorBanner(") && retriage.contains("announce: false"), "RetriageViews failureView must render via InlineErrorBanner with announce: false")
+    }
+
     func testBorderlessIconButtonGuardrailRejectsUnpaddedBorderlessIconAndAllowsAccessibleIconButton() {
         let badRawIcon = """
         struct Row: View {
@@ -517,28 +547,14 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
             .deletingLastPathComponent()
             .appendingPathComponent("Sources/VaniApply")
 
-        let coordinator = try String(contentsOf: sourcesDir.appendingPathComponent("FeedbackCoordinator.swift"), encoding: .utf8)
-        XCTAssertTrue(coordinator.contains("func announceStatus("), "FeedbackCoordinator must expose announceStatus(_:)")
+        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
+        XCTAssertTrue(controls.contains("struct AccessibleIconButtonStyle: ButtonStyle"), "AccessibilityControls.swift must define AccessibleIconButtonStyle")
+        XCTAssertTrue(controls.contains("CGSize(width: 28, height: 28)"), "AccessibleIconButton must default to a 28x28pt hit target")
+        XCTAssertTrue(controls.contains(".accessibleHitTarget(minWidth: 28, minHeight: 28)"), "AccessibleCopyButton must enforce a 28x28pt hit target")
+        XCTAssertTrue(controls.contains("@Environment(\\.accessibilityAnnouncer)"), "AccessibleCopyButton must announce copy confirmations via accessibilityAnnouncer")
+        XCTAssertTrue(controls.contains("HStack(spacing: 4)"), "ReorderControlPair must group move buttons inside a spaced container")
+    }
 
-        let onboarding = try String(contentsOf: sourcesDir.appendingPathComponent("OnboardingWizardSheet.swift"), encoding: .utf8)
-        XCTAssertTrue(onboarding.contains("feedback?.announceStatus("), "OnboardingWizardSheet must announce notices and step transitions via FeedbackCoordinator")
-        XCTAssertTrue(onboarding.contains("InlineErrorBanner(message: err, announce: false)"), "OnboardingWizardSheet must render pipeline.runError via InlineErrorBanner without double-announcing")
-        XCTAssertTrue(onboarding.contains("over limit by"), "OnboardingWizardSheet target summary counter must show non-color error text when over limit")
-        XCTAssertTrue(onboarding.contains(".disabled(summaryBusy || overLimit)"), "OnboardingWizardSheet must disable Save when target summary exceeds maxBytes")
-
-        let settings = try String(contentsOf: sourcesDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
-        XCTAssertTrue(settings.contains("InlineErrorBanner(message: problem, announce: false)"), "SettingsView must render exclusions.problem via InlineErrorBanner without double-announcing")
-        XCTAssertTrue(settings.contains("InlineErrorBanner(message: refused)"), "SettingsView ExclusionField must render refused errors via InlineErrorBanner")
-        XCTAssertTrue(settings.contains("notesOverLimit"), "SettingsView motivation notes must disable Save and show non-color error text over maxBytes")
-
-        let draft = try String(contentsOf: sourcesDir.appendingPathComponent("DraftSheet.swift"), encoding: .utf8)
-        XCTAssertTrue(draft.contains("feedback?.announceStatus("), "DraftSheet must announce async draft completion status")
-
-        let resume = try String(contentsOf: sourcesDir.appendingPathComponent("ResumeViews.swift"), encoding: .utf8)
-        XCTAssertTrue(resume.contains("InlineErrorBanner(message: previewError)"), "ResumeViews must render previewError via InlineErrorBanner")
-
-        let retriage = try String(contentsOf: sourcesDir.appendingPathComponent("RetriageViews.swift"), encoding: .utf8)
-        XCTAssertTrue(retriage.contains("InlineErrorBanner(") && retriage.contains("announce: false"), "RetriageViews failureView must render via InlineErrorBanner with announce: false")
     func testBareProgressViewGuardrailRejectsUnlabeledAndAllowsLabeledHiddenAndDeterminate() {
         let badBare = """
         struct Loading: View {
@@ -610,12 +626,6 @@ final class AccessibilitySourceGuardrailTests: XCTestCase {
 
         XCTAssertEqual(Self.fixedWidthTextFieldViolations(in: badFields, fileName: "BadForm.swift").count, 2)
         XCTAssertTrue(Self.fixedWidthTextFieldViolations(in: goodFields, fileName: "GoodForm.swift").isEmpty)
-        let controls = try String(contentsOf: sourcesDir.appendingPathComponent("AccessibilityControls.swift"), encoding: .utf8)
-        XCTAssertTrue(controls.contains("struct AccessibleIconButtonStyle: ButtonStyle"), "AccessibilityControls.swift must define AccessibleIconButtonStyle")
-        XCTAssertTrue(controls.contains("CGSize(width: 28, height: 28)"), "AccessibleIconButton must default to a 28x28pt hit target")
-        XCTAssertTrue(controls.contains(".accessibleHitTarget(minWidth: 28, minHeight: 28)"), "AccessibleCopyButton must enforce a 28x28pt hit target")
-        XCTAssertTrue(controls.contains("@Environment(\\.accessibilityAnnouncer)"), "AccessibleCopyButton must announce copy confirmations via accessibilityAnnouncer")
-        XCTAssertTrue(controls.contains("HStack(spacing: 4)"), "ReorderControlPair must group move buttons inside a spaced container")
     }
 
     private static let analyticsViewFiles: Set<String> = [

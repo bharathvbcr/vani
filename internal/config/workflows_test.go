@@ -245,3 +245,24 @@ func TestApplyModelSelectionWorkflowsAtomicAndAllowedHosts(t *testing.T) {
 		t.Errorf("refused selection mutated cfg.Workflows: %+v", cfg.Workflows)
 	}
 }
+
+// Resumes are written by Opus whatever llm.model says (the owner's rule, docs/RUNTIME.md), and another
+// llm.provider never receives them unless workflows.resume names it.
+func TestResumeStaysOnOpusUnlessTheOwnerSetsItsWorkflow(t *testing.T) {
+	cfg := Default()
+	cfg.LLM = LLM{Provider: "anthropic", Model: "claude-sonnet-5-5"}
+	if r := cfg.ResolveLLMWorkflow(WorkflowResume); r.Provider != "anthropic" || r.Model != ResumeModel || r.Overridden || !r.Configured() {
+		t.Errorf("llm.model sonnet: resume resolved to %+v, want %s", r, ResumeModel)
+	}
+	if _, _, err := cfg.ResolveLLMWorkflow(WorkflowResume).Prices(); err != nil {
+		t.Errorf("the pinned model has no price: %v", err)
+	}
+	cfg.LLM = LLM{Provider: "gemini", Model: "gemini-4-hydrogen"}
+	if r := cfg.ResolveLLMWorkflow(WorkflowResume); r.Configured() {
+		t.Errorf("llm.provider gemini: resume resolved to %+v, want none", r)
+	}
+	cfg.Workflows = map[string]WorkflowModel{WorkflowResume: {Provider: "gemini", Model: "gemini-4-hydrogen"}}
+	if r := cfg.ResolveLLMWorkflow(WorkflowResume); r.Provider != "gemini" || !r.Overridden {
+		t.Errorf("an explicit workflows.resume resolved to %+v", r)
+	}
+}

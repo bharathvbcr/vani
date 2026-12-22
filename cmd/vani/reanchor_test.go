@@ -92,7 +92,7 @@ func TestProtectReconcilerReanchorsManualReadings(t *testing.T) {
 			},
 			updated: posting.Posting{
 				Key: "gh:acme:12", ATS: posting.Greenhouse, Company: "Acme",
-				Title: "Senior ML Engineer", Location: "San Francisco, CA; New York, NY",
+				Title: "Senior ML Engineer", Location: "San Francisco, California",
 				Description: reanchorTestJD("Platform team."),
 			},
 			wantCurrent:        true,
@@ -303,7 +303,7 @@ func TestWorkedOnReanchorConcurrentClearAndStoreFailure(t *testing.T) {
 			Description: reanchorTestJD("Concurrent clear test."),
 		}
 		p2 := p1
-		p2.Location = "San Francisco, CA; Remote"
+		p2.Location = "San Francisco, California"
 
 		if _, err := pipeline.Reconcile(ctx, led, board, []posting.Posting{p1}, t0); err != nil {
 			t.Fatal(err)
@@ -358,7 +358,7 @@ func TestWorkedOnReanchorConcurrentClearAndStoreFailure(t *testing.T) {
 			Description: reanchorTestJD("Store failure test."),
 		}
 		jb2 := jb1
-		jb2.Location = "San Francisco, CA; Remote"
+		jb2.Location = "San Francisco, California"
 
 		diceBoard := sources.Board{ATS: posting.Dice, Token: "dice", Company: "Dice"}
 		if _, err := pipeline.Reconcile(ctx, led, diceBoard, []posting.Posting{jb1}, t0); err != nil {

@@ -16,8 +16,10 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
+	"github.com/bharathvbcr/decide/jev"
 )
 
 // maxSuggestInput caps the request read from stdin: 60 labels and a posting.
@@ -81,8 +83,31 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 		return nil, draft.CodeBadRequest, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
+		return nil, codeConfig, err
+	}
+	ctx, cancel := signalContext()
+	defer cancel()
+
+	// One Jarvis read serves the owner identity and the contact matcher below,
+	// and its failure keeps its own code.
+	var jarvisValues map[string]string
+	var ident *ownerIdentity
+	if _, configured := autofillJarvisStore(); configured {
+		jarvisValues, err = loadJarvisContactMap(ctx)
+		if err != nil {
+			return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		}
+		ident, err = loadOwnerIdentityWithJarvisStrings(cfg, e.stateDir, jarvisContactStrings(jarvisValues))
+	} else {
+		ident, err = loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	}
+	if err != nil {
+		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
+	}
+	// Checked on the identity just loaded, not on a second Jarvis read.
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
 		return nil, codeConfig, err
 	}
 	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
@@ -90,25 +115,18 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 	if !draftLLM.Configured() && !ftLLM.Configured() {
 		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
-	ctx, cancel := signalContext()
-	defer cancel()
-
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
-	if err != nil {
-		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
-	}
 	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
 	// One metered provider for triage and drafts when they share a provider.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
+	jarvisMatch, code, err := e.identifyingMatcherFor(cfg, "suggest", jarvisValues)
 	if err != nil {
 		return nil, code, err
 	}
-	// Owner identity (track words, letterhead, Jarvis catalog via loadOwnerIdentity)
-	// and the Jarvis contact identifying words (loadIdentifyingMatcher) both gate
+	// Owner identity (track words, letterhead, Jarvis catalog)
+	// and the Jarvis contact identifying words (identifyingMatcherFor) both gate
 	// the drafts and the engine: a field either one flags is not sent.
 	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter
@@ -166,14 +184,30 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 // cloud decision model when configured (falling back to global decide), then
 // the fieldtriage LLM fallback (falling back to llm.triage_model).
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
-	rt, err := w.buildDecisionRouter(context.Background(), decisionProfile{
+	ctx := context.Background()
+	// p is the draft workflow's provider. A fieldtriage entry that names another
+	// provider or key gets its own; without a model the LLM tier is left out.
+	ftLLM, draftLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage), w.cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	if ftLLM.Overridden && (p == nil || ftLLM.Provider != draftLLM.Provider || ftLLM.KeyEnv != draftLLM.KeyEnv || ftLLM.KeychainService != draftLLM.KeychainService) {
+		fp, err := w.providerFor(ctx, config.WorkflowFieldTriage)
+		if err != nil {
+			w.warnf("fieldtriage llm (%s/%s) disabled: %v", ftLLM.Provider, ftLLM.Model, err)
+		} else {
+			p = fp
+		}
+	}
+	tiers := []decisionTier{tierFM, tierDecision}
+	if p != nil && ftLLM.Model != "" {
+		tiers = append(tiers, tierLLM)
+	}
+	rt, err := w.buildDecisionRouter(ctx, decisionProfile{
 		Name:             "suggest",
-		Tiers:            []decisionTier{tierFM, tierDecision, tierLLM},
+		Workflow:         config.WorkflowFieldTriage,
+		Tiers:            tiers,
 		Descriptions:     fieldtriage.Descriptions(),
 		Endpoint:         suggestDecisionEndpoint,
 		DoerFunc:         suggestDecisionDoer,
 		Provider:         p,
-		LLMModel:         w.cfg.LLM.EffectiveTriageModel(),
 		LogErrors:        true,
 		OptionalDecision: true,
 	})
@@ -192,23 +226,19 @@ func (w *wired) fieldDecider(ctx context.Context, d egress.Doer) (*fielddecide.A
 		return fielddecide.New(false, nil, w.stateDir), nil
 	}
 	if rd.Provider == config.WorkflowLappi {
-		if w.cfg.Decide.Lappi == nil {
-			return fielddecide.New(true, nil, w.stateDir), nil
-		}
-		lb, err := lappi.NewBackend(lappi.BackendConfig{
-			App:     "vani",
-			Socket:  w.cfg.Decide.Lappi.Socket,
-			Timeout: time.Duration(w.cfg.Decide.Lappi.TimeoutMS) * time.Millisecond,
-		})
+		lb, err := w.buildLocalLappiBackend(w.fieldDecideProfile())
 		if err != nil {
 			return nil, fmt.Errorf("autofill_decision lappi: %w", err)
+		}
+		if lb == nil { // not a typed nil in the backend interface
+			return fielddecide.New(true, nil, w.stateDir), nil
 		}
 		return fielddecide.New(true, lb, w.stateDir), nil
 	}
 	if !rd.Configured() {
 		return fielddecide.New(false, nil, w.stateDir), nil
 	}
-	spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
+	spend, err := w.sharedDecisionDailyCap()
 	if err != nil {
 		return nil, fmt.Errorf("autofill_decision budget: %w", err)
 	}

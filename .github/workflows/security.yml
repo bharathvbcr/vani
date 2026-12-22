@@ -4,6 +4,8 @@
 # No secret, no model call; ubuntu-latest only.
 name: security
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
@@ -17,19 +19,9 @@ on:
       - "scripts/deps.lock"
       - "extension/package.json"
       - "extension/bun.lock"
+      - ".bun-version"
       - ".github/workflows/security.yml"
-  pull_request:
-    paths:
-      - "go.mod"
-      - "go.sum"
-      - "decide/go.mod"
-      - "decide/go.sum"
-      - "rkb/go.mod"
-      - "rkb/go.sum"
-      - "scripts/deps.lock"
-      - "extension/package.json"
-      - "extension/bun.lock"
-      - ".github/workflows/security.yml"
+  workflow_call:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
@@ -38,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-${{ github.ref }}
+  group: security-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -84,6 +76,11 @@ jobs:
           persist-credentials: false
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Require the pinned Bun
+        run: test "$(bun --version)" = "$(cat .bun-version)"
 
       - name: Audit the extension's dependencies
         working-directory: extension

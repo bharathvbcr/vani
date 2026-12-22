@@ -127,4 +127,119 @@ describe("typecheck gate", () => {
     expect(Object.keys(dev)).toEqual(["typescript"]);
     expect(dev.typescript).toMatch(/^\d+\.\d+\.\d+$/); // no caret, tilde or range
   });
+
+  test("repo .bun-version pins an exact Bun release matching 1.5.0", async () => {
+    const bunVer = (await Bun.file(join(import.meta.dir, "../../.bun-version")).text()).trim();
+    expect(bunVer).toBe("1.5.0");
+    expect(bunVer).toMatch(/^\d+\.\d+\.\d+$/);
+  });
+
+  test("when ../.bun-version is present, mismatched Bun fails before bun install with an upgrade error", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "vani-tc-repo-"));
+    const extRoot = join(repoRoot, "extension");
+    mkdirSync(join(extRoot, "scripts"), { recursive: true });
+    copyFileSync(script, join(extRoot, "scripts/typecheck.sh"));
+    writeFileSync(join(repoRoot, ".bun-version"), "1.5.0\n");
+    writeFileSync(join(extRoot, "package.json"), JSON.stringify({ name: "x", private: true, devDependencies: { typescript: PIN } }));
+    writeFileSync(join(extRoot, "tsconfig.json"), "{}");
+    mkdirSync(join(extRoot, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(extRoot, "node_modules/.bin/tsc"), compiler(PIN, 0));
+    chmodSync(join(extRoot, "node_modules/.bin/tsc"), 0o755);
+
+    const stub = join(extRoot, "stub");
+    mkdirSync(stub);
+    writeFileSync(
+      join(stub, "bun"),
+      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"1.2.14\"; exit 0; fi\necho 'INSTALL_SHOULD_NOT_RUN' >&2\nexit 99\n",
+    );
+    chmodSync(join(stub, "bun"), 0o755);
+
+    const r = run(extRoot);
+    expect(r.code).not.toBe(0);
+    expect(r.out).not.toContain("ok");
+    expect(r.err).toContain(".bun-version");
+    expect(r.err).toContain("1.2.14");
+    expect(r.err).toContain("1.5.0");
+    expect(r.err).toContain("upgrade");
+    expect(r.err).not.toContain("INSTALL_SHOULD_NOT_RUN");
+  });
+
+  test("when ../.bun-version is present and active Bun matches, typecheck succeeds", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "vani-tc-repo-"));
+    const extRoot = join(repoRoot, "extension");
+    mkdirSync(join(extRoot, "scripts"), { recursive: true });
+    copyFileSync(script, join(extRoot, "scripts/typecheck.sh"));
+    writeFileSync(join(repoRoot, ".bun-version"), "1.5.0\n");
+    writeFileSync(join(extRoot, "package.json"), JSON.stringify({ name: "x", private: true, devDependencies: { typescript: PIN } }));
+    writeFileSync(join(extRoot, "tsconfig.json"), "{}");
+    mkdirSync(join(extRoot, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(extRoot, "node_modules/.bin/tsc"), compiler(PIN, 0));
+    chmodSync(join(extRoot, "node_modules/.bin/tsc"), 0o755);
+
+    const stub = join(extRoot, "stub");
+    mkdirSync(stub);
+    writeFileSync(
+      join(stub, "bun"),
+      "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"1.5.0\"; exit 0; fi\nexit 0\n",
+    );
+    chmodSync(join(stub, "bun"), 0o755);
+
+    const r = run(extRoot);
+    expect(r.code).toBe(0);
+    expect(r.out.trim()).toBe("typecheck: ok");
+  });
+
+  test("when ../.bun-version is empty, typecheck fails", () => {
+    const repoRoot = mkdtempSync(join(tmpdir(), "vani-tc-repo-"));
+    const extRoot = join(repoRoot, "extension");
+    mkdirSync(join(extRoot, "scripts"), { recursive: true });
+    copyFileSync(script, join(extRoot, "scripts/typecheck.sh"));
+    writeFileSync(join(repoRoot, ".bun-version"), "   \n");
+    writeFileSync(join(extRoot, "package.json"), JSON.stringify({ name: "x", private: true, devDependencies: { typescript: PIN } }));
+    writeFileSync(join(extRoot, "tsconfig.json"), "{}");
+    mkdirSync(join(extRoot, "stub"));
+    writeFileSync(join(extRoot, "stub/bun"), "#!/bin/sh\necho 1.5.0\n");
+    chmodSync(join(extRoot, "stub/bun"), 0o755);
+
+    const r = run(extRoot);
+    expect(r.code).not.toBe(0);
+    expect(r.out).not.toContain("ok");
+    expect(r.err).toContain(".bun-version is empty");
+  });
+
+  /** A scratch repository pinning `pin`, whose stub `bun` reports `active`. */
+  function runWithBun(pin: string, active: string): { code: number; out: string; err: string } {
+    const repoRoot = mkdtempSync(join(tmpdir(), "vani-tc-repo-"));
+    const extRoot = join(repoRoot, "extension");
+    mkdirSync(join(extRoot, "scripts"), { recursive: true });
+    copyFileSync(script, join(extRoot, "scripts/typecheck.sh"));
+    writeFileSync(join(repoRoot, ".bun-version"), `${pin}\n`);
+    writeFileSync(join(extRoot, "package.json"), JSON.stringify({ name: "x", private: true, devDependencies: { typescript: PIN } }));
+    writeFileSync(join(extRoot, "tsconfig.json"), "{}");
+    mkdirSync(join(extRoot, "node_modules/.bin"), { recursive: true });
+    writeFileSync(join(extRoot, "node_modules/.bin/tsc"), compiler(PIN, 0));
+    chmodSync(join(extRoot, "node_modules/.bin/tsc"), 0o755);
+    const stub = join(extRoot, "stub");
+    mkdirSync(stub);
+    writeFileSync(join(stub, "bun"), `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "${active}"; fi\nexit 0\n`);
+    chmodSync(join(stub, "bun"), 0o755);
+    return run(extRoot);
+  }
+
+  test("a patch difference from the pinned Bun passes with a warning", () => {
+    for (const active of ["1.5.1", "1.5.27"]) {
+      const r = runWithBun("1.5.0", active);
+      expect([active, r.code, r.out.trim()]).toEqual([active, 0, "typecheck: ok"]);
+      expect(r.err).toContain("patch release");
+    }
+  });
+
+  test("a different major or minor, a pre-release or an unreadable Bun version still fails", () => {
+    for (const active of ["1.4.4", "1.6.0", "2.5.0", "11.5.0", "1.50.0", "1.5", "1.5.", "1.5.x", "1.5.1-canary.3", ""]) {
+      const r = runWithBun("1.5.0", active);
+      expect([active, r.code]).toEqual([active, 1]);
+      expect(r.out).not.toContain("ok");
+      expect(r.err).toContain("version mismatch");
+    }
+  });
 });

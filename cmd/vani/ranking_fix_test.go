@@ -64,12 +64,12 @@ func TestAdvanceOrderCarriesTheConfig(t *testing.T) {
 	cfg.TitleSignals = config.TitleSignals{Include: []string{"Inference"}}
 	cfg.DropRules = []config.DropRule{{Slot: "sponsorship", Values: []string{"no_sponsorship"}}}
 	cfg.AgeNeutralCompanies = []string{"Acme"}
-	opt := newWired(cfg, state, io.Discard).advanceOrder(nil)
+	opt := newWired(cfg, state, io.Discard).advanceOrderFor(nil)
 	if opt == nil {
 		t.Fatal("no order option with semantic matching on")
 	}
 	set := settingsOf([]orderOption{opt})
-	if set.rc == nil || set.rc.TitleRank == nil || len(set.rc.DropRules) != 1 || !set.rc.AgeNeutral["acme"] {
+	if set.rc.TitleRank == nil || len(set.rc.DropRules) != 1 || !set.rc.AgeNeutral["acme"] {
 		t.Errorf("settings %+v", set)
 	}
 }

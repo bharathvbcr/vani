@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -120,23 +121,27 @@ func validateAnthropicBaseURL(raw string) (host string, loopback bool, err error
 // llmEgressConfig builds the egress.Config for a Manvi LLM adapter:
 // NoRedirects is always true, Timeout is bounded at llmEgressTimeout, and
 // AllowedHosts covers allowed plus the configured provider's validated host.
-// When loopback is true (a local ANTHROPIC_BASE_URL), the caller uses
+// provider is a config.ProviderType*, baseURL its API root ("" for the default).
+// When loopback is true (a local base URL), the caller uses
 // egress.NewLoopback instead of egress.New.
-func llmEgressConfig(allowed []string, provider, anthropicBaseURL string) (cfg egress.Config, loopback bool, err error) {
+func llmEgressConfig(allowed []string, provider, baseURL string) (cfg egress.Config, loopback bool, err error) {
 	var host string
 	switch provider {
-	case "gemini":
+	case config.ProviderTypeGemini:
 		host = geminiAPIHost
-	case "anthropic":
-		host, loopback, err = validateAnthropicBaseURL(anthropicBaseURL)
-		if err != nil {
-			return egress.Config{}, false, err
+		if baseURL != "" {
+			host, loopback, err = config.CheckProviderBaseURL(baseURL)
 		}
-		if loopback {
-			return egress.Config{NoRedirects: true}, true, nil
-		}
+	case config.ProviderTypeAnthropic:
+		host, loopback, err = validateAnthropicBaseURL(baseURL)
 	default:
-		return egress.Config{}, false, fmt.Errorf("unknown provider %q", provider)
+		err = fmt.Errorf("unknown provider %q", provider)
+	}
+	if err != nil {
+		return egress.Config{}, false, err
+	}
+	if loopback {
+		return egress.Config{NoRedirects: true}, true, nil
 	}
 	hosts := slices.Clone(allowed)
 	if !egress.AllowsHost(hosts, host) {
@@ -147,6 +152,26 @@ func llmEgressConfig(allowed []string, provider, anthropicBaseURL string) (cfg e
 		Timeout:      llmEgressTimeout,
 		NoRedirects:  true,
 	}, false, nil
+}
+
+// manviEgressTransport is the transport a Manvi adapter of the given provider
+// type is built with (withManviTransport), so every request it sends goes
+// through Vani's egress policy.
+func manviEgressTransport(allowed []string, provider, baseURL string) (http.RoundTripper, error) {
+	cfg, loopback, err := llmEgressConfig(allowed, provider, baseURL)
+	if err != nil {
+		return nil, err
+	}
+	var d egress.Doer
+	if loopback {
+		d, err = egress.NewLoopback(llmHTTPTimeout, 0)
+	} else {
+		d, err = manviEgressDoer(cfg)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("llm egress: %w", err)
+	}
+	return doerRoundTripper{doer: d}, nil
 }
 
 // budgetLedgerPath is the llm budget ledger file for this run's UTC day. The
@@ -252,7 +277,14 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 		} else {
 			baseURL = os.Getenv("ANTHROPIC_BASE_URL")
 		}
-		a, err := anthropic.NewForWorkspace(baseURL, os.Getenv(credentials.AnthropicWorkspaceEnv), resolve)
+		rt, err := manviEgressTransport(w.cfg.AllowedHosts, pc.Type, baseURL)
+		if err != nil {
+			return nil, err
+		}
+		var a *anthropic.Adapter
+		withManviTransport(rt, func() {
+			a, err = anthropic.NewForWorkspace(baseURL, os.Getenv(credentials.AnthropicWorkspaceEnv), resolve)
+		})
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", credentials.AnthropicWorkspaceEnv, err)
 		}
@@ -268,11 +300,17 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 				return nil, fmt.Errorf("provider %q host %q is not in allowed_hosts", name, host)
 			}
 		}
-		resolve, err := w.resolveProviderSecret(name, pc, true)
+		resolve, err := w.resolveProviderSecret(ctx, name, pc, true)
 		if err != nil {
 			return nil, err
 		}
-		inner = gemini.New(pc.BaseURL, resolve)
+		rt, err := manviEgressTransport(w.cfg.AllowedHosts, pc.Type, pc.BaseURL)
+		if err != nil {
+			return nil, err
+		}
+		withManviTransport(rt, func() {
+			inner = gemini.New(pc.BaseURL, resolve)
+		})
 
 	case config.ProviderTypeOpenAICompat:
 		host, loopback, err := config.CheckProviderBaseURL(pc.BaseURL)
@@ -290,6 +328,7 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 				AllowedHosts:    w.cfg.AllowedHosts,
 				Timeout:         llmHTTPTimeout,
 				PerHostInterval: 50 * time.Millisecond,
+				NoRedirects:     true,
 			})
 		}
 		if err != nil {
@@ -298,7 +337,7 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 		var resolve func() (credentials.Secret, error)
 		needsKey := len(pc.KeyEnvs) > 0 || pc.KeychainService != ""
 		if needsKey {
-			resolve, err = w.resolveProviderSecret(name, pc, false)
+			resolve, err = w.resolveProviderSecret(ctx, name, pc, false)
 			if err != nil {
 				return nil, err
 			}
@@ -337,7 +376,7 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 		})
 		// Route every HTTP call through Vani's egress.Doer.
 		adapter.Client().HTTP = &http.Client{
-			Transport: llmDoerRoundTripper{doer: d},
+			Transport: doerRoundTripper{doer: d},
 			Timeout:   llmHTTPTimeout,
 		}
 		inner = &openAICompatProvider{
@@ -369,14 +408,14 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 // resolveProviderSecret resolves the API key for a non-Anthropic provider from
 // its configured environment variables first, then its validated Keychain
 // service (respecting VANI_NO_KEYCHAIN=1). Never puts a key value in an error.
-func (w *wired) resolveProviderSecret(name string, pc config.ProviderConfig, tryManviGemini bool) (func() (credentials.Secret, error), error) {
+func (w *wired) resolveProviderSecret(ctx context.Context, name string, pc config.ProviderConfig, tryManviGemini bool) (func() (credentials.Secret, error), error) {
 	if tryManviGemini && len(pc.KeyEnvs) == 0 {
 		resolver := credentials.NewResolver()
 		if _, err := resolver.Resolve("gemini"); err == nil {
 			return func() (credentials.Secret, error) { return resolver.Resolve("gemini") }, nil
 		}
 	}
-	key, from, why := w.modelKey(name, pc.KeyEnvs, pc.KeychainService)
+	key, from, why := w.modelKey(ctx, name, pc.KeyEnvs, pc.KeychainService)
 	if key == "" {
 		if tryManviGemini {
 			resolver := credentials.NewResolver()
@@ -400,19 +439,6 @@ func (w *wired) resolveProviderSecret(name string, pc config.ProviderConfig, try
 	return func() (credentials.Secret, error) {
 		return credentials.NewSecret(key, source), nil
 	}, nil
-}
-
-// llmDoerRoundTripper adapts egress.Doer to http.RoundTripper so Manvi's
-// openaicompat transport sends every HTTP call through Vani's egress policy.
-type llmDoerRoundTripper struct {
-	doer egress.Doer
-}
-
-func (rt llmDoerRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	if rt.doer == nil {
-		return nil, errors.New("providerwire: nil egress.Doer")
-	}
-	return rt.doer.Do(req.Context(), req)
 }
 
 // openAICompatProvider wraps openaicompat.Adapter to satisfy llm.Provider and
@@ -455,6 +481,60 @@ func (p *openAICompatProvider) AppliedMaxTokens(req llm.Request) int {
 }
 
 func (p *openAICompatProvider) ReplayableOn(fromModel, toModel string) bool { return false }
+
+// metadataProvider returns an unauthenticated adapter for name so callers that
+// only inspect Capability or published prices (pricing.go) never resolve a key
+// or touch the network, while keeping provider construction isolated here.
+func metadataProvider(name string) llm.Provider {
+	noResolve := func() (credentials.Secret, error) {
+		return credentials.Secret{}, errors.New("unauthenticated metadata provider")
+	}
+	switch name {
+	case "gemini":
+		return gemini.New("", noResolve)
+	case "anthropic":
+		return anthropic.New("", noResolve)
+	default:
+		return nil
+	}
+}
+
+// sharedProvider returns the process/run's shared metered llm.Provider for
+// today's UTC budget ledger path, building it once on first use so parallel
+// callers (such as triage fallback and escalation) cannot open two ledgers on
+// the same file and double-spend.
+func (w *wired) sharedProvider(ctx context.Context) (llm.Provider, error) {
+	path := w.budgetLedgerPath()
+	w.mu.Lock()
+	if w.meteredProvider != nil && w.providerPath == path {
+		p := w.meteredProvider
+		w.mu.Unlock()
+		return p, nil
+	}
+	w.mu.Unlock()
+
+	w.providerLoad.Lock()
+	defer w.providerLoad.Unlock()
+
+	path = w.budgetLedgerPath()
+	w.mu.Lock()
+	if w.meteredProvider != nil && w.providerPath == path {
+		p := w.meteredProvider
+		w.mu.Unlock()
+		return p, nil
+	}
+	w.mu.Unlock()
+
+	p, err := w.provider(ctx)
+	if err != nil {
+		return nil, err
+	}
+	w.mu.Lock()
+	w.providerPath = path
+	w.meteredProvider = p
+	w.mu.Unlock()
+	return p, nil
+}
 
 // pricedProvider meters the adapter at the configured prices for the configured
 // model (the operator's conservative figures, which win over any table the

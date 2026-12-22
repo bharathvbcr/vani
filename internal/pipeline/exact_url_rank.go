@@ -75,7 +75,8 @@ type exactURLCandidate struct {
 	key        posting.Key
 	status     posting.Status
 	sourceHost string
-	reqs       []string
+	reqs       classifiedRequisitions
+	board      string // canonical job-board name (boardOfPosting); "" for an employer
 	countries  []string
 	// ref is an optional caller-defined handle (e.g. index into nearDup.recs).
 	ref int
@@ -96,7 +97,8 @@ type exactURLResolveOptions struct {
 
 // resolveExactURLClaimant finds the unique open exact-URL claimant across
 // subject's identity urls using the shared three-level exactURLRank,
-// conflictingCountries, conflictingRequisitions, and survivorPolicy rules.
+// conflictingCountries, conflictingClassifiedRequisitions, and survivorPolicy
+// rules.
 //
 // forEachAtURL invokes yield for each indexed candidate sharing URL u; if
 // stop != nil && stop() returns true, resolution aborts and returns ok=false.
@@ -212,10 +214,7 @@ func resolveExactURLClaimant(
 	if !hasResolved {
 		return exactURLCandidate{}, false, true
 	}
-	// Exact-URL matching intentionally checks the full requisitionIDs union
-	// rather than provenance-filtered lexical requisitions: on a shared
-	// normalized URL, any disjoint job-naming parameter names a distinct listing.
-	if conflictingRequisitions(subject.reqs, resolved.reqs) {
+	if conflictingClassifiedRequisitions(subject.reqs, subject.board, resolved.reqs, resolved.board) {
 		return exactURLCandidate{}, false, true
 	}
 	return resolved, true, true
@@ -246,5 +245,5 @@ func sharesSuperiorExactURL(a, b *dupRec) bool {
 	if conflictingCountries(a.place().side.countries, b.place().side.countries) {
 		return false
 	}
-	return !conflictingRequisitions(a.reqs, b.reqs)
+	return !conflictingLexicalRequisitions(a, b)
 }

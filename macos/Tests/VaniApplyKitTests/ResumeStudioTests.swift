@@ -537,7 +537,7 @@ final class ResumeWordsTests: XCTestCase {
         XCTAssertEqual(try text("not_stale").offer, .buildAgain)
         XCTAssertTrue(try text("damaged").message.contains("not the same as having no resume"))
         XCTAssertTrue(try text("timeout").message.contains("Nothing is saved unless"))
-        XCTAssertTrue(try text("budget_exhausted").message.contains("spending cap"))
+        XCTAssertTrue(try text("budget_exhausted").message.contains("daily language-model cap is spent"))
         XCTAssertTrue(try text("account", "anthropic-account is not installed").message.contains("anthropic-account"))
     }
 

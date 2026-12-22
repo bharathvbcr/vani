@@ -252,8 +252,11 @@ export function hasValue(ref: FieldRef): boolean {
   const el = ref.els[0];
   if (!el) return false;
 
+  // An unticked lone checkbox reads ["no"] (extract.ts): only its live state says whether it is ticked.
+  const readsUnticked = ref.info.kind === "checkbox" && ref.info.value?.length === 1 && ref.info.value[0] === "no";
+
   // If already extracted non-empty values into info (e.g. combobox, split-date, split-phone)
-  if (ref.info.value && ref.info.value.length > 0 && ref.info.value.some(v => v.trim() !== "")) {
+  if (!readsUnticked && ref.info.value && ref.info.value.length > 0 && ref.info.value.some(v => v.trim() !== "")) {
     return true;
   }
 

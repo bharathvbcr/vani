@@ -414,19 +414,33 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 	return clamp01(fresh), freshNote
 }
 
+// corroborationWeights are the parts (indexes of BlendOf's parts) that can
+// corroborate a mismatch, with their DefaultWeights shares.
+var corroborationWeights = func() [3]struct {
+	part   int
+	weight float64
+} {
+	d := DefaultWeights()
+	return [3]struct {
+		part   int
+		weight float64
+	}{{1, d.Coverage}, {2, d.Semantic}, {4, d.Title}}
+}()
+
 // mismatchCorroboration returns a bounded [0,1] corroboration score from the
 // known non-fit signals (coverage, semantic similarity, and title signals),
-// weighted by their normalized blend weights and explicitly excluding fit,
-// keyword, employer, and kb_match. At least two independent known signals with
-// positive weight are required so a single inflated signal cannot soften a
-// mismatch gate.
+// weighted by the hand weights (corroborationWeights) and explicitly excluding
+// fit, keyword, employer, and kb_match. The weights are not w's: rankfit fits
+// the shares with the gate held fixed (rankfit.Item.Gate), so the gate must not
+// move with them. At least two independent known signals are required so a
+// single inflated signal cannot soften a mismatch gate.
 func mismatchCorroboration(parts *[7]blendPart) float64 {
 	var wSum, vSum float64
 	var n int
-	for _, idx := range [...]int{1, 2, 4} {
-		if parts[idx].known && parts[idx].weight > 0 {
-			wSum += parts[idx].weight
-			vSum += parts[idx].weight * clamp01(parts[idx].value)
+	for _, c := range corroborationWeights {
+		if parts[c.part].known {
+			wSum += c.weight
+			vSum += c.weight * clamp01(parts[c.part].value)
 			n++
 		}
 	}

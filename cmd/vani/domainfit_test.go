@@ -360,7 +360,7 @@ func TestLocalBackendNamedDomainFitDescriptionsAndPerSlotInstructions(t *testing
 	p := posting.Posting{Key: "gh:acme:lb1", Title: "Staff ML Engineer", Description: "Inference."}
 
 	// 1. per_slot mode with 5-slot question attaches DomainFitDescriptions and DomainFitPrompt.
-	lbPerSlot, err := localBackendNamed(&config.Local{Model: "local-test", Questions: "per_slot"}, srv.URL, "local-test")
+	lbPerSlot, err := localBackendNamed(config.Decide{DomainFit: true}, &config.Local{Model: "local-test", Questions: "per_slot"}, srv.URL, "local-test")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +392,7 @@ func TestLocalBackendNamedDomainFitDescriptionsAndPerSlotInstructions(t *testing
 	}
 
 	// 3. Combined mode with 5-slot question also attaches DomainFitDescriptions.
-	lbCombined, err := localBackendNamed(&config.Local{Model: "local-test"}, srv.URL, "local-test")
+	lbCombined, err := localBackendNamed(config.Decide{DomainFit: true}, &config.Local{Model: "local-test"}, srv.URL, "local-test")
 	if err != nil {
 		t.Fatal(err)
 	}

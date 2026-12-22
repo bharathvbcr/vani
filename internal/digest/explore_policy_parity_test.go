@@ -47,7 +47,7 @@ func TestExploreExcludesHardExcludedDrops(t *testing.T) {
 		},
 	}
 	recs := []ledger.Record{applyExcl, triageExcl, titleDrop}
-	_, _, shown := RenderShown(recs, nil, day, Counts{}, Options{ExploreDropped: 10, Rules: rules})
+	_, _, shown := RenderShown(recs, nil, day, Counts{}, Options{ExploreDropped: 10, RankContext: &jobinsight.RankContext{DropRules: rules}})
 	var gotKeys []posting.Key
 	for _, s := range shown {
 		if s.Section == SectionExplore && s.Source == ExploreSourceDropped {
@@ -199,11 +199,10 @@ func TestAgeNeutralExemptsUndatedInTopOpenAndExplore(t *testing.T) {
 		undatedPlainDrop,
 	}
 	opts := Options{
-		AgeNeutral:       jobinsight.AgeNeutralSet([]string{"Google"}),
+		RankContext:      &jobinsight.RankContext{AgeNeutral: jobinsight.AgeNeutralSet([]string{"Google"}), DropRules: rules},
 		TopOpen:          1,
 		ExploreBelowFold: 5,
 		ExploreDropped:   5,
-		Rules:            rules,
 	}
 	_, _, shown := RenderShown(recs, nil, day, Counts{}, opts)
 
@@ -249,7 +248,7 @@ func TestExploreExcludesAbsentDroppedPostings(t *testing.T) {
 
 	_, _, shown := RenderShown([]ledger.Record{closedDrop, liveDrop}, nil, day, Counts{}, Options{
 		ExploreDropped: 10,
-		Rules:          rules,
+		RankContext:    &jobinsight.RankContext{DropRules: rules},
 		AbsentDropped:  map[posting.Key]bool{closedDrop.Key: true},
 	})
 	var gotKeys []posting.Key

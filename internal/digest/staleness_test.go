@@ -333,7 +333,7 @@ func TestTopOpenAndExploreAgeNeutralExemption(t *testing.T) {
 		TopOpen:          1,
 		ExploreBelowFold: 1,
 		ExploreDropped:   1,
-		AgeNeutral:       ageNeutral,
+		RankContext:      &jobinsight.RankContext{AgeNeutral: ageNeutral},
 	})
 
 	var topKeys []posting.Key
@@ -380,7 +380,7 @@ func TestTopOpenAndExploreAgeNeutralExemption(t *testing.T) {
 	_, _, shownAll := RenderShown(recs, nil, now, Counts{}, Options{
 		TopOpen:        10,
 		ExploreDropped: 10,
-		AgeNeutral:     ageNeutral,
+		RankContext:    &jobinsight.RankContext{AgeNeutral: ageNeutral},
 	})
 	var allTop []posting.Key
 	for _, s := range shownAll {

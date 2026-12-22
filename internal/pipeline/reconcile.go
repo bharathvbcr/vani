@@ -278,12 +278,15 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// never alter Summary.Open, Summary.Absent, mass-absence thresholds, or
 	// clock-behind detection for this board.
 	var clock clockEvidence
-	var open []posting.Key
+	var open, dropped []posting.Key
 	if full {
 		clock = idx.clockEvidence(prefix, now)
 		for _, k := range idx.board(prefix) { // in key order
-			if !closed(idx.info[k].status) {
+			switch st := idx.info[k].status; {
+			case !closed(st):
 				open = append(open, k)
+			case st == posting.Dropped:
+				dropped = append(dropped, k)
 			}
 		}
 	}
@@ -459,7 +462,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: ann, Reason: "changed"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Changed++
 		case rec.Status == posting.Dead:
@@ -588,17 +591,8 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	// never ages them, so the two never touch the same record. Both use the
 	// pre-listing clock and open snapshots captured before the listed loop.
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
-	// The absence pass (liveness.go). open is the board's open keys as the
-	// index held them when the board started, before this listing.
-	var open, dropped []posting.Key
-	for _, k := range idx.board(prefix) { // in key order
-		st := idx.info[k].status
-		if !closed(st) {
-			open = append(open, k)
-		} else if st == posting.Dropped {
-			dropped = append(dropped, k)
-		}
-	}
+	// The absence pass (liveness.go) and the dropped-liveness index. open and
+	// dropped are the board's keys as the index held them before this listing.
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
 	if err == nil {

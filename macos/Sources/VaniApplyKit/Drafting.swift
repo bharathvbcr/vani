@@ -179,67 +179,22 @@ public enum AnthropicAccount {
 public enum VaniConfig {
     static let maxBytes = 1 << 20
 
-    public static func llmProvider(configPath: String?) -> String? {
-        providers(configPath: configPath)?.llm?.provider
-    }
-
-    /// `decide.provider`: "openrouter" (also for an absent key or an unreadable config, as
-    /// vani reads it), "subq" or "gemini".
-    public static func decisionProvider(configPath: String?) -> String {
-        guard let p = providers(configPath: configPath)?.decide?.provider, !p.isEmpty else { return "openrouter" }
-        return p
-    }
-
     /// `autofill.provider`: "claude-code" (also for an absent or empty key or an unreadable
-    /// config, as vani reads it), "antigravity" or "manvi".
+    /// config, as vani reads it), "antigravity" or "manvi". Read here, not from
+    /// `vani config models`, because it decides whether a form review needs model keys at all.
     public static func autofillProvider(configPath: String?) -> String {
-        guard let p = providers(configPath: configPath)?.autofill?.provider, !p.isEmpty else { return "claude-code" }
+        guard let data = configData(configPath: configPath),
+              let p = (try? JSONDecoder().decode(AutofillFile.self, from: data))?.autofill?.provider,
+              !p.isEmpty else { return "claude-code" }
         return p
     }
 
-    /// The Keychain item and variable that carry the configured decision model's key into a
-    /// vani the app starts (cmd/vani decisionwire.go reads the same variables). An unknown
-    /// provider gets OpenRouter's, and vani then refuses the config with its own message.
-    public static func decisionKeyRoute(configPath: String?) -> ModelKeyRoute {
-        let decide = providers(configPath: configPath)?.decide
-        let provider = decide?.provider.flatMap { $0.isEmpty ? nil : $0 } ?? "openrouter"
-        switch provider {
-        case "subq": return ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY")
-        case "gemini": return ModelKeyRoute.aiStudio
-        default:
-            let custom = decide?.openrouter_key_env?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let envVar = custom.flatMap { isValidEnvVarName($0) ? $0 : nil } ?? "OPENROUTER_API_KEY"
-            return ModelKeyRoute(service: Keychain.openRouterService, envVar: envVar)
-        }
-    }
-
-    private static func isValidEnvVarName(_ name: String) -> Bool {
-        guard !name.isEmpty, name.utf8.count <= 128 else { return false }
-        var bytes = name.utf8.makeIterator()
-        guard let first = bytes.next(),
-              (first >= 0x41 && first <= 0x5A) || (first >= 0x61 && first <= 0x7A) || first == 0x5F else {
-            return false
-        }
-        while let b = bytes.next() {
-            let ok = (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) || b == 0x5F
-            if !ok { return false }
-        }
-        return true
-    }
-
-    private struct ProvidersFile: Decodable {
+    private struct AutofillFile: Decodable {
         struct Named: Decodable { let provider: String? }
-        struct Decide: Decodable {
-            let provider: String?
-            let openrouter_key_env: String?
-        }
-        let llm: Named?
-        let decide: Decide?
         let autofill: Named?
     }
 
-    /// The watchlist's board kinds, decoded on their own so a watchlist this reader cannot
-    /// parse never changes what `providers` says.
+    /// The watchlist's board kinds, decoded on their own so an unrelated field never breaks it.
     private struct WatchlistFile: Decodable {
         struct Board: Decodable { let ats: String? }
         let watchlist: [Board]?
@@ -781,14 +736,18 @@ public struct DraftRunner: Sendable {
         // Keychain item for the llm.
         if keys != .noKey, let llmRoute = models?.llmKeyRoute {
             env["VANI_NO_KEYCHAIN"] = "1"
-            let lookup: KeyLookup = llmRoute.service == Keychain.geminiService
-                ? aiStudioKey
-                : { try Keychain.genericPassword(service: llmRoute.service) }
-            let providerLabel = models?.activeLLMProvider?.label ?? models?.llm.provider ?? "the configured language model"
+            let lookup: KeyLookup
+            if llmRoute.service == Keychain.geminiService {
+                lookup = aiStudioKey
+            } else {
+                lookup = { try Keychain.genericPassword(service: llmRoute.service) }
+            }
+            let providerID: String = models?.llm.provider ?? ""
+            let providerLabel: String = models?.activeLLMProvider?.label ?? (providerID.isEmpty ? "the configured language model" : providerID)
             do {
                 guard let k = try Self.bounded(lookup, seconds: keychainTimeout),
                       !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return .failure("keychain", "Vani's config uses \(providerLabel) (llm.provider \(models?.llm.provider ?? "")), and there is no API key in the login Keychain (\(llmRoute.service)). Paste one in Settings.")
+                    return .failure("keychain", "Vani's config uses \(providerLabel) (llm.provider \(providerID)), and there is no API key in the login Keychain (\(llmRoute.service)). Paste one in Settings.")
                 }
                 env[llmRoute.envVar] = k
             } catch {

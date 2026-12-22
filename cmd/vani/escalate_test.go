@@ -607,13 +607,24 @@ func TestEscalationConfigChangeBypassesOldReadCache(t *testing.T) {
 
 	runWith := func(p posting.Posting, cfg config.Config, d decide.Decider) {
 		t.Helper()
+		triager := &jdtriage.Triager{D: d, TargetSummary: cfg.TargetSummary}
+		funnel := buildFunnel(cfg, false, nil, nil)
+		if e, ok := d.(*escalator); ok {
+			funnel.Escalate = func(ctx context.Context, post posting.Posting, ans decide.Answer) decide.Answer {
+				q, err := triager.Question(post)
+				if err != nil {
+					return ans
+				}
+				return e.escalate(ctx, q, ans)
+			}
+		}
 		r := &pipeline.Runner{
 			Ledger:      l,
-			Triager:     &jdtriage.Triager{D: d, TargetSummary: cfg.TargetSummary},
+			Triager:     triager,
 			SkipScoring: true,
 			SkipExplain: true,
 			Now:         func() time.Time { return t0.Add(time.Minute) },
-			Funnel:      pipeline.Funnel{Cache: pipeline.NewReadCache(), ModelID: triageModelID(cfg)},
+			Funnel:      funnel,
 		}
 		if err := r.Advance(ctx, p.Key); err != nil {
 			t.Fatal(err)
@@ -627,25 +638,27 @@ func TestEscalationConfigChangeBypassesOldReadCache(t *testing.T) {
 		t.Fatalf("run 1 primary calls = %d, want 1", pStub1.calls.Load())
 	}
 
-	// Run 2: enable escalation (below_p = 0.5) -> must miss ReadCache and escalate role_fit.
+	// Run 2: enable escalation (below_p = 0.5) -> reuses primary from ReadCache
+	// (zero primary calls) and escalates role_fit via Escalate hook.
 	cfgEsc := baseCfg
 	cfgEsc.Decide.Escalate = &config.Escalate{Enabled: true}
 	pStub2 := &primaryStub{ans: primaryAns}
 	f2 := &escFake{}
 	esc2, _, _ := testEscalator(t, pStub2, f2, cfgEsc.Decide.EscalateBelowP(), 10)
 	runWith(p2, cfgEsc, esc2)
-	if pStub2.calls.Load() != 1 || f2.calls.Load() != 1 {
-		t.Fatalf("run 2: primary=%d escalate=%d, want 1, 1 (cache must miss after enabling escalation)", pStub2.calls.Load(), f2.calls.Load())
+	if pStub2.calls.Load() != 0 || f2.calls.Load() != 1 {
+		t.Fatalf("run 2: primary=%d escalate=%d, want 0, 1 (primary must reuse ReadCache after enabling escalation)", pStub2.calls.Load(), f2.calls.Load())
 	}
 	r2, ok := l.Get(p2.Key)
-	if !ok || r2.Annotations[pipeline.AnnTriageInheritedFrom] != "" {
-		t.Fatalf("run 2 inherited from old unescalated record: %v", r2.Annotations)
+	if !ok || r2.Annotations[pipeline.AnnTriageInheritedFrom] != string(p1.Key) {
+		t.Fatalf("run 2 did not inherit primary from p1: %v", r2.Annotations)
 	}
 	if r2.Annotations["triage.role_fit.shadow_backend"] != escalateName || r2.Annotations["triage.seniority.shadow_backend"] != "" {
 		t.Fatalf("run 2 shadows unexpected: %v", r2.Annotations)
 	}
 
-	// Run 3: raise below_p to 0.8 -> must miss ReadCache and escalate both role_fit and seniority.
+	// Run 3: raise below_p to 0.8 -> reuses primary from ReadCache (zero primary
+	// calls) and escalates newly eligible slots.
 	higherP := 0.8
 	cfgHigher := baseCfg
 	cfgHigher.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &higherP}
@@ -653,8 +666,8 @@ func TestEscalationConfigChangeBypassesOldReadCache(t *testing.T) {
 	f3 := &escFake{}
 	esc3, _, _ := testEscalator(t, pStub3, f3, cfgHigher.Decide.EscalateBelowP(), 10)
 	runWith(p3, cfgHigher, esc3)
-	if pStub3.calls.Load() != 1 || f3.calls.Load() != 1 {
-		t.Fatalf("run 3: primary=%d escalate=%d, want 1, 1 (cache must miss after raising below_p)", pStub3.calls.Load(), f3.calls.Load())
+	if pStub3.calls.Load() != 0 || f3.calls.Load() != 1 {
+		t.Fatalf("run 3: primary=%d escalate=%d, want 0, 1 (primary must reuse ReadCache after raising below_p)", pStub3.calls.Load(), f3.calls.Load())
 	}
 	r3, ok := l.Get(p3.Key)
 	if !ok || r3.Annotations["triage.seniority.shadow_backend"] != escalateName {
@@ -766,7 +779,13 @@ func TestEscalationCapExhaustionNeverPoisonsReadCache(t *testing.T) {
 		SkipScoring: true,
 		SkipExplain: true,
 		Now:         func() time.Time { return t0.Add(3 * time.Minute) },
-		Funnel:      pipeline.Funnel{Cache: pipeline.NewReadCache(), ModelID: modelID},
+		Funnel: pipeline.Funnel{
+			Cache:           pipeline.NewReadCache(),
+			ModelID:         modelID,
+			EscalateEnabled: true,
+			EscalateBelowP:  cfg.Decide.EscalateBelowP(),
+			EscalateModel:   esc3.model,
+		},
 	}
 	if err := r3.Advance(ctx, p4.Key); err != nil {
 		t.Fatal(err)

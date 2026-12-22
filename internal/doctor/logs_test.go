@@ -116,8 +116,8 @@ func TestLogBoardRunsCountsAsTheRecordDoes(t *testing.T) {
 		`vani: board az/amazon: {New:2 Changed:0 Rerendered:0 Kept:0 Redated:0 Refreshed:1 Unchanged:457 Reappeared:0 Missed:1 Dead:2 Duplicate:0 Revived:1 Invalid:0}`,
 		`vani: board ab/Clera: {New:30 Changed:0 Rerendered:0 Kept:0 Redated:0 Refreshed:0 Unchanged:223 Reappeared:0 Missed:20 Dead:0 Duplicate:0 Revived:0 Invalid:0}`,
 		`vani: board wd/snapchat/snap: {New:0 Changed:0 Unchanged:0 Missed:42 Dead:0 Duplicate:3 ListedDuplicate:0}`, // twins marked, none listed
-		`vani: board ab/Clera: {New:31 Unchanged:223 Missed:20}`, // a later line for the board is its own
-		`vani: board gh/x: details {Listed:5}`,                   // not a reconcile line
+		`vani: board ab/Clera: {New:31 Unchanged:223 Missed:20}`,                                                     // a later line for the board is its own
+		`vani: board gh/x: details {Listed:5}`, // not a reconcile line
 	}, "\n")
 	got := LogBoardRuns(Log{Name: "r1.log", Body: []byte(body)}, "r1", t0)
 	want := map[string][3]int{"az:amazon": {461, 1, 2}, "ab:Clera": {254, 20, 0}, "wd:snapchat/snap": {0, 42, 0}}

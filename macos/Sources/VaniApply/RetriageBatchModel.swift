@@ -101,7 +101,7 @@ final class RetriageBatchModel {
         guard confirmation.canConfirm else { return }
         let keys = confirmation.keys, skip = skipRead
         begin(.running(total: keys.count, cancelling: false))
-        feedback?.announceStatus("Starting Sonnet re-triage for \(keys.count) \(keys.count == 1 ? "role" : "roles").")
+        feedback?.announceStatus("Asking \(RetriageWords.displayModel(plan.model)) to re-triage \(keys.count) \(keys.count == 1 ? "role" : "roles").")
         rows = Dictionary(uniqueKeysWithValues: keys.map { ($0, RetriageRowState.queued) })
         let c = client(), flag = flag, gen = generation
         Task {
@@ -184,7 +184,7 @@ final class RetriageBatchModel {
         case let .running(total, _):
             flag?.set()
             phase = .running(total: total, cancelling: true)
-            feedback?.announceStatus("Stopping batch Sonnet re-triage.")
+            feedback?.announceStatus("Stopping batch re-triage.")
         default:
             break
         }

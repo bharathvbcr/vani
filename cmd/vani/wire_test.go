@@ -188,11 +188,8 @@ func TestPageBrowserInterval(t *testing.T) {
 // A page board whose browser is missing is skipped with a warning, never
 // treated as an empty listing; with no other board, the run fails as unread.
 func TestRunOnceSkipsPageBoardWithoutLightpanda(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg := charConfig(t)
 	t.Setenv("PATH", t.TempDir())
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Watchlist = []sources.Board{{ATS: posting.Page, Token: "initech-careers", Company: "Initech",
 		URL: "https://careers.initech.example/jobs", LinkPattern: `^https://careers\.initech\.example/jobs/\d+$`}}
 	cfg.AllowedHosts = append(cfg.AllowedHosts, "careers.initech.example")
@@ -225,10 +222,7 @@ func TestRunOnceSkipsPageBoardWithoutLightpanda(t *testing.T) {
 // Lappi is the shadow until promoted, then first in the chain. Building the
 // runner never dials the agent.
 func TestLappiShadowThenPrimary(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := reasonsConfig(t)
 	cfg.Decide.Lappi = &config.Lappi{Socket: fakepath.Abs("/tmp/vani-test-no-agent.sock")}
 	cfg.Decide.Shadow = "lappi"
 	if err := cfg.Validate(); err != nil {
@@ -236,11 +230,7 @@ func TestLappiShadowThenPrimary(t *testing.T) {
 	}
 	router := func(cfg config.Config) (*pipeline.Runner, *decide.Router) {
 		t.Helper()
-		w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: &bytes.Buffer{}}
-		r, err := w.runner(context.Background(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		r, _ := runnerFor(t, cfg, t.TempDir())
 		tr, ok := r.Triager.(*jdtriage.Triager)
 		if !ok {
 			t.Fatalf("triager is %T", r.Triager)
@@ -252,22 +242,20 @@ func TestLappiShadowThenPrimary(t *testing.T) {
 		return r, rt
 	}
 	r, rt := router(cfg)
-	if sh := wiredShadow(r); strings.Join(rt.Backends(), ",") != "llm" || sh == nil || sh.Name() != "lappi" {
-		t.Fatalf("shadow mode: chain %q shadow %v", strings.Join(rt.Backends(), ","), sh)
+	if got := strings.Join(rt.Backends(), ","); got != "d1-ultra" || wiredShadow(r) == nil || wiredShadow(r).Name() != "lappi" {
+		t.Fatalf("shadow mode: chain %q shadow %v", got, wiredShadow(r))
 	}
 	cfg.Decide.Shadow = ""
 	cfg.Decide.Lappi.Primary = true
 	r, rt = router(cfg)
-	if sh := wiredShadow(r); strings.Join(rt.Backends(), ",") != "lappi,llm" || sh != nil {
-		t.Fatalf("primary mode: chain %q shadow %v", strings.Join(rt.Backends(), ","), sh)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi,d1-ultra" || wiredShadow(r) != nil {
+		t.Fatalf("primary mode: chain %q shadow %v", got, wiredShadow(r))
 	}
 }
 
 // A local decision model is the shadow only, never in the chain, and is asked
 // over loopback with the state as a plain string under its own name.
 func TestLocalModelIsAShadowOverLoopback(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	var body []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ = io.ReadAll(r.Body)
@@ -277,8 +265,7 @@ func TestLocalModelIsAShadowOverLoopback(t *testing.T) {
 		_, _ = io.WriteString(w, `{"answers":{"work_mode":{"choice":"remote","confidence":0.9}}}`)
 	}))
 	defer srv.Close()
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.Decide.Local = &config.Local{Endpoint: srv.URL + "/v1/systemone", Model: "test-d1", Questions: "per_slot"}
 	cfg.Decide.Shadow = "local"
 	if err := cfg.Validate(); err != nil {
@@ -290,12 +277,11 @@ func TestLocalModelIsAShadowOverLoopback(t *testing.T) {
 		t.Fatal(err)
 	}
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	sh := wiredShadow(r)
-	if got := strings.Join(rt.Backends(), ","); got != "llm" || sh == nil || sh.Name() != "local-test-d1-per_slot" {
-		t.Fatalf("chain %q shadow %v", got, sh)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || wiredShadow(r) == nil || wiredShadow(r).Name() != "local-test-d1-per_slot" {
+		t.Fatalf("chain %q shadow %v", got, wiredShadow(r))
 	}
 	q := jdtriage.Question(posting.Posting{Key: "k", Title: "Engineer", Description: "Fully remote."})
-	a, err := sh.Decide(context.Background(), q)
+	a, err := wiredShadow(r).Decide(context.Background(), q)
 	if err != nil || a.Backend != "local-test-d1-per_slot" || a.Slots["work_mode"].Value != "remote" {
 		t.Fatalf("answer %+v err %v", a, err)
 	}
@@ -320,16 +306,13 @@ func TestLocalModelIsAShadowOverLoopback(t *testing.T) {
 // With local.server, the runner uses only the endpoint runOnce started; before
 // a server is up there is no shadow, never a guessed address.
 func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		hits++
 		_, _ = io.WriteString(w, `{"answers":{"work_mode":{"choice":"remote","confidence":0.9}}}`)
 	}))
 	defer srv.Close()
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
+	cfg := charConfig(t)
 	cfg.Decide.Local = &config.Local{Model: "test-d1",
 		Server: &config.LocalServer{Binary: fakepath.Abs("/opt/llama/llama-server"), ModelPath: fakepath.Abs("/opt/models/d1.gguf")}}
 	cfg.Decide.Shadow = "local"
@@ -343,8 +326,8 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sh := wiredShadow(r); sh != nil {
-		t.Fatalf("shadow %s with no server started", sh.Name())
+	if wiredShadow(r) != nil {
+		t.Fatalf("shadow %s with no server started", wiredShadow(r).Name())
 	}
 	if !strings.Contains(warn.String(), "local decision model disabled") {
 		t.Fatalf("warnings: %s", warn.String())
@@ -355,12 +338,11 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sh := wiredShadow(r)
-	if sh == nil || sh.Name() != "local-d1-combined" {
-		t.Fatalf("shadow %v", sh)
+	if wiredShadow(r) == nil || wiredShadow(r).Name() != "local-d1-combined" {
+		t.Fatalf("shadow %v", wiredShadow(r))
 	}
 	q := jdtriage.Question(posting.Posting{Key: "k", Title: "Engineer", Description: "Fully remote."})
-	if a, err := sh.Decide(context.Background(), q); err != nil || a.Slots["work_mode"].Value != "remote" || hits != 1 {
+	if a, err := wiredShadow(r).Decide(context.Background(), q); err != nil || a.Slots["work_mode"].Value != "remote" || hits != 1 {
 		t.Fatalf("answer %+v err %v hits %d", a, err, hits)
 	}
 }
@@ -368,11 +350,8 @@ func TestLocalServerModeUsesTheStartedEndpoint(t *testing.T) {
 // A local server that cannot start costs the run its shadow, not the run:
 // it goes on to read boards (here, to the unreadable-board failure).
 func TestRunOnceGoesOnWhenTheLocalServerFails(t *testing.T) {
-	clearKeys(t)
-	t.Setenv("GEMINI_API_KEY", "test-not-a-real-key")
+	cfg := charConfig(t)
 	t.Setenv("PATH", t.TempDir())
-	cfg := defaultWithLLM()
-	cfg.Decide.OpenRouterModel = ""
 	cfg.Decide.Local = &config.Local{Model: "test-d1", Server: &config.LocalServer{
 		Binary: filepath.Join(t.TempDir(), "no-such-llama-server"), ModelPath: fakepath.Abs("/opt/models/d1.gguf"), StartTimeoutMS: 2000}}
 	cfg.Decide.Shadow = "local"

@@ -150,7 +150,7 @@ func TestStage4ExercisesStaleBoardsExpiredAndExplorePools(t *testing.T) {
 		if p := pipeline.BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {
 			staleCount++
 		}
-		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.AgeNeutral) {
+		if r.Status == posting.Digested && exceedsMaxAge(r, stage2FixedNow, opts.TopOpenMaxAge, opts.RankContext.AgeNeutral) {
 			expiredDigested++
 		}
 		if r.Status == posting.Dropped {
@@ -269,7 +269,7 @@ func TestStage4AgeNeutralExemptionConsistentWithDigest(t *testing.T) {
 		ExploreBelowFold: 1,
 		ExploreDropped:   1,
 		TopOpenMaxAge:    maxAge,
-		AgeNeutral:       ageNeutral,
+		RankContext:      &jobinsight.RankContext{AgeNeutral: ageNeutral},
 		Companies:        co,
 	})
 

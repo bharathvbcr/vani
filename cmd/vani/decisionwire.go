@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -145,7 +146,7 @@ func (w *wired) decisionBackendFor(ctx context.Context, workflow string, c jev.C
 }
 
 func (w *wired) decisionBackendSpec(ctx context.Context, rd config.ResolvedDecision, c jev.Config, endpoint string, d egress.Doer) (decide.Backend, error) {
-	jc, err := w.decisionJevSpec(rd, c, endpoint)
+	jc, err := w.decisionJevSpecCtx(ctx, rd, c, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -184,26 +185,6 @@ func triagePerSlotInstructions(d config.Decide) map[string]string {
 }
 
 // triageInstructions is the per-slot question map for the run's unified
-// triage question: nil for OpenRouter, whose Liquid model was validated on the
-// combined prompt (its requests stay byte-identical), and every slot's own
-// question for SubQ and Gemini, which answer each named question on its own and
-// never show the model the key (Google's docs say so; SubQ's do not say).
-func triageInstructions(d config.Decide) map[string]string {
-	return triageInstructionsFor(d.ProviderID(), d)
-}
-
-func triageInstructionsFor(providerID string, d config.Decide) map[string]string {
-	if providerID == config.DecisionOpenRouter {
-		return nil
-	}
-	instr := jobcategory.UnifiedInstructions()
-	if d.DomainFit {
-		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
-	}
-	return instr
-}
-
-// triageInstructions is the per-slot question map for the run's unified
 // triage question: nil for providers configured with CombinedTriagePrompt
 // (keeping OpenRouter's Liquid requests byte-identical), and every slot's own
 // question for providers that answer each named question on its own.
@@ -216,11 +197,7 @@ func triageInstructionsFor(p config.DecisionProvider, domainFit bool) map[string
 	if p.CombinedTriagePrompt {
 		return nil
 	}
-	instr := triagePerSlotInstructions(d)
-	if domainFit {
-		instr[jdtriage.SlotDomainFit] = jdtriage.DomainFitPrompt
-	}
-	return instr
+	return triagePerSlotInstructions(config.Decide{DomainFit: domainFit})
 }
 
 // decisionWhere names where the decision model is asked, for a dry run's
@@ -298,6 +275,10 @@ var errLocalOnlyViolation = errors.New("decision router: local-only profile forb
 type decisionProfile struct {
 	// Name identifies the workflow for diagnostics and tests.
 	Name string
+	// Workflow is the config.Workflow* name whose routing (workflows.<name>)
+	// picks the provider, model and key of tierDecision and tierLLM. Empty uses
+	// the global decide and llm settings.
+	Workflow string
 	// Tiers lists the allowed backend tiers in fallback order.
 	Tiers []decisionTier
 	// Descriptions maps slot -> option -> description for decision-model and FM tiers.
@@ -325,10 +306,15 @@ type decisionProfile struct {
 	Doer     egress.Doer
 	DoerFunc func(config.Config) (egress.Doer, error)
 	// Provider or ProviderFunc supplies the metered llm.Provider for tierLLM.
-	// When both are nil, w.sharedProvider(ctx) is used.
+	// When both are nil, the Workflow's own provider is used when it has one,
+	// else w.sharedProvider(ctx).
 	Provider     llm.Provider
 	ProviderFunc func(context.Context, *wired) (llm.Provider, error)
-	// LLMModel overrides w.cfg.LLM.EffectiveTriageModel() when non-empty.
+	// AllowNoneOption is llmbackend.Config.AllowNoneOption for tierLLM: the
+	// question itself offers "none" (contacts).
+	AllowNoneOption bool
+	// LLMModel, when non-empty, overrides the Workflow's model (or, with no
+	// Workflow, w.cfg.LLM.EffectiveTriageModel()).
 	LLMModel string
 	// LLMName overrides the llmbackend backend name when non-empty.
 	LLMName string
@@ -474,6 +460,12 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 		return ident, nil
 	}
 
+	decision := w.cfg.ResolveDecisionWorkflow(cmp.Or(prof.Workflow, config.WorkflowTriage))
+	var wfLLM config.ResolvedLLM
+	if prof.Workflow != "" {
+		wfLLM = w.cfg.ResolveLLMWorkflow(prof.Workflow)
+	}
+
 	var backends []decide.Backend
 	for _, tier := range prof.Tiers {
 		switch tier {
@@ -490,7 +482,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			backends = append(backends, w.wrapFactoryBackend(fb, prof))
 
 		case tierDecision:
-			if !w.cfg.DecisionConfigured() {
+			if !decision.Configured() {
 				if prof.OptionalDecision {
 					continue
 				}
@@ -514,7 +506,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 				if prof.DoerFunc != nil {
 					doer, err = prof.DoerFunc(w.cfg)
 				} else {
-					doer, err = egress.New(egress.Config{AllowedHosts: w.cfg.AllowedHosts})
+					doer, err = egress.New(decisionEgressConfig(w.cfg.AllowedHosts))
 				}
 				if err != nil {
 					return nil, fmt.Errorf("egress: %w", err)
@@ -524,7 +516,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			if spendKey == "" {
 				spendKey = openRouterSpendKey
 			}
-			jb, err := w.decisionBackend(ctx, jev.Config{
+			jb, err := w.decisionBackendSpec(ctx, decision, jev.Config{
 				Descriptions: prof.Descriptions,
 				Instructions: prof.Instructions,
 				Spend:        spend,
@@ -532,7 +524,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			}, prof.Endpoint, doer)
 			if err != nil {
 				if prof.OptionalDecision {
-					w.warnf("%s%s (%s) disabled: %v", prof.WarnPrefix, w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
+					w.warnf("%s%s (%s) disabled: %v", prof.WarnPrefix, decision.Provider, decision.Model, err)
 					continue
 				}
 				return nil, fmt.Errorf("decision model: %w", err)
@@ -540,7 +532,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			backends = append(backends, w.wrapFactoryBackend(jb, prof))
 
 		case tierLLM:
-			if prof.Provider == nil && prof.ProviderFunc == nil && w.cfg.LLM.Provider == "" {
+			if prof.Provider == nil && prof.ProviderFunc == nil && !wfLLM.Overridden && w.cfg.LLM.Provider == "" {
 				if prof.OptionalLLM {
 					continue
 				}
@@ -552,9 +544,12 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			}
 			p := prof.Provider
 			if p == nil {
-				if prof.ProviderFunc != nil {
+				switch {
+				case prof.ProviderFunc != nil:
 					p, err = prof.ProviderFunc(ctx, w)
-				} else {
+				case wfLLM.Overridden:
+					p, err = w.providerFor(ctx, prof.Workflow)
+				default:
 					p, err = w.sharedProvider(ctx)
 				}
 				if err != nil {
@@ -565,11 +560,8 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 					return nil, err
 				}
 			}
-			model := prof.LLMModel
-			if model == "" {
-				model = w.cfg.LLM.EffectiveTriageModel()
-			}
-			lb, err := llmbackend.New(p, llmbackend.Config{Model: model, Name: prof.LLMName})
+			model := cmp.Or(prof.LLMModel, wfLLM.Model, w.cfg.LLM.EffectiveTriageModel())
+			lb, err := llmbackend.New(p, llmbackend.Config{Model: model, Name: prof.LLMName, AllowNoneOption: prof.AllowNoneOption})
 			if err != nil {
 				if prof.OptionalLLM {
 					w.warnf("%sllm disabled: %v", prof.WarnPrefix, err)
@@ -613,7 +605,7 @@ func (w *wired) buildDecisionBackends(ctx context.Context, prof decisionProfile)
 			if l.Server != nil {
 				endpoint = w.localEndpoint
 			}
-			lb, err := localBackend(l, endpoint)
+			lb, err := localBackend(w.cfg.Decide, l, endpoint)
 			switch {
 			case err != nil && l.Server != nil && !prof.Advance:
 				// A pass that asks nothing starts no server (startRun).

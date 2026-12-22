@@ -118,8 +118,8 @@ func (f *fakeResumeRKB) Run(_ context.Context, c rkbresume.Command, _ time.Durat
 	return rkbresume.Output{}, errors.New("unexpected rkb command " + c.Args[0])
 }
 
-// resumeLLM is the llm the resume tests configure: anthropic, on a model that is
-// not Opus, so a request on Opus can only come from the pin (rkbresume.Model).
+// resumeLLM is the llm the resume tests configure, also as workflows.resume: anthropic, on a
+// model that is not Opus, so a request on Opus can only come from the default pin (config.ResumeModel).
 var resumeLLM = config.LLM{Provider: "anthropic", Model: "claude-sonnet-5-5", InputNanoUSDPerToken: 2000, OutputNanoUSDPerToken: 10000}
 
 // resumePriced is a provider that, like the metered Anthropic one, publishes
@@ -199,6 +199,7 @@ func resumeSetup(t *testing.T, input string, f *fakeResumeRKB, p llm.Provider) {
 	cfg.KB = config.KB{Bank: bank, RKB: fakepath.Abs("/fake/rkb"), CodeRoot: dir, Selections: []string{base}, BaseSelection: base}
 	if p != nil {
 		cfg.LLM = resumeLLM
+		cfg.Workflows = map[string]config.WorkflowModel{config.WorkflowResume: {Provider: resumeLLM.Provider, Model: resumeLLM.Model}}
 	}
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)
@@ -381,6 +382,7 @@ func TestResumeRefusesWhenModelCannotAnswer(t *testing.T) {
 			cfgPath := os.Getenv("VANI_CONFIG")
 			cfg, _ := config.Load(cfgPath)
 			cfg.LLM = c.llm
+			cfg.Workflows = map[string]config.WorkflowModel{config.WorkflowResume: {Provider: c.llm.Provider, Model: c.llm.Model}}
 			if err := config.Save(cfgPath, cfg); err != nil {
 				t.Fatal(err)
 			}
@@ -391,6 +393,36 @@ func TestResumeRefusesWhenModelCannotAnswer(t *testing.T) {
 			}
 			if len(p.reqs) != 0 {
 				t.Errorf("%d model turns were made", len(p.reqs))
+			}
+		})
+	}
+}
+
+// Without workflows.resume the turn runs on Opus, not llm.model, and a provider other than
+// anthropic gets nothing.
+func TestResumeWithoutAWorkflowIsOpusOnly(t *testing.T) {
+	for name, c := range map[string]struct {
+		llm    config.LLM
+		reason string
+	}{
+		"llm.model is sonnet":    {resumeLLM, "the provider does not serve " + config.ResumeModel},
+		"llm.provider is gemini": {config.LLM{Provider: "gemini", Model: "gemini-4-hydrogen"}, "resumes use " + config.ResumeModel + ", which needs llm.provider anthropic; set workflows.resume to use another"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &draftLLM{text: resumeReply1}
+			resumeSetup(t, goodResumeReq, &fakeResumeRKB{pages: 2, pdf: testPDF}, resumeOnly{p, map[string]bool{c.llm.Model: true}})
+			cfgPath := os.Getenv("VANI_CONFIG")
+			cfg, err := config.Load(cfgPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cfg.LLM, cfg.Workflows = c.llm, nil
+			if err := config.Save(cfgPath, cfg); err != nil {
+				t.Fatal(err)
+			}
+			stdout, _ := mustCode(t, 0, "resume")
+			if r := resumeOut(t, stdout); r.Selection != "base" || r.Reason != c.reason || len(p.reqs) != 0 {
+				t.Fatalf("reply = %+v, %d turns; want a base resume because %q", r, len(p.reqs), c.reason)
 			}
 		})
 	}
@@ -408,6 +440,7 @@ func TestResumeTailorsWithGeminiProvider(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.LLM = geminiCfg
+	cfg.Workflows = map[string]config.WorkflowModel{config.WorkflowResume: {Provider: geminiCfg.Provider, Model: geminiCfg.Model}}
 	if err := config.Save(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}

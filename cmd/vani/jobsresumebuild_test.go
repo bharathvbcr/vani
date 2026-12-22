@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
@@ -193,6 +194,7 @@ func TestJobsResumeBuildAndDryRunWithGemini(t *testing.T) {
 	cfg.LLM.Model = geminiModel
 	cfg.LLM.InputNanoUSDPerToken = 1500
 	cfg.LLM.OutputNanoUSDPerToken = 7500
+	cfg.Workflows = map[string]config.WorkflowModel{config.WorkflowResume: {Provider: "gemini", Model: geminiModel}}
 	jrSaveConfig(t, cfg)
 
 	out, _ := jrRun(t, 0, "", "build", "--json", "--dry-run", jrKey)

@@ -167,10 +167,12 @@ func scoreWithOracle(in Inputs, w Weights) Result {
 			if temper := clamp01(w.UncalibratedMismatchTemper); temper > 0 {
 				var wSum, vSum float64
 				var n int
+				d := DefaultWeights()
+				hand := map[int]float64{1: d.Coverage, 2: d.Semantic, 4: d.Title}
 				for _, idx := range [...]int{1, 2, 4} {
-					if parts[idx].known && parts[idx].weight > 0 {
-						wSum += parts[idx].weight
-						vSum += parts[idx].weight * clamp01(parts[idx].value)
+					if parts[idx].known {
+						wSum += hand[idx]
+						vSum += hand[idx] * clamp01(parts[idx].value)
 						n++
 					}
 				}

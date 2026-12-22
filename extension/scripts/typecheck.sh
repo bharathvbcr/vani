@@ -12,6 +12,32 @@
 set -u
 here=$(dirname "$0")/..
 cd "$here" || exit 2
+bun_version_file=../.bun-version
+if [ -f "$bun_version_file" ]; then
+  expected_bun=$(tr -d ' \t\r\n' < "$bun_version_file")
+  if [ -z "$expected_bun" ]; then
+    echo "typecheck: FAILED: .bun-version is empty" >&2
+    exit 1
+  fi
+  actual_bun=$(bun --version 2>/dev/null | tr -d ' \t\r\n')
+  if [ -z "$actual_bun" ]; then
+    actual_bun=unknown
+  fi
+  # Major and minor must match the pin. A patch difference passes with a warning: CI installs the exact pin
+  # (setup-bun reads .bun-version), so a local patch release is not held back.
+  if [ "$actual_bun" != "$expected_bun" ]; then
+    case "$actual_bun" in
+      "${expected_bun%.*}".*[!0-9]* | "${expected_bun%.*}".) patch_only=no ;;
+      "${expected_bun%.*}".*) patch_only=yes ;;
+      *) patch_only=no ;;
+    esac
+    if [ "$patch_only" != yes ]; then
+      echo "typecheck: FAILED: Bun version mismatch: active Bun is '$actual_bun', but .bun-version pins '$expected_bun'; upgrade Bun (e.g. 'bun upgrade' or install Bun $expected_bun) before running 'bun install --frozen-lockfile'" >&2
+      exit 1
+    fi
+    echo "typecheck: WARNING: active Bun $actual_bun differs from the pinned $expected_bun by a patch release" >&2
+  fi
+fi
 tsc=./node_modules/.bin/tsc
 bun install --frozen-lockfile || { echo "typecheck: FAILED: bun install --frozen-lockfile did not succeed" >&2; exit 1; }
 if [ ! -f "$tsc" ] || [ ! -x "$tsc" ]; then

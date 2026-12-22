@@ -143,7 +143,7 @@ func TestRecordImpressionsPersistsExclusionDropReason(t *testing.T) {
 	}
 	m := map[posting.Key]marks.Mark{rec.Key: marks.Saved}
 	rules := []jobinsight.DropRule{{Slot: "role_fit", Values: []string{"mismatch_domain"}}}
-	_, _, shown := digest.RenderShown([]ledger.Record{rec}, m, at, digest.Counts{}, digest.Options{Rules: rules})
+	_, _, shown := digest.RenderShown([]ledger.Record{rec}, m, at, digest.Counts{}, digest.Options{RankContext: &jobinsight.RankContext{DropRules: rules}})
 	if len(shown) != 1 || shown[0].DropClass != "exclude:company" {
 		t.Fatalf("shown = %+v, want 1 row with DropClass exclude:company", shown)
 	}

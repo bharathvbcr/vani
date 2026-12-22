@@ -67,19 +67,28 @@ func (w *wired) escalateProfile(p llm.Provider, d egress.Doer) decisionProfile {
 	}
 }
 
-// escalating is the Decider the triager asks: router itself unless
-// decide.escalate is on, so a disabled run is exactly the plain router.
-func (w *wired) escalating(router decide.Decider, esc decide.Decider) decide.Decider {
-	if !w.cfg.Decide.EscalateEnabled() {
-		return router
+// buildEscalator is the run's Stage 2 escalator (runEscalateBackfill asks it), on
+// the escalate workflow's own provider when it names one, else the shared one.
+// It is nil, after a warning, when no provider can be built.
+func (w *wired) buildEscalator(ctx context.Context, d egress.Doer) (*escalator, error) {
+	wf := w.cfg.ResolveLLMWorkflow(config.WorkflowEscalate)
+	if !wf.Configured() {
+		return nil, nil
 	}
-	if esc == nil {
-		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
-		w.warnf("%s", msg)
-		w.noteShadow(msg)
-		return router
+	build := w.sharedProvider
+	if wf.Overridden {
+		build = func(ctx context.Context) (llm.Provider, error) { return w.providerFor(ctx, config.WorkflowEscalate) }
 	}
-	return newEscalator(router, esc, w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
+	p, err := build(ctx)
+	if err != nil {
+		w.warnf("llm disabled: %v", err)
+		return nil, nil
+	}
+	rt, err := w.escalateRouter(ctx, p, d)
+	if err != nil || rt == nil {
+		return nil, err
+	}
+	return newEscalator(nil, rt, w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf), nil
 }
 
 // escalateModel is the model the escalation tier asks: workflows.escalate

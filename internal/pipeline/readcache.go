@@ -29,6 +29,20 @@ const (
 	AnnTriageSkipped = ledger.AnnTriagePrefix + "skipped"
 )
 
+// escalateBackend is the shadow_backend name written by the escalation tier
+// (jobinsight.ShadowEscalate). Only non-outage shadows from this backend are
+// eligible for filtered ReadCache inheritance; evaluation shadows (lappi,
+// shadow_every, drop_candidates) are never copied.
+const escalateBackend = "escalate"
+
+// escalateCachePolicy controls which cached "escalate" shadows ReadCache.lookup
+// copies into an inherited Answer, independent of the primary ModelID.
+type escalateCachePolicy struct {
+	Enabled bool
+	BelowP  float64
+	Model   string
+}
+
 // normText lower-cases s and collapses whitespace, so cosmetic differences in
 // a title or location do not defeat the cache.
 func normText(s string) string {
@@ -210,8 +224,9 @@ func inheritable(rec ledger.Record, modelID string) bool {
 }
 
 // answerFromAnnotations rebuilds the primary answer a record's triage
-// annotations describe, with the calibration fields DropPolicy reads. Shadow
-// readings are never copied; escalation runs independently on cache hits.
+// annotations describe, with the calibration fields DropPolicy reads, plus any
+// non-outage "escalate" shadow readings (filtered per-lookup against the active
+// escalateCachePolicy). Non-escalation evaluation shadows are never copied.
 func answerFromAnnotations(a map[string]string) decide.Answer {
 	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
 	for k, v := range a {
@@ -243,8 +258,70 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Lappi = &decide.LappiCalib{Score: s}
 		}
 		ans.Slots[slot] = sr
+		if strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend]) == escalateBackend {
+			shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
+			if shReading != "" && !outageReading(shReading) {
+				sh := decide.SlotReading{
+					Reading: shReading,
+					Value:   a[pre+ledger.AnnTriageSuffixShadow],
+					Detail:  "backend=" + escalateBackend,
+				}
+				if m := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowModel]); m != "" {
+					sh.Detail = TagModel(sh.Detail, m)
+				}
+				if ans.Shadow == nil {
+					ans.Shadow = map[string]decide.SlotReading{}
+				}
+				ans.Shadow[slot] = sh
+			}
+		}
 	}
 	return ans
+}
+
+// escalateShadowsOnly returns a fresh map containing only non-outage "escalate"
+// shadow readings from shadow, or nil when none qualify.
+func escalateShadowsOnly(shadow map[string]decide.SlotReading) map[string]decide.SlotReading {
+	var out map[string]decide.SlotReading
+	for slot, sh := range shadow {
+		if slotBackend(decide.Answer{}, sh) != escalateBackend || outageReading(sh.Reading) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]decide.SlotReading)
+		}
+		out[slot] = sh
+	}
+	return out
+}
+
+// filterEscalateShadows returns a fresh Shadow map containing only non-outage
+// "escalate" shadows from ans that match esc.Model and whose primary slot is a
+// calibrated answer with probability strictly below esc.BelowP. Returns nil
+// when escalation is disabled or no shadow qualifies.
+func filterEscalateShadows(ans decide.Answer, esc escalateCachePolicy) map[string]decide.SlotReading {
+	if !esc.Enabled || len(ans.Shadow) == 0 {
+		return nil
+	}
+	wantModel := strings.TrimSpace(esc.Model)
+	var out map[string]decide.SlotReading
+	for slot, sh := range ans.Shadow {
+		if slotBackend(decide.Answer{}, sh) != escalateBackend || outageReading(sh.Reading) {
+			continue
+		}
+		if strings.TrimSpace(slotModel(sh)) != wantModel {
+			continue
+		}
+		sr, ok := ans.Slots[slot]
+		if !ok || sr.Reading != decide.Answered || sr.Jev == nil || !(sr.Jev.Probability < esc.BelowP) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]decide.SlotReading)
+		}
+		out[slot] = sh
+	}
+	return out
 }
 
 // recordTextMoved reports whether rec's stored fields differ from the
@@ -324,7 +401,7 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 // must ask a backend and then report back with finish. A waiter whose leader
 // failed becomes the next leader. hit false and leader false means the only
 // reading held is the caller's own: ask without registering.
-func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
+func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string, esc escalateCachePolicy) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
 	c.seed(l, modelID)
 	for {
 		c.mu.Lock()
@@ -347,7 +424,9 @@ func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Ke
 			if e.from == self {
 				return decide.Answer{}, "", false, false, nil
 			}
-			return e.ans, e.from, true, false, nil
+			got := e.ans
+			got.Shadow = filterEscalateShadows(e.ans, esc)
+			return got, e.from, true, false, nil
 		}
 	}
 }
@@ -367,7 +446,7 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		ans.Shadow = nil
+		ans.Shadow = escalateShadowsOnly(ans.Shadow)
 		e.ok, e.ans, e.from = true, ans, self
 	} else {
 		delete(c.entries, key)

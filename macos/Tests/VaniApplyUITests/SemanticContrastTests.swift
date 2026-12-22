@@ -12,6 +12,7 @@ final class SemanticContrastTests: XCTestCase {
         let label: String
         let minimumRatio: Double
         let isHighContrast: Bool
+        var isDark: Bool { name == .darkAqua || name == .accessibilityHighContrastDarkAqua }
     }
 
     private static let appearances: [AppearanceCase] = [
@@ -32,9 +33,14 @@ final class SemanticContrastTests: XCTestCase {
             let controlBG = try resolveSRGB(NSColor.controlBackgroundColor, in: appearance)
 
             for tone in SemanticTone.allCases {
-                let fg = try resolveSRGB(tone.foregroundNSColor, in: appearance)
-                let fill = try resolveSRGB(tone.surfaceFillNSColor, in: appearance)
-                let border = try resolveSRGB(tone.borderNSColor, in: appearance)
+                // Without the system's Increase Contrast setting, NSAppearance(named:) answers a
+                // high-contrast name with plain Aqua, so resolving through it would measure the
+                // standard palette. Measure the high-contrast palette itself then.
+                let palette = SemanticTone.variant(for: tone, isDark: mode.isDark, isHighContrast: mode.isHighContrast)
+                let served = appearance.bestMatch(from: Self.appearances.map(\.name)) == mode.name
+                let fg = try resolveSRGB(served ? tone.foregroundNSColor : palette.foreground.nsColor, in: appearance)
+                let fill = try resolveSRGB(served ? tone.surfaceFillNSColor : palette.surfaceFill.nsColor, in: appearance)
+                let border = try resolveSRGB(served ? tone.borderNSColor : palette.border.nsColor, in: appearance)
 
                 let ratioOnWindow = contrastRatio(fg, windowBG)
                 let ratioOnControl = contrastRatio(fg, controlBG)

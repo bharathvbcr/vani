@@ -68,10 +68,14 @@ const BUDGET_BYTES: Readonly<Record<string, number>> = {
   // detection, step-scoped upload resets, and cross-portal stepInfo extraction, dist-chrome and dist-safari identical:
   // content.js 464,193 B (453.3 KB), popup.js 192,795 B (188.3 KB), background.js 177,994 B (173.8 KB),
   // crawler.js 160,778 B (157.0 KB), total of the four 995,760 B (972.4 KB).
+  // integ26 (multi-step flow handlers and custom-host sync restored to background.js after #836 dropped them),
+  // dist-chrome and dist-safari identical: content.js 536,180 B (523.6 KB), popup.js 211,221 B (206.3 KB),
+  // background.js 222,438 B (217.2 KB), crawler.js 162,405 B (158.6 KB), total of the four 1,132,244 B (1,105.7 KB).
+  // Only background.js was over, so only it moved.
   // Each ceiling is the measurement plus ~8 KB, rounded up to a whole KB; the total is the measured total plus ~10 KB.
   "content.js": 536 * KB,
   "popup.js": 216 * KB,
-  "background.js": 212 * KB,
+  "background.js": 226 * KB,
   "crawler.js": 168 * KB,
 };
 const TOTAL_BUDGET_BYTES = 1132 * KB;
