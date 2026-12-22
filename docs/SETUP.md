@@ -26,7 +26,7 @@ the config, the launchd plist, a doc or a command that prints it.
 
 ### 1. Checkouts and `go.work`
 
-Go 1.27.4 (`go.mod`). Two modules live in this repo as nested modules: the decision client
+Go 1.28rc1 (`go.mod`). Two modules live in this repo as nested modules: the decision client
 `decide/` (`go.mod` replaces it with `./decide`) and the knowledge-base tool `rkb/` (stdlib only,
 built with `GOWORK=off`). Vani builds against four public sibling checkouts, not published
 modules:
@@ -53,7 +53,7 @@ layout `$CODE_ROOT/apps/Vani`, `$CODE_ROOT/devtools/{Manvi,DevCouncil,gusset}`,
 `$CODE_ROOT/research/tessl`:
 
 ```
-go 1.27.4
+go 1.28rc1
 
 use (
 	.

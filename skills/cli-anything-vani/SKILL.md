@@ -12,7 +12,7 @@ it is not a pip package, and a bare `vani` prints usage and exits 2 (there is no
 
 ## Install
 
-Go 1.27.4 and the repository's ignored `go.work` (it points at sibling checkouts):
+Go 1.28rc1 and the repository's ignored `go.work` (it points at sibling checkouts):
 
 ```bash
 go -C <vani repo> build -o <vani repo>/build/vani ./cmd/vani

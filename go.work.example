@@ -15,7 +15,7 @@
 // Do not add a decide or tessl replace here: go.mod already replaces them.
 // In a git worktree outside this layout, use absolute paths instead.
 
-go 1.27.4
+go 1.28rc1
 
 use (
 	.
