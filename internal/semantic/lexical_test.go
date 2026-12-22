@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/kbsync"
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 func testLexicalBank() kbsync.Bank {
@@ -183,7 +184,7 @@ func TestLexicalScorerAdversarialInputs(t *testing.T) {
 	hugeHTML := "<div>" + strings.Repeat("<p>Pastry chef baking croissants and decorating wedding cakes daily.</p>\n", 8000) + "</div>"
 	start := time.Now()
 	mHuge := sc.Score("Pastry Chef", hugeHTML)
-	if elapsed := time.Since(start); elapsed > 5*time.Second {
+	if elapsed := time.Since(start); elapsed > timelimit.Limit(5*time.Second) {
 		t.Errorf("oversized HTML took %v, expected bounded time", elapsed)
 	}
 	if math.IsNaN(mHuge.Score) || mHuge.Score < 0 || mHuge.Score > 1 {

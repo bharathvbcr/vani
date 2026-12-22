@@ -306,10 +306,12 @@ func TestTestScriptSwiftSerialFailureFails(t *testing.T) {
 }
 
 // fakeGoForGate stands in for go in the go suite: one root package, one cmd/vani test, and a nested-module
-// test run that fails when FAKE_GO_NESTED_FAIL names the module directory's last element.
+// test run that fails when FAKE_GO_NESTED_FAIL names the module directory's last element. FAKE_GO_ARGS names a
+// file each call's arguments are appended to.
 const fakeGoForGate = `#!/bin/sh
 dir=.
 [ "$1" = -C ] && { dir=$2; shift 2; }
+[ -n "$FAKE_GO_ARGS" ] && echo "$*" >> "$FAKE_GO_ARGS"
 case "$1 $2" in
   "vet ./...")
     if [ "$GOOS" = windows ] && [ -n "$FAKE_GO_WINVET_FAIL" ] && [ "$(basename "$dir")" = "$FAKE_GO_WINVET_FAIL" -o "$FAKE_GO_WINVET_FAIL" = root -a "$(basename "$dir")" != decide -a "$(basename "$dir")" != rkb ]; then
@@ -337,12 +339,18 @@ exit 0
 // the go suite's log.
 func runGoGate(t *testing.T, env ...string) (string, int, string) {
 	t.Helper()
+	return runGoGateArgs(t, nil, env...)
+}
+
+// runGoGateArgs is runGoGate with more script arguments.
+func runGoGateArgs(t *testing.T, args []string, env ...string) (string, int, string) {
+	t.Helper()
 	bin := t.TempDir()
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGoForGate), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	runs := t.TempDir()
-	cmd := exec.Command(testScript(t), "--suite", "go")
+	cmd := exec.Command(testScript(t), append([]string{"--suite", "go"}, args...)...)
 	cmd.Env = append(os.Environ(), "PATH="+bin+":"+os.Getenv("PATH"), "VANI_TEST_RUNS="+runs)
 	cmd.Env = append(cmd.Env, env...)
 	b, err := cmd.CombinedOutput()
@@ -377,6 +385,42 @@ func TestTestScriptGoSuiteNestedModules(t *testing.T) {
 	out, code, _ = runGoGate(t, "VANI_TEST_GO_NESTED=decide rkb", "FAKE_GO_NESTED_FAIL=rkb")
 	if code != 1 || !strings.Contains(out, "nested modules rc=1") {
 		t.Fatalf("a failing nested module must fail the suite: exit %d:\n%s", code, out)
+	}
+}
+
+// Every test process of the go suite has a limit, so a hang ends. A race run's is longer: on GitHub's runner a
+// cmd/vani shard under the race detector takes more than the plain run's 15 minutes.
+func TestTestScriptGoSuiteTimeLimits(t *testing.T) {
+	for _, tc := range []struct {
+		args  []string
+		limit string
+	}{
+		{nil, "-timeout 15m "},
+		{[]string{"--race"}, "-timeout 30m "},
+	} {
+		calls := filepath.Join(t.TempDir(), "calls")
+		out, code, log := runGoGateArgs(t, tc.args, "VANI_TEST_GO_NESTED=decide rkb", "FAKE_GO_ARGS="+calls)
+		if code != 0 {
+			t.Fatalf("%v: exit %d:\n%s\n%s", tc.args, code, out, log)
+		}
+		b, err := os.ReadFile(calls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runs := 0
+		for line := range strings.Lines(string(b)) {
+			if !strings.HasPrefix(line, "test ") || strings.HasPrefix(line, "test -list") {
+				continue
+			}
+			runs++
+			if !strings.Contains(line, tc.limit) || strings.Contains(line, " -race") != (tc.args != nil) {
+				t.Errorf("%v: want %q in: go %s", tc.args, tc.limit, line)
+			}
+		}
+		// the other packages, one cmd/vani shard (the fake lists one test), decide and rkb
+		if runs != 4 {
+			t.Errorf("%v: %d test runs recorded, want 4:\n%s", tc.args, runs, b)
+		}
 	}
 }
 

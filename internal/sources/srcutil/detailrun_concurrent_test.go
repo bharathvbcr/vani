@@ -16,6 +16,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/testutil/inflight"
 )
 
 func TestDetailStepConcurrentOverlapAndOrder(t *testing.T) {
@@ -837,7 +838,7 @@ func TestDetailStepConcurrentMatchesSequentialWhateverTheOrder(t *testing.T) {
 	}
 }
 
-func runSlowHTTPDetailStep(tb testing.TB, srv *httptest.Server, concurrency, n int) time.Duration {
+func runSlowHTTPDetailStep(tb testing.TB, srv *httptest.Server, concurrency, n int) {
 	tb.Helper()
 	client := srv.Client()
 	pl := DetailPlan{New: n}
@@ -860,29 +861,31 @@ func runSlowHTTPDetailStep(tb testing.TB, srv *httptest.Server, concurrency, n i
 			return &posting.Posting{Key: posting.Key(fmt.Sprint("k-", i))}, nil
 		},
 	}
-	start := time.Now()
 	res, err := step.Run(context.Background())
-	elapsed := time.Since(start)
 	if err != nil || res.Fetched != n {
 		tb.Fatalf("concurrency=%d: res=%+v err=%v", concurrency, res, err)
 	}
-	return elapsed
 }
 
-func TestDetailStepConcurrentSlowHTTPSpeedup(t *testing.T) {
-	const delay = 25 * time.Millisecond
+// Concurrency 4 must keep four real HTTP requests in flight from the first row to
+// the last, and concurrency 1 must keep one. BenchmarkDetailStepConcurrency
+// measures the time this saves.
+func TestDetailStepConcurrentHTTPKeepsRequestsInFlight(t *testing.T) {
 	const n = 12
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(delay)
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	for _, conc := range []int{1, 4} {
+		t.Run(fmt.Sprintf("Concurrency%d", conc), func(t *testing.T) {
+			gate := inflight.New(conc)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				gate.Pass()
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
 
-	seq := runSlowHTTPDetailStep(t, srv, 1, n)
-	par := runSlowHTTPDetailStep(t, srv, 4, n)
-	speedup := float64(seq) / float64(par)
-	if speedup < 3.0 {
-		t.Fatalf("speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
+			runSlowHTTPDetailStep(t, srv, conc, n)
+			if err := gate.Check(n); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

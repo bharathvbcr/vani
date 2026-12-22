@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/stuckwrite"
 )
 
 const (
@@ -443,7 +443,7 @@ func TestMCPStartFailures(t *testing.T) {
 // the load's timeout or its context, not block the Load forever.
 //
 // Each case first loads a page normally, so the process is known to be up,
-// and acts on the request write only once it is in flight (watchedStdin):
+// and acts on the request write only once it is in flight (stuckwrite):
 // nothing is ordered by a timer, so a loaded machine cannot skip the case.
 func TestMCPBlockedRequestWriteIsBounded(t *testing.T) {
 	long := pageA + "?q=" + strings.Repeat("x", 4<<20)
@@ -457,13 +457,13 @@ func TestMCPBlockedRequestWriteIsBounded(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		<-w.entered
+		<-w.Entered()
 		cancel()
 	}()
 	if err := loadWithin(t, b, ctx, long, 10*time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled blocked write: %v", err)
 	}
-	waitClosed(t, w.returned, 2*stopWait+time.Second, "the stuck write did not return")
+	waitClosed(t, w.Returned(), 2*stopWait+time.Second, "the stuck write did not return")
 	if n := starts(t, log); n != 1 {
 		t.Fatalf("processes: %d, want 1", n)
 	}
@@ -474,7 +474,7 @@ func TestMCPBlockedRequestWriteIsBounded(t *testing.T) {
 	mustLoad(t, b2, pageA)
 	w2, p2 := watchStdin(b2, len(long))
 	go func() {
-		<-w2.entered
+		<-w2.Entered()
 		_ = p2.cmd.Process.Kill()
 	}()
 	if err := loadWithin(t, b2, context.Background(), long, 10*time.Second); !errors.Is(err, ErrBrowserGone) {
@@ -514,36 +514,12 @@ func loadWithin(t *testing.T, b *MCPBrowser, ctx context.Context, rawURL string,
 	}
 }
 
-// watchedStdin wraps a process's stdin and reports when a request of at
-// least min bytes starts to be written, and when that write returns. Every
-// write and Close goes to the real pipe.
-type watchedStdin struct {
-	io.WriteCloser
-	min      int
-	once     sync.Once
-	entered  chan struct{}
-	returned chan struct{}
-}
-
-func (w *watchedStdin) Write(p []byte) (int, error) {
-	if len(p) < w.min {
-		return w.WriteCloser.Write(p)
-	}
-	first := false
-	w.once.Do(func() { first = true; close(w.entered) })
-	n, err := w.WriteCloser.Write(p)
-	if first {
-		close(w.returned)
-	}
-	return n, err
-}
-
-// watchStdin installs a watchedStdin on b's live process, between Loads.
-func watchStdin(b *MCPBrowser, min int) (*watchedStdin, *mcpProc) {
+// watchStdin installs a stuckwrite.Stdin on b's live process, between Loads.
+func watchStdin(b *MCPBrowser, min int) (*stuckwrite.Stdin, *mcpProc) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.proc
-	w := &watchedStdin{WriteCloser: p.stdin, min: min, entered: make(chan struct{}), returned: make(chan struct{})}
+	w := stuckwrite.Watch(p.stdin, min)
 	p.stdin = w
 	return w, p
 }

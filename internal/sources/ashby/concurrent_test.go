@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
+	"github.com/bharathvbcr/Vani/internal/testutil/inflight"
 )
 
 type overlapDoer struct {
@@ -151,7 +152,9 @@ func (r rewriteDoer) Do(ctx context.Context, req *http.Request) (*http.Response,
 	return r.srv.Client().Do(out)
 }
 
-func newSlowAshbyServer(delay time.Duration, ids []string, jobBoardMode bool) *httptest.Server {
+// newHeldAshbyServer serves a board of ids and calls hold before it answers each
+// detail or form request.
+func newHeldAshbyServer(hold func(), ids []string, jobBoardMode bool) *httptest.Server {
 	var listItems []string
 	for _, id := range ids {
 		listItems = append(listItems, fmt.Sprintf(`{"id":%q,"title":"Role %s"}`, id, id))
@@ -184,7 +187,7 @@ func newSlowAshbyServer(delay time.Duration, ids []string, jobBoardMode bool) *h
 				} `json:"variables"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&q)
-			time.Sleep(delay)
+			hold()
 			w.WriteHeader(http.StatusOK)
 			if jobBoardMode {
 				_, _ = w.Write([]byte(gqlDetail(jobJSON(q.Variables.ID, "Role "+q.Variables.ID, "Eng", "Remote", "Remote", "<p>Desc</p>", "", true))))
@@ -197,60 +200,46 @@ func newSlowAshbyServer(delay time.Duration, ids []string, jobBoardMode bool) *h
 	}))
 }
 
-func TestAshbySlowHTTPSpeedup(t *testing.T) {
-	const delay = 25 * time.Millisecond
+// A fan-out of 4 must keep four detail (or form) requests in flight over real HTTP
+// until the board is read, and a fan-out of 1 must keep one. BenchmarkAshbyFanOut
+// measures the time this saves.
+func TestAshbyFanOutKeepsRequestsInFlight(t *testing.T) {
 	ids := make([]string, 12)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("j%d", i)
 	}
+	for _, tc := range []struct {
+		name         string
+		jobBoardMode bool
+		fanOut       *int
+		source       func(t *testing.T, d egress.Doer) *source
+	}{
+		{"listJobBoard", true, &detailFanOut, func(_ *testing.T, d egress.Doer) *source {
+			return &source{d: d, now: func() time.Time { return fixedNow }}
+		}},
+		{"formReader", false, &formFanOut, func(t *testing.T, d egress.Doer) *source {
+			return newFormSource(t, d, FormOptions{})
+		}},
+	} {
+		for _, fanOut := range []int{1, 4} {
+			t.Run(fmt.Sprintf("%s/FanOut%d", tc.name, fanOut), func(t *testing.T) {
+				prev := *tc.fanOut
+				t.Cleanup(func() { *tc.fanOut = prev })
+				*tc.fanOut = fanOut
+				gate := inflight.New(fanOut)
+				srv := newHeldAshbyServer(gate.Pass, ids, tc.jobBoardMode)
+				defer srv.Close()
 
-	t.Run("listJobBoard", func(t *testing.T) {
-		srv := newSlowAshbyServer(delay, ids, true)
-		defer srv.Close()
-		prev := detailFanOut
-		t.Cleanup(func() { detailFanOut = prev })
-
-		run := func(fanOut int) time.Duration {
-			detailFanOut = fanOut
-			s := &source{d: rewriteDoer{srv: srv}, now: func() time.Time { return fixedNow }}
-			start := time.Now()
-			got, err := s.List(context.Background(), board)
-			elapsed := time.Since(start)
-			if err != nil || len(got) != len(ids) {
-				t.Fatalf("fanOut=%d: len=%d err=%v", fanOut, len(got), err)
-			}
-			return elapsed
+				got, err := tc.source(t, rewriteDoer{srv: srv}).List(context.Background(), board)
+				if err != nil || len(got) != len(ids) {
+					t.Fatalf("len=%d err=%v", len(got), err)
+				}
+				if err := gate.Check(len(ids)); err != nil {
+					t.Fatal(err)
+				}
+			})
 		}
-		seq := run(1)
-		par := run(4)
-		if speedup := float64(seq) / float64(par); speedup < 3.0 {
-			t.Fatalf("listJobBoard speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
-		}
-	})
-
-	t.Run("formReader", func(t *testing.T) {
-		srv := newSlowAshbyServer(delay, ids, false)
-		defer srv.Close()
-		prev := formFanOut
-		t.Cleanup(func() { formFanOut = prev })
-
-		run := func(fanOut int) time.Duration {
-			formFanOut = fanOut
-			s := newFormSource(t, rewriteDoer{srv: srv}, FormOptions{})
-			start := time.Now()
-			got, err := s.List(context.Background(), board)
-			elapsed := time.Since(start)
-			if err != nil || len(got) != len(ids) {
-				t.Fatalf("fanOut=%d: len=%d err=%v", fanOut, len(got), err)
-			}
-			return elapsed
-		}
-		seq := run(1)
-		par := run(4)
-		if speedup := float64(seq) / float64(par); speedup < 3.0 {
-			t.Fatalf("formReader speedup %.2fx < 3.0x (seq=%v, par=%v)", speedup, seq, par)
-		}
-	})
+	}
 }
 
 func BenchmarkAshbyFanOut(b *testing.B) {
@@ -261,7 +250,7 @@ func BenchmarkAshbyFanOut(b *testing.B) {
 	}
 
 	b.Run("ListJobBoard", func(b *testing.B) {
-		srv := newSlowAshbyServer(delay, ids, true)
+		srv := newHeldAshbyServer(func() { time.Sleep(delay) }, ids, true)
 		defer srv.Close()
 		prev := detailFanOut
 		b.Cleanup(func() { detailFanOut = prev })
@@ -280,7 +269,7 @@ func BenchmarkAshbyFanOut(b *testing.B) {
 	})
 
 	b.Run("FormReader", func(b *testing.B) {
-		srv := newSlowAshbyServer(delay, ids, false)
+		srv := newHeldAshbyServer(func() { time.Sleep(delay) }, ids, false)
 		defer srv.Close()
 		prev := formFanOut
 		b.Cleanup(func() { formFanOut = prev })

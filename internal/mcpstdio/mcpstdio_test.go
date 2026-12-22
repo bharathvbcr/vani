@@ -16,6 +16,8 @@ import (
 	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/mcpstdio/mcpfake"
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/stuckwrite"
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 // catEnv makes the test binary echo its stdin, as cat does.
@@ -443,17 +445,28 @@ func TestCloseIsBoundedAndIdempotent(t *testing.T) {
 // A server that stops reading stdin fills the pipe: a request still being
 // written when the call's deadline ends returns ErrTimeout and kills the
 // process instead of blocking forever, and the next call sees ErrServerGone.
+//
+// The deadline is ended by hand once the write is in flight. A real 500 ms one
+// could end while the race detector was still encoding the 4 MB request; then
+// nothing is on the wire and the process is rightly kept
+// (TestDeadlineBeforeWriteKeepsTheProcess).
 func TestWriteToServerThatStopsReadingIsBounded(t *testing.T) {
 	cfg := fakeConfig()
-	cfg.CallTimeout = 500 * time.Millisecond
+	cfg.CallTimeout = MaxCallTimeout
 	s := startFake(t, cfg)
 	if _, err := call(t, s, "read_stopread", ""); err != nil {
 		t.Fatalf("stopread: %v", err)
 	}
 	big := `{"x":"` + strings.Repeat("x", 4<<20) + `"}`
+	w := watchStdin(s, len(big))
+	ctx := stuckwrite.NewDeadline()
+	go func() {
+		<-w.Entered()
+		ctx.Expire()
+	}()
 	done := make(chan error, 1)
 	go func() {
-		_, err := call(t, s, "read_struct", big)
+		_, err := s.CallTool(ctx, "read_struct", jsontext.Value(big))
 		done <- err
 	}()
 	select {
@@ -461,12 +474,41 @@ func TestWriteToServerThatStopsReadingIsBounded(t *testing.T) {
 		if !errors.Is(err, ErrTimeout) {
 			t.Fatalf("blocked write: %v", err)
 		}
-	case <-time.After(4*closeGrace + 5*time.Second):
+	case <-time.After(timelimit.Limit(4*closeGrace + 5*time.Second)):
 		t.Fatal("a blocked write hung the call")
 	}
 	if _, err := call(t, s, "read_struct", ""); !errors.Is(err, ErrServerGone) {
 		t.Fatalf("after the kill: %v", err)
 	}
+}
+
+// A deadline that ended before the request was written leaves nothing on the
+// wire, so the healthy process is kept and answers the next call.
+func TestDeadlineBeforeWriteKeepsTheProcess(t *testing.T) {
+	s := startFake(t, fakeConfig())
+	w := watchStdin(s, 0)
+	expired := stuckwrite.NewDeadline()
+	expired.Expire()
+	if _, err := s.CallTool(expired, "read_struct", nil); !errors.Is(err, ErrTimeout) {
+		t.Fatalf("expired deadline: %v", err)
+	}
+	select {
+	case <-w.Entered():
+		t.Fatal("a request was written after its deadline had ended")
+	default:
+	}
+	if _, err := call(t, s, "read_struct", ""); err != nil {
+		t.Fatalf("next call on the kept process: %v", err)
+	}
+}
+
+// watchStdin installs a stuckwrite.Stdin on s's live process, between calls.
+func watchStdin(s *Session, min int) *stuckwrite.Stdin {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	w := stuckwrite.Watch(s.p.stdin, min)
+	s.p.stdin = w
+	return w
 }
 
 func TestCancellationIsReturnedAsIs(t *testing.T) {
