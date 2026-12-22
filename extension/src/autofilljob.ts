@@ -72,7 +72,7 @@ const NAMES: Readonly<Record<string, string>> = {
   anthropic: "Claude (Manvi)",
   gemini: "Google AI Studio (Gemini)",
   subq: "SubQ Snap",
-  openrouter: "Liquid (OpenRouter)",
+  openrouter: "OpenRouter",
   "gemini-decision": "Gemini Decision",
 };
 
