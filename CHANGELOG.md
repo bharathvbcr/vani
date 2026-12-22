@@ -590,6 +590,10 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **Vani Apply opens again when built with `bundle.sh`** (2026-12-21). The portal sign-in store had added
+  the `keychain-access-groups` entitlement, which macOS honours only with a provisioning profile, so it
+  refused to launch the app. `dev` and `direct` builds no longer ask for it, and `bundle.sh` now proves a
+  program signed like the app launches. Until a profile exists, the Mac app cannot save portal sign-ins.
 - **`scripts/bootstrap.sh` accepts a release candidate in `go.mod`** (2026-12-21) and orders it after
   the betas and before its own release. It refused such a version as unusable.
 - **`rkb eco` names the files it could not read to the end** (2026-12-21). A line over 1 MiB ended the

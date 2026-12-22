@@ -393,6 +393,10 @@ compacting back to 448 MiB) and with `-tags tessl` if you use semantic matching.
   runtime). Override the identity with `VANI_SIGN_IDENTITY`.
 - **App Group:** `HAUHVD8M37.dev.vbcr.vani` is Team-ID-prefixed, so macOS 15+ grants the container
   without a provisioning profile.
+- **Shared Keychain:** `keychain-access-groups` does need a profile. Without one macOS kills the program at
+  launch, although the signature verifies, so only the `mas` entitlements ask for it. In `dev` and `direct`
+  builds the Mac app cannot save portal sign-ins and says so. `bundle.sh` launches a probe signed with the
+  app's entitlements and fails if macOS refuses it.
 - **The Chrome extension's id** is fixed by the public key in `extension/static/chrome-key.json`:
   `clhaobdmkmapebgnmpcfmakbfakmgfip`. No private key is kept, because an unpacked extension needs only
   the public one.
