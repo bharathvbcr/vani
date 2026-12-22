@@ -28,6 +28,7 @@ type EcoLink struct {
 	Manifest []string `json:"manifest,omitempty"`
 	Source   []string `json:"source,omitempty"`
 	Kind     string   `json:"kind,omitempty"`
+	Unread   []string `json:"unread,omitempty"` // files whose read stopped early: a reference in the rest was not seen
 }
 
 type EcoReport struct {
@@ -110,7 +111,7 @@ func hasAlias(s string, al []string) bool {
 	return false
 }
 
-func scanManifests(repo string, al []string) []string {
+func scanManifests(repo string, al []string, unread *[]string) []string {
 	var hits []string
 	_ = filepath.WalkDir(repo, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -193,6 +194,7 @@ func scanManifests(repo string, al []string) []string {
 					break
 				}
 			}
+			noteUnread(unread, repo, p, sc.Err())
 		}
 		return nil
 	})
@@ -202,7 +204,19 @@ func scanManifests(repo string, al []string) []string {
 var srcExt = map[string]bool{".rs": true, ".go": true, ".ts": true, ".tsx": true, ".js": true, ".mjs": true,
 	".py": true, ".swift": true, ".kt": true, ".svelte": true, ".sh": true}
 
-func scanSource(repo string, al []string) []string {
+// noteUnread records a file whose scan stopped before its end.
+func noteUnread(unread *[]string, repo, path string, err error) {
+	if err == nil {
+		return
+	}
+	rel, relErr := filepath.Rel(repo, path)
+	if relErr != nil {
+		rel = path
+	}
+	*unread = append(*unread, fmt.Sprintf("%s: %v", rel, err))
+}
+
+func scanSource(repo string, al []string, unread *[]string) []string {
 	var parts []string
 	for _, a := range al {
 		parts = append(parts, regexp.QuoteMeta(a))
@@ -256,6 +270,7 @@ func scanSource(repo string, al []string) []string {
 				return stop
 			}
 		}
+		noteUnread(unread, repo, p, sc.Err())
 		return nil
 	})
 	return hit
@@ -270,8 +285,8 @@ func checkLink(from, to string) EcoLink {
 		return r
 	}
 	al := aliases(b)
-	r.Manifest = scanManifests(repo, al)
-	r.Source = scanSource(repo, al)
+	r.Manifest = scanManifests(repo, al, &r.Unread)
+	r.Source = scanSource(repo, al, &r.Unread)
 	switch {
 	case len(r.Manifest) > 0 && len(r.Source) > 0:
 		r.Verdict = "VERIFIED"
@@ -280,7 +295,7 @@ func checkLink(from, to string) EcoLink {
 	case len(r.Source) > 0:
 		r.Verdict, r.Kind = "PARTIAL", "code reference (e.g. spawned binary), not a declared dependency"
 	default:
-		if t := scanTooling(repo, b, al); len(t) > 0 {
+		if t := scanTooling(repo, b, al, &r.Unread); len(t) > 0 {
 			r.Source = t
 			r.Verdict, r.Kind = "TOOLING", "wired into the development workflow (config/MCP/dev docs), not the build: call it development tooling"
 		} else {
@@ -293,7 +308,7 @@ func checkLink(from, to string) EcoLink {
 // scanTooling: B used as development tooling of A — a root config dir named
 // after B (.<alias>/), an MCP registration naming B, or A's own development
 // docs/scripts naming B. Only consulted when there is no build or code link.
-func scanTooling(repo, b string, all []string) []string {
+func scanTooling(repo, b string, all []string, unread *[]string) []string {
 	var hits, al []string
 	for _, a := range all { // short aliases (e.g. "x-") match too much prose
 		if len(a) >= 4 {
@@ -338,6 +353,7 @@ func scanTooling(repo, b string, all []string) []string {
 					break
 				}
 			}
+			noteUnread(unread, repo, m, sc.Err())
 			_ = f.Close() // read-only
 			if len(hits) > 0 && strings.Contains(hits[len(hits)-1], ":") {
 				return hits
@@ -400,6 +416,9 @@ func cmdEco(a *args) {
 			why = r.Kind + ": " + why
 		}
 		fmt.Printf("[%-8s] %s: %s\n", r.Verdict, r.Link, truncate(why, 200))
+		if n := len(r.Unread); n > 0 {
+			fmt.Printf("           %d file(s) not read to the end, a reference there was not seen: %s\n", n, truncate(strings.Join(r.Unread, " | "), 200))
+		}
 	}
 	if j := a.get("json", ""); j != "" {
 		writeJSON(j, rep)
