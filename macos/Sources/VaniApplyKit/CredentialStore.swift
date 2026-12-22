@@ -273,7 +273,10 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
         return formatter.string(from: date)
     }
 
-    private static func errorMessage(action: String, status: OSStatus) -> String {
+    static func errorMessage(action: String, status: OSStatus) -> String {
+        if status == errSecMissingEntitlement {
+            return "this build of Vani Apply cannot \(action) sign-ins: it is not signed for the shared Keychain, which needs an Apple provisioning profile"
+        }
         if let cfMsg = SecCopyErrorMessageString(status, nil) as String? {
             return "Keychain could not \(action) credential (\(status): \(cfMsg))"
         }

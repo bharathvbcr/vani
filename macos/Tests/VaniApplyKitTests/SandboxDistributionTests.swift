@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import XCTest
 @testable import VaniApplyKit
 
@@ -22,6 +23,28 @@ final class SandboxDistributionTests: XCTestCase {
         XCTAssertFalse(AppGroup.isValidTeamID("ABCDE1234"))
         XCTAssertTrue(AgentConstants.machService.hasPrefix("\(AppGroup.identifier)."))
         XCTAssertTrue(AgentConstants.clientRequirement.contains(AgentConstants.teamID))
+    }
+
+    /// macOS kills a program at launch when it carries keychain-access-groups and no provisioning profile
+    /// grants it. Only the mas build embeds profiles, so only its files may ask for it.
+    func testOnlyProfiledBuildsAskForTheSharedKeychain() throws {
+        let support = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Support")
+        let names = try FileManager.default.contentsOfDirectory(atPath: support.path).filter { $0.hasSuffix(".entitlements") }
+        XCTAssertTrue(names.contains("Group.entitlements") && names.contains("Extension.entitlements"))
+        var asking: [String] = []
+        for name in names {
+            let data = try Data(contentsOf: support.appendingPathComponent(name))
+            let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            if try XCTUnwrap(plist, name)["keychain-access-groups"] != nil { asking.append(name) }
+        }
+        XCTAssertEqual(asking.sorted(), ["Extension-MAS.entitlements", "Group-MAS.entitlements"])
+    }
+
+    func testMissingKeychainEntitlementIsExplained() {
+        let message = KeychainCredentialStore.errorMessage(action: "save", status: errSecMissingEntitlement)
+        XCTAssertTrue(message.contains("cannot save sign-ins") && message.contains("provisioning profile"), message)
+        XCTAssertTrue(KeychainCredentialStore.errorMessage(action: "read", status: errSecAuthFailed).contains("\(errSecAuthFailed)"))
     }
 
     func testSandboxDetectionFromEnvironment() {
