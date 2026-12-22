@@ -273,16 +273,10 @@ func CheckProviderBaseURL(raw string) (host string, loopback bool, err error) {
 }
 
 // ProviderHost returns the remote hostname for p if its endpoint requires an
-// allowed_hosts entry (not loopback, and a valid URL when base_url is set). A
-// first-party provider with no base_url is at its default API host.
+// allowed_hosts entry (non-empty, valid URL, and not loopback). A first-party
+// provider at its default API needs none, so configs without it stay valid.
 func ProviderHost(p ProviderConfig) string {
 	if p.BaseURL == "" {
-		switch p.Type {
-		case ProviderTypeAnthropic:
-			return "api.anthropic.com"
-		case ProviderTypeGemini:
-			return hostGemini
-		}
 		return ""
 	}
 	host, loopback, err := CheckProviderBaseURL(p.BaseURL)
@@ -290,6 +284,20 @@ func ProviderHost(p ProviderConfig) string {
 		return ""
 	}
 	return host
+}
+
+// selectedProviderHost is the host choosing p adds to allowed_hosts: its
+// ProviderHost, or the default API host of a first-party provider.
+func selectedProviderHost(p ProviderConfig) string {
+	if p.BaseURL == "" {
+		switch p.Type {
+		case ProviderTypeAnthropic:
+			return "api.anthropic.com"
+		case ProviderTypeGemini:
+			return hostGemini
+		}
+	}
+	return ProviderHost(p)
 }
 
 // LLMPrices returns the conservative per-token prices (nano-USD) to meter

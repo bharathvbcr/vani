@@ -115,6 +115,10 @@ var probe = []posting.Posting{
 	// lower ask, and a leadership ask the clause rules must keep.
 	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "For over 15 years, Acme has built cloud tools. 5+ years of Go."},
 	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "20 years of leadership in AI. 5+ years of Go; 8 years of leadership in U.S. engineering teams, at minimum, or mentoring experience."},
+	// expyears' plus-sign longevity cue and company-overview sections, each
+	// beside a lower ask.
+	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "20+ years in business. 5+ years of Go."},
+	{Title: "Staff Engineer", Location: "Remote - US", Remote: true, Description: "About Us\n30+ years on the market.\n\nRequirements\n5+ years of Go."},
 	{Title: "", Location: "", Description: ""},
 }
 

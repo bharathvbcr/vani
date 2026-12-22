@@ -647,6 +647,7 @@ final class DraftingTests: XCTestCase {
     func testAutofillRunJobResolvesDefaultProviderBeforeCredentialChecks() throws {
         let vani = try fakeVani(self, body: """
         #!/bin/sh
+        \(fakeConfigModelsShell)
         [ "$1" = "autofill" ] || { echo '{"error":"wrong subcommand","code":"bad_request"}'; exit 1; }
         cat >/dev/null
         printf '{"ok":true,"anthropic":"%s","gemini":"%s"}\\n' "${ANTHROPIC_API_KEY:-unset}" "${GEMINI_API_KEY:-unset}"

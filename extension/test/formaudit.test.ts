@@ -744,6 +744,22 @@ describe("form audit: aria-pressed toggle buttons", () => {
     expect(hasValue(cbRef)).toBe(true);
   });
 
+  test("a required checkbox the page reads as \"no\" is still missing", () => {
+    // extract.ts reads an unticked lone checkbox as ["no"] and a ticked one as ["yes"].
+    const box = createMockEl("input");
+    box.type = "checkbox";
+    const ref = mockRef({ kind: "checkbox", label: "I certify", required: true, value: ["no"] }, box);
+    expect(hasValue(ref)).toBe(false);
+    const audit = auditForm([ref]);
+    expect(audit.isReadyToSubmit).toBe(false);
+    expect(audit.missed.map(m => m.reason)).toEqual(["empty_required"]);
+
+    // Ticked since the scan: the page decides, not the stale reading.
+    box.checked = true;
+    expect(hasValue(ref)).toBe(true);
+    expect(hasValue(mockRef({ kind: "checkbox", value: ["yes"] }, createMockEl("input")))).toBe(true);
+  });
+
   test("auditForm counts required aria-pressed groups and flags unselected as empty_required", () => {
     const yesBtn = document.createElement("button");
     yesBtn.setAttribute("aria-pressed", "false");

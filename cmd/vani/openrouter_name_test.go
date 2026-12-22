@@ -37,8 +37,8 @@ func TestRunNamesTheOpenRouterBackendAfterItsModel(t *testing.T) {
 	cfg.DropRules = []config.DropRule{{Slot: "work_mode", Values: []string{"onsite"}, MinOpenRouterProb: 0.9}}
 	r, warn := runnerFor(t, cfg, t.TempDir())
 	rt := r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "d1-ultra" || rt.Shadow != nil {
-		t.Fatalf("chain %q shadow %v\n%s", got, rt.Shadow, warn)
+	if got := strings.Join(rt.Backends(), ","); got != "d1-ultra" || wiredShadow(r) != nil {
+		t.Fatalf("chain %q shadow %v\n%s", got, wiredShadow(r), warn)
 	}
 	if r.Policy.OpenRouter != "d1-ultra" || len(r.Policy.Rules) != 1 || r.Policy.Rules[0].MinOpenRouterProb != 0.9 {
 		t.Fatalf("policy %+v", r.Policy)
@@ -51,8 +51,8 @@ func TestRunNamesTheOpenRouterBackendAfterItsModel(t *testing.T) {
 	}
 	r, warn = runnerFor(t, cfg, t.TempDir())
 	rt = r.Triager.(*jdtriage.Triager).D.(*decide.Router)
-	if got := strings.Join(rt.Backends(), ","); got != "lappi" || rt.Shadow == nil || rt.Shadow.Name() != "d1-ultra" {
-		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, rt.Shadow, warn)
+	if got := strings.Join(rt.Backends(), ","); got != "lappi" || wiredShadow(r) == nil || wiredShadow(r).Name() != "d1-ultra" {
+		t.Fatalf("shadow openrouter: chain %q shadow %v\n%s", got, wiredShadow(r), warn)
 	}
 }
 

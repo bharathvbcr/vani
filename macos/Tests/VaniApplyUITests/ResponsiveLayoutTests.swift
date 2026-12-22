@@ -292,6 +292,8 @@ final class ResponsiveLayoutTests: XCTestCase {
                 dynamicTypeSize: .large
             )
         )
+    }
+
     func testAccessibleIconControlDefaultHitTargetIs28pt() {
         XCTAssertEqual(AccessibleIconButton.defaultHitTarget, CGSize(width: 28, height: 28))
         let style = AccessibleIconButtonStyle()

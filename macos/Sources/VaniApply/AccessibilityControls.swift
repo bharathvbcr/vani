@@ -589,7 +589,7 @@ struct AccessibleLabeledField<TrailingLabel: View>: View {
     }
 
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    @ScaledMetric(relativeTo: .caption) private var scaledLabelWidth: CGFloat
+    @ScaledMetric private var scaledLabelWidth: CGFloat
 
     let label: String
     let prompt: String?

@@ -293,7 +293,7 @@ func TestDropClass(t *testing.T) {
 		}), "exclude:title"},
 		{"cleared exclusion falls back to model", rec("k", posting.Dropped, "Model", map[string]string{
 			"triage.backend": "liquid/d1-ultra", "triage.role_fit": "mismatch_domain", pipeline.AnnExcluded: "",
-		}), "liquid/d1-ultra:role_fit"},
+		}), "model:role_fit"},
 		{"not dropped with exclude annotation", rec("k", posting.Digested, "Kept", map[string]string{
 			pipeline.AnnExcluded: `company is "SecretCorp"`,
 		}), ""},
