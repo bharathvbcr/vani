@@ -13,9 +13,9 @@ were ported with notice. Source files do not carry an upstream copyright header.
   Any model id is accepted for the decision model, the draft and triage models and every workflow;
   Browse lists what a provider serves now (`vani config models --catalog P`); a provider needs a name,
   an address and a key. An id Manvi does not know is declared to its adapters instead of refused.
-  A missing Claude or Gemini price is assumed high, never zero, and any other model with no known price
-  is refused until one is given. Fixed on the way: a new model could inherit the previous one's price, a custom decisions provider could be
-  saved but not used, editing a provider cleared the fields the edit did not name, a workflow's own
+  A Claude id with no price is metered high, Gemini and OpenRouter have a default price, and a model of
+  any other provider is refused until its price is given. Fixed on the way: a new model could inherit the
+  previous one's price, a custom decisions provider could be saved but not used, editing a provider cleared the fields the edit did not name, a workflow's own
   provider never got its key from the app, and an Anthropic-type gateway without a key would have been
   sent the owner's Claude key. docs/RUNTIME.md "Switching the decision model and the language model".
 - **Safari answers the meaning check from a resident model process** (2026-12-05, the owner's report
