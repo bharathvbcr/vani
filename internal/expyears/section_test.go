@@ -82,6 +82,15 @@ func TestAnUnlistedMarkedHeadingEndsTheCompanyOverview(t *testing.T) {
 			t.Errorf("heading %q: Required = %d, %v; want 5, true", heading, n, ok)
 		}
 	}
+	// A plain short line set off by a blank line is a heading too, listed or not.
+	for _, heading := range []string{"Your Profile", "What You Will Do", "Nice to Have"} {
+		if n, ok := Required("About Us\nWe build tools.\n\n" + heading + "\n8+ years building distributed systems."); !ok || n != 8 {
+			t.Errorf("plain heading %q: Required = %d, %v; want 8, true", heading, n, ok)
+		}
+	}
+	if n, ok := Required("About Us\nWe build tools.\n\nOur Mission\n30+ years on the market."); ok {
+		t.Errorf("a company heading ended the overview: Required = %d", n)
+	}
 	for _, line := range []string{"We build tools.", "Acme Robotics", "#", "**"} {
 		if n, ok := Required("About Us\n" + line + "\n30+ years on the market."); ok {
 			t.Errorf("line %q: Required = %d, true; want company history ignored", line, n)
