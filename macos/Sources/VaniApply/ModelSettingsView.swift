@@ -1,7 +1,7 @@
 import SwiftUI
 import VaniApplyKit
 
-/// Settings' model switch: which decision model triages postings (Liquid over OpenRouter,
+/// Settings' model switch: which decision model triages postings (gemini-decision-2 over OpenRouter,
 /// SubQ Snap, Gemini Decision) and which language model drafts and triages (Claude through
 /// Manvi, or Google AI Studio), plus the keys they need, pasted into the login Keychain.
 /// Vani owns the choices and writes the config (`vani config models`); a key goes to the

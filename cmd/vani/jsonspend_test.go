@@ -197,7 +197,7 @@ func TestRankfitWritesJSON(t *testing.T) {
 	o, errOut := mustCode(t, 0, "--json", "rankfit", "--part", "platt")
 	var r rankfitReply
 	decodeOne(t, o, &r)
-	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"] != 600 || r.PlattUsable["d1-3-ultra"] != 0 || r.LegacyPrimary != 300 || r.Error != "" {
+	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"] != 600 || r.PlattUsable[defaultBackend()] != 0 || r.LegacyPrimary != 300 || r.Error != "" {
 		t.Fatalf("reply %s", o)
 	}
 	if strings.Contains(errOut, "{") {

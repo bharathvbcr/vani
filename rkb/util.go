@@ -26,23 +26,29 @@ var assets embed.FS
 // ---------------------------------------------------------------- config
 
 type Config struct {
-	CVDir         string              `json:"cv_dir"`
-	ClaimsTex     []string            `json:"claims_tex"`
-	VerifyLog     string              `json:"verify_log"`
-	Validator     string              `json:"validator"`
-	KnowledgeJSON string              `json:"knowledge_json"`
-	DossiersDir   string              `json:"dossiers_dir"`
-	HTMLOutDir    string              `json:"html_out_dir"`
-	Bank          string              `json:"bank"`
-	ResumesDir    string              `json:"resumes_dir"`
-	LatexOutDir   string              `json:"latex_out_dir"`
-	FreshHours    float64             `json:"freshness_hours"`
-	ChromePaths   []string            `json:"chrome_paths"`
-	Repos         map[string][]string `json:"repos"`
-	DepAliases    map[string][]string `json:"dependency_aliases"`
-	ManifestFiles []string            `json:"manifest_files"`
-	Groups        []Group             `json:"groups,omitempty"`
-	Layout        struct {
+	CVDir               string              `json:"cv_dir"`
+	ClaimsTex           []string            `json:"claims_tex"`
+	VerifyLog           string              `json:"verify_log"`
+	Validator           string              `json:"validator"`
+	KnowledgeJSON       string              `json:"knowledge_json"`
+	DossiersDir         string              `json:"dossiers_dir"`
+	DossiersInclude     []string            `json:"dossiers_include,omitempty"`
+	DossiersExclude     []string            `json:"dossiers_exclude,omitempty"`
+	Docs                map[string]any      `json:"docs,omitempty"`
+	EcosystemMaxLagDays int                 `json:"ecosystem_max_lag_days,omitempty"`
+	CaveatRules         map[string]any      `json:"caveat_rules,omitempty"`
+	PublicExport        map[string]any      `json:"public_export,omitempty"`
+	HTMLOutDir          string              `json:"html_out_dir"`
+	Bank                string              `json:"bank"`
+	ResumesDir          string              `json:"resumes_dir"`
+	LatexOutDir         string              `json:"latex_out_dir"`
+	FreshHours          float64             `json:"freshness_hours"`
+	ChromePaths         []string            `json:"chrome_paths"`
+	Repos               map[string][]string `json:"repos"`
+	DepAliases          map[string][]string `json:"dependency_aliases"`
+	ManifestFiles       []string            `json:"manifest_files"`
+	Groups              []Group             `json:"groups,omitempty"`
+	Layout              struct {
 		Paper         string                    `json:"paper"`
 		Margin        map[string]float64        `json:"margin_in"`
 		MinLastFill   float64                   `json:"min_last_page_fill"`
@@ -79,6 +85,15 @@ type Config struct {
 		ParityBaselines []string `json:"parity_baselines"`
 		// Regexps (case-insensitive) added to the generic differentiator wordings.
 		ParityDifferentiators []string `json:"parity_differentiators"`
+		// Schema-registered bullet rules from career/skills/resume-knowledge-base/rkb/assets/config.schema.json.
+		WeakOpeningVerbs         map[string]string   `json:"weak_opening_verbs,omitempty"`
+		PresentTenseOpeningVerbs map[string]string   `json:"present_tense_opening_verbs,omitempty"`
+		BannedFillerPhrases      []string            `json:"banned_filler_phrases,omitempty"`
+		ThirdPersonPronouns      []string            `json:"third_person_pronouns,omitempty"`
+		MinTailWords             int                 `json:"min_tail_words,omitempty"`
+		SelfFixBannedTerms       map[string][]string `json:"self_fix_banned_terms,omitempty"`
+		UndercuttingTailTerms    map[string][]string `json:"undercutting_tail_terms,omitempty"`
+		ProseBanPatterns         []map[string]any    `json:"prose_ban_patterns,omitempty"`
 	} `json:"bullet_rules"`
 	// TexLabels maps a LaTeX source stem to the output label `bank import-tex`
 	// gives its selection (default: the stem without a "Resume_" prefix).

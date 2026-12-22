@@ -5,8 +5,9 @@ it before relying on it after the code changes.
 
 ## Models, one role each
 
-- **Decision model:** Liquid. The live config's `decide.openrouter_model` is `liquid/d1.3-ultra`
-  over OpenRouter, answering as `d1-3-ultra` (switched from `liquid/d1.2-ultra` on 2026-12-01, which
+- **Decision model:** Google. The live config's `decide.openrouter_model` is `google/gemini-decision-2`
+  over OpenRouter, answering as `gemini-decision-2` (switched on 2026-12-16 from Liquid
+  `liquid/d1.3-ultra`, which replaced `liquid/d1.2-ultra` on 2026-12-01, which
   replaced `liquid/d1-ultra` on 2026-11-17; d1-ultra
   was chosen 2026-10-19 after live readings; FOLLOWUPS). `vani init` writes the
   same model (`internal/config` `Default()`). The OpenRouter client is the shared decide
@@ -54,7 +55,7 @@ macOS) or `unreadable: …`; `vani status --json` carries the same as `paths`.
 
 ### The live pair today
 
-The live setup (19 boards, Liquid d1.3-ultra at $20/day, Claude Opus at $10/day, a target
+The live setup (19 boards, gemini-decision-2 at $20/day, Claude Opus at $10/day, a target
 summary, DevPrism, `advance_per_run` 3000, a 3461-posting ledger) is the default pair,
 `~/Library/Application Support/Vani/config.json` and `.../Vani/state`, and the app's settings
 name no paths. The app, a bare `vani` in a terminal and an agent shell all use it; the verified
@@ -118,7 +119,7 @@ items below (never the Anthropic key) and has no Keychain write.
 
 | provider | model setting (default) | endpoint | key variable(s), then Keychain item | price |
 |---|---|---|---|---|
-| `openrouter` (or absent) | `decide.openrouter_model` (`liquid/d1.3-ultra`) | OpenRouter Decisions | `decide.openrouter_key_env`, then `openrouter-api-key` | reported by OpenRouter |
+| `openrouter` (or absent) | `decide.openrouter_model` (`google/gemini-decision-2`) | OpenRouter Decisions | `decide.openrouter_key_env`, then `openrouter-api-key` | reported by OpenRouter |
 | `subq` | `decide.subq_model` (`subq-snap-1.2`) | `https://api.subq.ai/v1/systemone` | `SUBQ_API_KEY`, then `subq-api-key` | $0.04 per 1M input tokens |
 | `gemini` | `decide.gemini_model` (`gemini-decision-1`) | `https://generativelanguage.googleapis.com/v1beta/decisions` | `GEMINI_API_KEY`, `GOOGLE_API_KEY`, then `gemini-api-key` | $0.10 per 1M input tokens (paid tier) |
 
@@ -1375,7 +1376,9 @@ on 2026-11-16 and answered on 2026-11-17 (one `tmp/jevprobe` call, resolved as
 `liquid/d1.2-ultra-20261116`, provider Liquid, all four slots answered); it was not checked against
 the public list. `liquid/d1.3-ultra` answered a one-slot synthetic probe on 2026-12-01 (HTTP 200,
 resolved as `liquid/d1.3-ultra-20261130`, provider Liquid, $0.0000023); it is not in the public
-list either. `typesafe/jev-1.13` remains the shared decide
+list either. `google/gemini-decision-2` answered a one-slot synthetic probe on 2026-12-16 (HTTP 200,
+resolved as `google/gemini-decision-2-20261215`, provider Google, 92 input tokens, $0.0000092); it
+is not in the public list either. `typesafe/jev-1.13` remains the shared decide
 module's `jev.DefaultModel`, used only when a caller passes no model; Vani always passes one.
 
 ## Open

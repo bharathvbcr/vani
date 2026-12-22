@@ -11,7 +11,7 @@ import (
 // API that decide/jev drives; the model's other settings stay in the config
 // when another provider is chosen, so switching back loses nothing.
 const (
-	// DecisionOpenRouter asks decide.openrouter_model (Liquid D) through
+	// DecisionOpenRouter asks decide.openrouter_model (gemini-decision-2) through
 	// OpenRouter's Decisions API. The default ("" reads as it).
 	DecisionOpenRouter = "openrouter"
 	// DecisionSubQ asks decide.subq_model on SubQ's /v1/systemone.
@@ -65,8 +65,8 @@ const (
 )
 
 var decisionProviders = []DecisionProvider{
-	{ID: DecisionOpenRouter, Label: "Liquid (OpenRouter)", Host: hostOpenRouter,
-		DefaultModel: "liquid/d1.3-ultra", KeychainService: KeychainOpenRouter, CombinedTriagePrompt: true},
+	{ID: DecisionOpenRouter, Label: "OpenRouter", Host: hostOpenRouter,
+		DefaultModel: "google/gemini-decision-2", KeychainService: KeychainOpenRouter, CombinedTriagePrompt: true},
 	// docs.subq.ai (read 2026-11-17): subq-snap-1.2 is the decision model,
 	// $0.04 per 1M input tokens, output free; usage reports input_tokens only.
 	{ID: DecisionSubQ, Label: "SubQ Snap", Endpoint: "https://" + hostSubQ + "/v1/systemone", Host: hostSubQ,

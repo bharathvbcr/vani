@@ -155,16 +155,17 @@ func TestLegacyDecodersRejectUnknownFields(t *testing.T) {
 
 func TestBackendName(t *testing.T) {
 	for model, want := range map[string]string{
-		"liquid/d1-ultra":    "d1-ultra",
-		"liquid/d1.2-ultra":  "d1-2-ultra",
-		"liquid/d1.3-ultra":  "d1-3-ultra",
-		"typesafe/jev-1.13":  "jev-1-13",
-		"d1-ultra":           "d1-ultra",
-		" Vendor/Model_X:v2": "model_x-v2",
-		"a/b/c":              "c",
-		"vendor/...":         "",
-		"":                   "",
-		"vendor/":            "",
+		"liquid/d1-ultra":          "d1-ultra",
+		"liquid/d1.2-ultra":        "d1-2-ultra",
+		"liquid/d1.3-ultra":        "d1-3-ultra",
+		"google/gemini-decision-2": "gemini-decision-2",
+		"typesafe/jev-1.13":        "jev-1-13",
+		"d1-ultra":                 "d1-ultra",
+		" Vendor/Model_X:v2":       "model_x-v2",
+		"a/b/c":                    "c",
+		"vendor/...":               "",
+		"":                         "",
+		"vendor/":                  "",
 	} {
 		if got := BackendName(model); got != want {
 			t.Errorf("BackendName(%q) = %q, want %q", model, got, want)

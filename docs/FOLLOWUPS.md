@@ -1678,6 +1678,18 @@ comment, so the next audit would report it as a bug. Line numbers are on main at
     rank-fit `Calibration` has no `d1-3-ultra` entry (raw p until `vani rankfit`; d1-2-ultra never
     got one either), eval thresholds and Lappi promotion evidence start from n=0, and
     `vani teacher --of` defaults to `d1-3-ultra` (`--of d1-2-ultra` for the old set).
+  - **Switched to `google/gemini-decision-2` over OpenRouter (2026-12-16, the owner's call).** It
+    answers as `gemini-decision-2`. One synthetic one-slot probe resolved it to
+    `google/gemini-decision-2-20261215` (provider Google, HTTP 200, 92 input tokens, $0.0000092;
+    same Decisions wire as Liquid). It is not in OpenRouter's public model list. As at each switch,
+    these start again for the new name: d1.3-ultra's drops are unjudged under the new triage model
+    id, the rank-fit `Calibration` has no `gemini-decision-2` entry (raw p until `vani rankfit`),
+    eval thresholds and Lappi promotion evidence start from n=0, and `vani teacher --of` defaults to
+    `gemini-decision-2` (`--of d1-3-ultra` for the old set). Open: the OpenRouter provider still
+    sends the combined triage prompt as every slot's instructions (`triageInstructions` returns nil
+    for OpenRouter, validated on Liquid); the direct Gemini provider sends each slot's own question.
+    Whether gemini-decision-2 over OpenRouter does better with per-slot instructions is unmeasured,
+    and the 0.9 drop floor was tuned on Liquid's probabilities: read `vani eval` before trusting drops.
   - **The first live runs read nothing (2026-10-18, about 22:10).** `OPENROUTER_API_KEY` was unset,
     so d1-ultra was off. Anthropic refused every call with HTTP 400, "This API key is not scoped to
     a workspace", because `ANTHROPIC_WORKSPACE_ID` was unset; Vani sends `anthropic-workspace-id`

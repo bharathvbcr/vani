@@ -45,7 +45,7 @@ describe("provider preference", () => {
     expect(providerName("anthropic")).toBe("Claude (Manvi)");
     expect(providerName("gemini")).toBe("Google AI Studio (Gemini)");
     expect(providerName("subq")).toBe("SubQ Snap");
-    expect(providerName("openrouter")).toBe("Liquid (OpenRouter)");
+    expect(providerName("openrouter")).toBe("OpenRouter");
     expect(providerName("gemini-decision")).toBe("Gemini Decision");
     expect(providerName("")).toBe("Vani's default provider");
     expect(reviewTitle("claude-code")).toBe("Ask Claude Code to check this form against your saved answers and fix what Fill got wrong");
