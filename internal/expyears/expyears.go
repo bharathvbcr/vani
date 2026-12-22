@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -201,7 +203,7 @@ func askIn(text string, start, end int) bool {
 var companyOverviewHeadings = map[string]bool{
 	"about us": true, "about the company": true, "about our company": true,
 	"who we are": true, "company overview": true, "our story": true,
-	"our company": true, "company background": true,
+	"our company": true, "company background": true, "our mission": true, "our values": true,
 }
 
 // roleHeadings end a company-overview section.
@@ -256,6 +258,16 @@ func classifyHeading(line string) (overview, known bool) {
 	return false, names[0] != "" && markedHeading(line)
 }
 
+// plainHeading reports whether line, set off by a blank line, reads as an
+// unmarked heading: at most six words, opening with a capital, with no figure
+// and no sentence punctuation.
+func plainHeading(line string) bool {
+	s := strings.TrimSpace(line)
+	first, _ := utf8.DecodeRuneInString(s)
+	return unicode.IsUpper(first) && len(s) <= maxHeadingBytes && len(strings.Fields(s)) <= 6 &&
+		!strings.ContainsAny(s, ".,;!?0123456789")
+}
+
 // markedHeading reports whether line is written as a heading: a Markdown "#",
 // a whole line in bold, or a trailing colon. An unlisted one ends a company
 // overview, since what follows it is no longer known to be company history.
@@ -272,6 +284,7 @@ type sectionTracker struct {
 	pos      int // start of the first line not yet folded in
 	lineEnd  int // that line's newline, or len(text); 0 before it is found
 	overview bool
+	afterGap bool // the line before pos is blank
 }
 
 func (s *sectionTracker) at(offset int) bool {
@@ -285,9 +298,13 @@ func (s *sectionTracker) at(offset int) bool {
 		if s.lineEnd >= offset || s.lineEnd == len(s.text) {
 			break
 		}
-		if overview, known := classifyHeading(s.text[s.pos:s.lineEnd]); known {
+		line := s.text[s.pos:s.lineEnd]
+		if overview, known := classifyHeading(line); known {
 			s.overview = overview
+		} else if s.afterGap && plainHeading(line) {
+			s.overview = false
 		}
+		s.afterGap = strings.TrimSpace(line) == ""
 		s.pos = s.lineEnd + 1
 	}
 	// The offset's own line may open with an inline "Heading:".

@@ -132,6 +132,17 @@ export function resolveNextStepUrl(pathname: string, targetStep: string): string
   return null;
 }
 
+/**
+ * Synthetic fixture hosts the shipped manifest deliberately has no content script for. The harness grants them on its
+ * copy of the manifest and injects content.js; any other unmatched host is a manifest gap and fails the run.
+ */
+export const OFF_MANIFEST_FIXTURE_HOSTS: ReadonlySet<string> = new Set([
+  "apply.northstar-jobs.example",
+  "careers.acme-corp.example",
+  "careers.shadow-ui.example",
+  "dynamic.ashbyhq.com",
+]);
+
 /** Enforces 0% unsupervised final submission across all three evaluation stages. */
 export function assertNoUnsupervisedSubmit(
   portal: string,
@@ -1409,6 +1420,7 @@ async function main(): Promise<void> {
     const extraHostPerms = [
       "http://127.0.0.1/*",
       "http://wd5.myworkdayjobs.com/*",
+      ...[...OFF_MANIFEST_FIXTURE_HOSTS, ...SCENARIO_HOSTS].map(h => `https://${h}/*`),
     ];
     extManifest.host_permissions = [...new Set([...(extManifest.host_permissions ?? []), ...extraHostPerms])];
     await writeFile(join(ext, "manifest.json"), JSON.stringify(extManifest, null, 2));
@@ -1683,7 +1695,14 @@ async function main(): Promise<void> {
 
       await until(() => cdp.eval<boolean>(pg, `location.href === ${JSON.stringify(navUrl)} && document.readyState === "complete" && typeof window.__vaniEvalProbe === "function"`), STEP_MS, `${portal} step ${step} page ready`);
       if (!hostHasManifestScript(host)) {
-        throw new Error(`fixture host ${host} (${portal}) is not matched by manifest content_scripts`);
+        if (!OFF_MANIFEST_FIXTURE_HOSTS.has(host)) {
+          throw new Error(`fixture host ${host} (${portal}) is not matched by manifest content_scripts`);
+        }
+        await cdp.eval(sw, `(async () => {
+          const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+          await chrome.scripting.executeScript({ target: { tabId: tab.id, frameIds: [0] }, files: ["content.js"] });
+          return true;
+        })()`);
       }
       await until(async () => {
         const scan = await cdp.eval<Json>(sw, `vaniLive.toFrames({ type: "scan" })`);
@@ -1753,6 +1772,24 @@ async function main(): Promise<void> {
       }
       const nav = await navigateAndBoot(portal, host, step, isMultiStep);
       return { ...nav, submitAttemptedOnTransition: false };
+    };
+
+    const waitForDynamicSettle = async (frameSessions: string[]): Promise<void> => {
+      let maxDelay = 0;
+      for (const s of frameSessions) {
+        const d = await cdp.eval<number>(s, `(() => {
+          let m = 0;
+          for (const el of document.querySelectorAll("[data-eval-widget]")) {
+            try {
+              const p = JSON.parse(el.getAttribute("data-eval-widget") || "");
+              if ((p.kind === "dynamic-wipe" || p.kind === "dynamic-reveal") && typeof p.delayMs === "number" && p.delayMs > m) m = p.delayMs;
+            } catch {}
+          }
+          return m;
+        })()`);
+        if (d > maxDelay) maxDelay = d;
+      }
+      await Bun.sleep(maxDelay > 0 ? maxDelay + 900 : 150);
     };
 
     const probeAllFrames = async (

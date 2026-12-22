@@ -469,6 +469,12 @@ func workflowPrefersTriageModel(name string) bool {
 	return false
 }
 
+// ResumeModel writes resumes unless workflows.resume says otherwise: the owner's
+// "Opus only" rule (docs/RUNTIME.md). llm.model never changes it, and an
+// llm.provider other than anthropic leaves the workflow unconfigured, so
+// resume content is not sent to a provider nobody chose for it.
+const ResumeModel = "claude-opus-5-5"
+
 // ResolveLLMWorkflow resolves the Manvi LLM provider, model, key settings, and
 // per-token prices for an LLM-capable workflow.
 func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
@@ -552,7 +558,12 @@ func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
 	}
 	model := c.LLM.Model
 	src := "llm"
-	if name == WorkflowKBMatch {
+	if name == WorkflowResume {
+		if c.LLM.Provider != "anthropic" {
+			return ResolvedLLM{Workflow: name, Source: "resume default"}
+		}
+		model, src = ResumeModel, "resume default"
+	} else if name == WorkflowKBMatch {
 		if c.KBMatch.Model != "" {
 			model = c.KBMatch.Model
 			src = "kbmatch"

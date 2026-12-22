@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { AutofillRequest } from "../src/autofilljob";
 import { isStepTransitionSubmitter } from "./eval-probe";
 import {
+  OFF_MANIFEST_FIXTURE_HOSTS,
   WIDGET_SHIM_JS,
   assertGateSafe,
   assertNoUnsupervisedSubmit,
@@ -507,5 +508,37 @@ describe("declarative widget shim: rerender-check, conditional-reveal, and step-
       g.document = prevDoc;
       g.window = prevWin;
     }
+  });
+});
+
+// tsconfig.json leaves eval-runner.ts out (it uses Bun globals the extension build has no types for), and `bun test`
+// only runs main()'s body in the browser gate, so a name a merge removed or declared twice surfaces nowhere earlier.
+describe("eval-runner.ts names", () => {
+  test("every name is declared, and only once", () => {
+    const root = join(import.meta.dir, "..");
+    const run = Bun.spawnSync([
+      join(root, "node_modules/.bin/tsc"), "--ignoreConfig", "--noEmit", "--pretty", "false", "--strict",
+      "--target", "ES2022", "--module", "ESNext", "--moduleResolution", "Bundler", "--lib", "ES2022,DOM,DOM.Iterable",
+      join(root, "test/eval-runner.ts"), join(root, "src/chrome.d.ts"),
+    ], { cwd: root, timeout: 60_000 });
+    const out = run.stdout.toString();
+    // The Bun-only ImportMeta fields are reported without Bun's types; their presence also shows tsc checked the file.
+    expect(out).toMatch(/test\/eval-runner\.ts\(\d+,\d+\): error TS2339: Property 'main' does not exist on type 'ImportMeta'/);
+    // Cannot find name (2304, 2552), used before or declared twice (2448, 2451).
+    expect(out.split("\n").filter(l => /^test\/eval-runner\.ts.*error TS(2304|2552|2448|2451):/.test(l))).toEqual([]);
+  }, 90_000);
+});
+
+describe("off-manifest fixture hosts", () => {
+  test("are exactly the fixture and gate hosts the shipped manifest has no content script for", () => {
+    const read = (path: string) => JSON.parse(readFileSync(join(import.meta.dir, "..", path), "utf8"));
+    const matches: string[] = read("static/manifest.json").content_scripts[0].matches;
+    const matched = (host: string) => matches.some(m => {
+      const pattern = /^https:\/\/([^/]+)\//.exec(m)?.[1] ?? "";
+      return pattern.startsWith("*.") ? host === pattern.slice(2) || host.endsWith(pattern.slice(1)) : host === pattern;
+    });
+    const fixtures = read("test/fixtures/manifest.json") as { fixtures: { host: string }[]; gates?: { host: string }[] };
+    const unmatched = [...fixtures.fixtures, ...(fixtures.gates ?? [])].map(f => f.host).filter(h => !matched(h));
+    expect([...new Set(unmatched)].sort()).toEqual([...OFF_MANIFEST_FIXTURE_HOSTS].sort());
   });
 });
