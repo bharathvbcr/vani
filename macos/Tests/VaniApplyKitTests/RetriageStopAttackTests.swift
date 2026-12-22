@@ -95,7 +95,9 @@ final class RetriageStopAttackTests: XCTestCase {
         XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), paid)
     }
 
-    func testAGrandchildHoldingThePipesGivesEmptyStdoutBoundedTimeAndNoLeakedDescriptors() throws {
+    /// The stopped child wrote its whole reply before it ended; a grandchild that still holds the pipe
+    /// must not cost the owner that reply, nor hang the stop, nor leak a reader.
+    func testAGrandchildHoldingThePipesKeepsTheReplyInBoundedTimeWithNoLeakedDescriptors() throws {
         func cycle() throws -> (VaniProcess.Outcome, TimeInterval) {
             let dir = try tempDir(self)
             let ready = dir.appendingPathComponent("ready"), gpid = dir.appendingPathComponent("gpid")
@@ -109,10 +111,22 @@ final class RetriageStopAttackTests: XCTestCase {
         for _ in 0..<6 {
             let (out, seconds) = try cycle()
             XCTAssertTrue(out.cancelled)
-            XCTAssertTrue(out.stdout.isEmpty, "a pipe a grandchild holds is never drained to the end: stdout=\(String(decoding: out.stdout, as: UTF8.self)) after \(seconds) s")
+            XCTAssertEqual(String(decoding: out.stdout, as: UTF8.self), paid, "the reply was dropped because a grandchild held the pipe, after \(seconds) s")
             XCTAssertLessThan(seconds, 2.5, "drain grace plus the reader join is bounded; a leaked reader would add the full 1 s join")
         }
         XCTAssertLessThanOrEqual(openFDs(), before + 2, "descriptors leaked across stops")
+    }
+
+    /// A grandchild that never stops writing cannot keep the stop going.
+    func testAGrandchildFloodingThePipeAfterTheStopIsBounded() throws {
+        let dir = try tempDir(self)
+        let ready = dir.appendingPathComponent("ready"), gpid = dir.appendingPathComponent("gpid")
+        let (vani, _) = try atkScript(self, "(trap '' TERM; exec yes) &\necho $! > '\(gpid.path)'\ntrap 'exit 1' TERM\necho up > '\(ready.path)'\nwhile true; do sleep 0.1; done")
+        defer { if let g = atkWaitFile(gpid), let p = pid_t(g) { kill(p, SIGKILL) } }
+        let (out, seconds) = try run(vani, max: 1024, ready)
+        XCTAssertTrue(out.cancelled)
+        XCTAssertLessThanOrEqual(out.stdout.count, 1024)
+        XCTAssertLessThan(seconds, 2 * VaniProcess.terminationGrace + 1.5)
     }
 
     func testStderrFloodingDuringTheStopDoesNotLoseTheReplyOrHang() throws {

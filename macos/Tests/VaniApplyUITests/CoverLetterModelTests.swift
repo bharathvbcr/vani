@@ -262,16 +262,10 @@ final class CoverLetterModelTests: XCTestCase {
         defer { flock(fd, LOCK_UN); close(fd) }
 
         m.use(job)
-        var last = Date(), worst: TimeInterval = 0
-        let until = Date().addingTimeInterval(0.8)
-        while Date() < until {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            worst = max(worst, Date().timeIntervalSince(last))
-            last = Date()
-        }
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertTrue(m.busy, "the use finished while the bank lock was still held")
         XCTAssertEqual(m.status, "Using the letter…")
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s while the log waited for the bank lock")
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s while the log waited for the bank lock")
         flock(fd, LOCK_UN)
         try await eventually("use after release") { !m.busy }
         XCTAssertEqual(m.status, "v1 is the letter the browser may attach.")
