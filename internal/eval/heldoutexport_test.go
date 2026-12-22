@@ -7,8 +7,10 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
@@ -135,8 +137,13 @@ func TestBuildHeldoutExportContentAndPrivacy(t *testing.T) {
 		if err := json.Unmarshal([]byte(ln), &m); err != nil {
 			t.Fatal(err)
 		}
-		if len(m) != 3 || m["v"] != float64(1) || m["key"] != wantKeys[i] {
+		if len(m) != 4 || m["v"] != float64(1) || m["key"] != wantKeys[i] {
 			t.Errorf("line %d = %s", i, ln)
+		}
+		if ts, ok := m["first_labeled_at"].(string); !ok || ts == "" {
+			t.Errorf("line %d missing first_labeled_at: %s", i, ln)
+		} else if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+			t.Errorf("line %d invalid first_labeled_at %q: %v", i, ts, err)
 		}
 		h, _ := NormalizedTextSHA256(texts[posting.Key(wantKeys[i])])
 		if m["text_sha256"] != h {
@@ -196,6 +203,47 @@ func TestBuildHeldoutExportFallsBackToCachedText(t *testing.T) {
 	}
 }
 
+func TestBuildHeldoutExportDualSnapshotOnEdit(t *testing.T) {
+	s := exportStore(t)
+	hOrig, err := s.PutText("original  description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hSame, err := s.PutText("same   description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:edited", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: hOrig}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:same", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: hSame}); err != nil {
+		t.Fatal(err)
+	}
+	x, err := BuildHeldoutExport(s, func(k posting.Key) (string, bool) {
+		switch k {
+		case "gh:edited":
+			return "edited description", true
+		case "gh:same":
+			return "same description\n", true
+		}
+		return "", false
+	})
+	if err != nil || len(x.Missing) != 0 {
+		t.Fatalf("err=%v missing=%v", err, x.Missing)
+	}
+	if x.Rows != 3 {
+		t.Fatalf("rows = %d, want 3 (2 for edited, 1 for same):\n%s", x.Rows, x.Data)
+	}
+	wantCur, _ := NormalizedTextSHA256("edited description")
+	wantOrig, _ := NormalizedTextSHA256("original description")
+	wantSame, _ := NormalizedTextSHA256("same description")
+	for _, want := range []string{wantCur, wantOrig, wantSame} {
+		if !strings.Contains(string(x.Data), want) {
+			t.Errorf("export missing hash %s:\n%s", want, x.Data)
+		}
+	}
+}
+
 func TestBuildHeldoutExportRefusesMalformedLabels(t *testing.T) {
 	s := exportStore(t)
 	if err := s.Put(Entry{Key: "gh:a", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
@@ -224,5 +272,97 @@ func TestAfterWriteRunsAfterLabelWrite(t *testing.T) {
 	}
 	if n != 1 {
 		t.Fatalf("AfterWrite ran %d times, want 1 (not on a refused write)", n)
+	}
+}
+
+func TestBuildHeldoutExportPreservesFirstLabeledAtAndHistoricalHashes(t *testing.T) {
+	s := exportStore(t)
+	t1 := time.Date(2026, 11, 1, 10, 0, 0, 0, time.UTC)
+	t2 := time.Date(2026, 11, 12, 15, 30, 0, 0, time.UTC)
+	now := t1
+	s.Now = func() time.Time { return now }
+
+	h1, err := s.PutText("First  version\nof description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:a", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: h1}); err != nil {
+		t.Fatal(err)
+	}
+
+	now = t2
+	h2, err := s.PutText("Second version of description")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(Entry{Key: "gh:a", Labels: map[string]string{"role_fit": "partial_fit"}, TextSHA256: h2}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Also append a legacy line without first_labeled_at followed by a later legacy line.
+	tLegacy1 := time.Date(2026, 10, 28, 8, 0, 0, 0, time.UTC)
+	tLegacy2 := time.Date(2026, 11, 15, 9, 0, 0, 0, time.UTC)
+	hLeg1, err := s.PutText("Legacy v1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hLeg2, err := s.PutText("Legacy v2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(s.labelsPath(), os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{
+		`{"v":1,"key":"gh:legacy","labels":{"role_fit":"strong_fit"},"text_sha256":"` + hLeg1 + `","labeled_at":"` + tLegacy1.Format(time.RFC3339) + `"}` + "\n",
+		`{"v":1,"key":"gh:legacy","labels":{"role_fit":"strong_fit","would_apply":"yes"},"text_sha256":"` + hLeg2 + `","labeled_at":"` + tLegacy2.Format(time.RFC3339) + `","source":"decile:10","p_select":0.5}` + "\n",
+	} {
+		if _, err := f.WriteString(raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	x, err := BuildHeldoutExport(s, func(k posting.Key) (string, bool) {
+		switch k {
+		case "gh:a":
+			return "Second version of description", true
+		case "gh:legacy":
+			return "Legacy v2", true
+		}
+		return "", false
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x.Rows != 2 || len(x.Missing) != 0 {
+		t.Fatalf("rows %d missing %v", x.Rows, x.Missing)
+	}
+	lines := strings.Split(strings.TrimSpace(string(x.Data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2", len(lines))
+	}
+
+	var rowA, rowLeg HeldoutRow
+	if err := json.Unmarshal([]byte(lines[0]), &rowA); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(lines[1]), &rowLeg); err != nil {
+		t.Fatal(err)
+	}
+
+	wantHashesA := []string{h1, h2}
+	slices.Sort(wantHashesA)
+	if rowA.Key != "gh:a" || !rowA.FirstLabeledAt.Equal(t1) || !slices.Equal(rowA.TextSHA256s, wantHashesA) {
+		t.Fatalf("rowA = %+v, want first_labeled_at=%v hashes=%v", rowA, t1, wantHashesA)
+	}
+
+	wantHashesLeg := []string{hLeg1, hLeg2}
+	slices.Sort(wantHashesLeg)
+	if rowLeg.Key != "gh:legacy" || !rowLeg.FirstLabeledAt.Equal(tLegacy1) || !slices.Equal(rowLeg.TextSHA256s, wantHashesLeg) {
+		t.Fatalf("rowLeg = %+v, want first_labeled_at=%v hashes=%v", rowLeg, tLegacy1, wantHashesLeg)
 	}
 }

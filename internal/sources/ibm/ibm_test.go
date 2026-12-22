@@ -648,3 +648,95 @@ func TestUnmangle(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedDriftAndFinalPages(t *testing.T) {
+	var all []map[string]any
+	for i := 0; i < 155; i++ {
+		all = append(all, numbered(t, 6000+i, "Engineer"))
+	}
+
+	t.Run("1-row count increase raises floor and finishes cleanly", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(151, "eq", all[100:151]))}, true
+		})
+		var st Stats
+		s.opt = Options{Report: func(_ sources.Board, x Stats) { st = x }}
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, ibmBoard("a"))
+		if err != nil || len(got) != 151 || st.Short != 0 || held != 0 {
+			t.Fatalf("got %d postings, err=%v, stats=%+v, held=%d; want 151, nil, Short=0, held=0", len(got), err, st, held)
+		}
+	})
+
+	t.Run("empty final page within shortfall succeeds and reports Stats.Short and Rows.Hold", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(101, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(100, "eq", nil))}, true
+		})
+		var st Stats
+		s.opt = Options{Report: func(_ sources.Board, x Stats) { st = x }}
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, ibmBoard("a"))
+		if err != nil || len(got) != 100 || st.Short != 1 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, stats=%+v, held=%d; want 100, nil, Short=1, held=1", len(got), err, st, held)
+		}
+	})
+
+	t.Run("zero-growth final page within shortfall succeeds and reports Stats.Short and Rows.Hold", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(101, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(101, "eq", all[99:100]))}, true
+		})
+		var st Stats
+		s.opt = Options{Report: func(_ sources.Board, x Stats) { st = x }}
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, ibmBoard("a"))
+		if err != nil || len(got) != 100 || st.Short != 1 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, stats=%+v, held=%d; want 100, nil, Short=1, held=1", len(got), err, st, held)
+		}
+	})
+
+	t.Run("empty final page past shortfall fails with ErrShape", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(105, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(100, "eq", nil))}, true
+		})
+		if got, err := s.List(context.Background(), ibmBoard("a")); !errors.Is(err, ErrShape) || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want ErrShape", len(got), err)
+		}
+	})
+
+	t.Run("zero-growth final page past shortfall fails with ErrShape", func(t *testing.T) {
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			var q searchReq
+			_ = json.Unmarshal(r.Body, &q)
+			if q.From == 0 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(105, "eq", all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(105, "eq", all[99:100]))}, true
+		})
+		if got, err := s.List(context.Background(), ibmBoard("a")); !errors.Is(err, ErrShape) || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want ErrShape", len(got), err)
+		}
+	})
+}

@@ -2,8 +2,11 @@ package main
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -24,15 +27,10 @@ const notesBudgetFile = "jev-notes.json"
 // shared fixture and the target summary). A reading is inherited only under
 // the same id, so changing a model, a backend order or the summary re-asks.
 //
-// It does not name the Lappi model's version, and cannot: the config locates
-// Lappi only by its socket, and neither the decide contract's Answer nor its
-// LappiCalib carries a version, so nothing at the call site knows which
-// checkpoint answered. After a Lappi retrain a stored Lappi score is judged
-// against the current min_lappi_score as if the same model had made it (the
-// read cache has the same blind spot). Naming a version needs the decide
-// contract to carry one; adding a placeholder here would change every id and
-// discard every cached reading for no information. Lappi serves no slot live
-// today.
+// When decide.lappi.model_version is set, it is appended to the lappi= token
+// so retrains invalidate cached Lappi readings without changing the decide
+// wire contract. Leaving model_version empty keeps the legacy id byte-identical
+// so live caches are not invalidated on upgrade.
 func triageModelID(cfg config.Config) string {
 	h := sha256.New()
 	h.Write(jdtriage.FixtureJSON)
@@ -58,6 +56,10 @@ func triageModelID(cfg config.Config) string {
 			h.Write([]byte(o.Description))
 		}
 	}
+	if cfg.Decide.Local != nil && cfg.Decide.Local.Server != nil {
+		h.Write([]byte{0})
+		h.Write([]byte("local_gguf=" + localCheckpointDigest(cfg.Decide.Local.Server.ModelPath)))
+	}
 	lappi := "off"
 	if l := cfg.Decide.Lappi; l != nil {
 		lappi = "shadow"
@@ -70,6 +72,9 @@ func triageModelID(cfg config.Config) string {
 		if ps := l.PromotedSlots(); len(ps) > 0 && !l.Primary {
 			lappi = "slots:" + strings.Join(ps, "+")
 		}
+		if v := strings.TrimSpace(l.ModelVersion); v != "" {
+			lappi += "@" + v
+		}
 	}
 	// OpenRouter keeps the bare model, byte-identical with every cached id;
 	// another provider's model is named with its provider.
@@ -77,8 +82,50 @@ func triageModelID(cfg config.Config) string {
 	if p := cfg.Decide.ProviderID(); p != config.DecisionOpenRouter {
 		dm = p + ":" + cfg.Decide.DecisionModel()
 	}
-	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.Model, lappi,
+	return fmt.Sprintf("or=%s;llm=%s/%s;lappi=%s;ctx=%s", dm, cfg.LLM.Provider, cfg.LLM.EffectiveTriageModel(), lappi,
 		hex.EncodeToString(h.Sum(nil))[:12])
+}
+
+// localCheckpointDigest returns a fast content digest for the GGUF checkpoint
+// at modelPath so ReadCache keys change when a local checkpoint is updated.
+// Files up to 4 MiB are hashed whole; larger files hash exact byte size plus
+// the first 2 MiB (GGUF header/metadata/tensor index) and last 2 MiB.
+func localCheckpointDigest(modelPath string) string {
+	const fullLimit = 4 << 20
+	const edgeBytes = 2 << 20
+	if modelPath == "" {
+		return "none"
+	}
+	f, err := os.Open(modelPath)
+	if err != nil {
+		return "missing:" + modelPath
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return "missing:" + modelPath
+	}
+	size := st.Size()
+	h := sha256.New()
+	var szBuf [8]byte
+	binary.LittleEndian.PutUint64(szBuf[:], uint64(size))
+	h.Write(szBuf[:])
+	if size <= fullLimit {
+		if _, err := io.Copy(h, f); err != nil {
+			return "unreadable:" + modelPath
+		}
+	} else {
+		if _, err := io.CopyN(h, f, edgeBytes); err != nil {
+			return "unreadable:" + modelPath
+		}
+		if _, err := f.Seek(size-edgeBytes, io.SeekStart); err != nil {
+			return "unreadable:" + modelPath
+		}
+		if _, err := io.CopyN(h, f, edgeBytes); err != nil {
+			return "unreadable:" + modelPath
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
 // notesSpend is the notes' own daily cap, or nil when OpenRouter is not in use
@@ -102,6 +149,7 @@ func uncheckedCauses(c pipeline.FailOpenCounts) []digest.Unchecked {
 		{Cause: "title unread", N: c.TitleUnread},
 		{Cause: "location unreadable", N: c.LocationUnreadable},
 		{Cause: "prescore failed", N: c.PrescoreFailed},
+		{Cause: "lexical unscoreable", N: c.LexicalUnscoreable},
 		{Cause: "other", N: c.Other},
 	}
 }

@@ -299,8 +299,10 @@ func segments(s string) [][]string {
 
 // shareTail gives the bare areas of one slash group the state or region of
 // the group's last place, when it has one: "Dallas/Fort Worth, TX" is two
-// Texas places. A group that ends on a bare area ("Austin, TX/Berlin") or
-// with no place lends nothing.
+// Texas places. A group that ends on a bare area ("Austin, TX/Berlin"), a
+// state- or region-only place ("San Francisco / Canada"), or no place lends
+// nothing, and bare country names or cities whose resolved country differs
+// from the tail's keep their own country.
 func shareTail(ps []Place) []Place {
 	if len(ps) < 2 {
 		return ps
@@ -309,21 +311,37 @@ func shareTail(ps []Place) []Place {
 	if last.State == "" && last.Region == "" {
 		return ps
 	}
-	// A bare "New York" (the city, read with its state) or "Georgia" wrote no
-	// tail to share: "Toronto / New York" is Toronto and New York, not
-	// Toronto, NY.
-	if last.State != "" && (last.Area == "" || NormArea(last.Area) == NormArea(stateNames[last.State])) {
+	// A state- or region-only tail ("Georgia", "Canada") or a bare "New York"
+	// (the city, read with its state) wrote no tail to share: "Toronto / New
+	// York" is Toronto and New York, not Toronto, NY, and "San Francisco /
+	// Canada" is San Francisco and Canada, not San Francisco, Canada.
+	if last.Area == "" || (last.State != "" && NormArea(last.Area) == NormArea(stateNames[last.State])) {
 		return ps
 	}
+	lastCountries := placeCountries(last)
 	for i := range ps[:len(ps)-1] {
-		// A foreign city of the lists keeps its own country: "Toronto/Austin,
-		// TX" is not Toronto, TX.
-		if _, foreign := foreignCities[NormArea(ps[i].Area)]; foreign && last.State != "" {
+		if ps[i].Area == "" || ps[i].State != "" || ps[i].Region != "" {
 			continue
 		}
-		if ps[i].Area != "" && ps[i].State == "" && ps[i].Region == "" {
-			ps[i].State, ps[i].Region = last.State, last.Region
+		// A bare country name ("Germany", "India") never inherits a trailing
+		// state or region.
+		if _, isCountry := namedCountry(ps[i].Area); isCountry {
+			continue
 		}
+		// A city whose resolved country differs from the tail's keeps its own
+		// country: "San Francisco / Toronto, Canada" is not San Francisco,
+		// Canada, and "London / Berlin, Germany" is not London, Germany.
+		skip := false
+		for _, c := range placeCountries(ps[i]) {
+			if !slices.Contains(lastCountries, c) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		ps[i].State, ps[i].Region = last.State, last.Region
 	}
 	return ps
 }
@@ -833,33 +851,45 @@ func isCountryRegion(part, c string) bool {
 	return foreignRegions[NormArea(t)] == c
 }
 
-// isCollidingCountry reports whether a state code (written as written) is
-// disambiguated as its colliding country or Australian state by the
-// accompanying parts before it: parts[0] is a listed city of that country or
-// subdivision, or written is a two-letter colliding code and an intermediate
-// part (parts[1:]) names a foreign region or Canadian province of that
+// isSubdivisionCode reports whether s is a short uppercase subdivision code
+// (2-4 letters, e.g. "MH" in "Pune, MH, IN") that is not a US city
+// abbreviation such as "SF" or "NYC".
+func isSubdivisionCode(s string) bool {
+	t := strings.TrimSuffix(strings.TrimSpace(s), ".")
+	if len(t) < 2 || len(t) > 4 || t != strings.ToUpper(t) || !isLetters(t) {
+		return false
+	}
+	return !usCityNames[NormArea(t)]
+}
+
+// isCollidingCountry reports whether a trailing state code (written as written)
+// is disambiguated as its colliding country or Australian state by the
+// immediately preceding city or region: parts[len(parts)-1] is a listed city of
+// that country or subdivision (or, when parts[len(parts)-1] is a short
+// subdivision code like "MH" in "Pune, MH, IN", parts[len(parts)-2] is that
+// city), or written is a two-letter colliding code and len(parts) > 1 with
+// parts[len(parts)-1] naming a foreign region or Canadian province of that
 // country. A region name in parts[0] alone ("Ontario, CA", "Victoria, TX") is
 // never treated as foreign evidence.
 func isCollidingCountry(code, written string, parts []string) bool {
 	if len(parts) == 0 {
 		return false
 	}
-	if isCountryCity(code, written, parts[0]) {
+	last := parts[len(parts)-1]
+	if isCountryCity(code, written, last) {
+		return true
+	}
+	if len(parts) > 1 && isSubdivisionCode(last) && isCountryCity(code, written, parts[len(parts)-2]) {
 		return true
 	}
 	c := collidingCountry[code]
 	if c == "" && auStateByCode[code] != nil {
 		c = "Australia"
 	}
-	if c == "" || !isTwoLetterCode(written) {
+	if c == "" || !isTwoLetterCode(written) || len(parts) < 2 {
 		return false
 	}
-	for _, p := range parts[1:] {
-		if isCountryRegion(p, c) {
-			return true
-		}
-	}
-	return false
+	return isCountryRegion(last, c)
 }
 
 // scopeOf reads a part as a remote scope or country from the short vocabulary.

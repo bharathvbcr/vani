@@ -84,15 +84,19 @@ func TestOrderAdvanceKBMatchBreaksTiesWithinTitleRank(t *testing.T) {
 	if got := orderedWith(recs, nil, sem); !slices.Equal(got, []string{"gh:a:2-infra", "gh:a:1-sales"}) {
 		t.Errorf("KB match should lead: %v", got)
 	}
-	// Title rank is still the first key, then the match.
+	// Without scoreOrder, title rank is the first key; with scoreOrder active,
+	// Score leads instead of a separate rank bucket ahead of Score.
 	rank := func(p posting.Posting) int {
 		if p.Key == "gh:a:1-sales" {
 			return 2
 		}
 		return 1
 	}
-	if got := orderedWith(recs, rank, sem); got[0] != "gh:a:1-sales" {
-		t.Errorf("a higher title rank must still lead: %v", got)
+	if got := orderedWith(recs, rank); got[0] != "gh:a:1-sales" {
+		t.Errorf("without scoreOrder, higher title rank must lead: %v", got)
+	}
+	if got := orderedWith(recs, rank, sem); got[0] != "gh:a:2-infra" {
+		t.Errorf("with scoreOrder, Score must lead instead of separate rank bucket: %v", got)
 	}
 	// Order only: nothing is dropped.
 	if got := orderedWith(recs, nil, sem); len(got) != len(recs) {
@@ -154,7 +158,7 @@ func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	if w.runReport().SemanticPre != nil {
 		t.Error("a report with semantic matching off")
 	}
-	opt := w.advanceOrder()
+	opt := w.advanceOrderFor(nil)
 	if opt == nil {
 		t.Fatal("expected non-nil order option with semantic matching off")
 	}
@@ -162,7 +166,7 @@ func TestWarmBeforeAdvanceOffRecordsNothing(t *testing.T) {
 	if !set.scoreOrder {
 		t.Error("expected scoreOrder enabled with semantic matching off")
 	}
-	if set.semantic != nil {
+	if set.rc.Semantic != nil {
 		t.Error("expected semantic unset with semantic matching off")
 	}
 	if warn.Len() != 0 {
@@ -190,7 +194,7 @@ func TestWarmFailureBeforeAdvanceDoesNotStopAdvance(t *testing.T) {
 	rep, err := advanceAll(context.Background(), recs, nil, 10, 1, nil, func(_ context.Context, k posting.Key) error {
 		advanced = append(advanced, string(k))
 		return nil
-	}, func(string, ...any) {}, w.advanceOrder())
+	}, func(string, ...any) {}, w.advanceOrderFor(recs))
 	if err != nil || rep.Attempted != 2 || !slices.Equal(advanced, []string{"gh:a:1", "gh:a:2"}) {
 		t.Fatalf("advance %+v %v %v", rep, err, advanced)
 	}

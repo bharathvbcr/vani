@@ -8,7 +8,7 @@ import { type Answer, type Bank, emptyBank } from "./types";
 import { MAX_BANK_BYTES, MAX_LOCAL_BANK_BYTES, bankBytes, mergeBanks, parseBank } from "./bank";
 import { createBankMemo } from "./bankcache";
 import { createPortTransport } from "./nativeport";
-import type { FillReport, FillReportMeta } from "./fillreportwire";
+import { type FillReport, type FillReportMeta, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import { NATIVE_HOST, type Transport, type TransportSettlement, runAbortableTransport } from "./nativehost";
 import {
   VAULT_DEFAULT_ITERATIONS,
@@ -52,6 +52,9 @@ const VAULT_REVOKED_KEY = "vaniVaultKeyRevoked";
  * chrome.storage.session so an MV3 worker restart does not lose it before the next delivered report carries it.
  */
 const FILL_REPORTS_DROPPED_KEY = "vaniFillReportsDropped";
+export const FILL_REPORT_QUEUE_KEY = "vaniFillReportQueue";
+export const MAX_QUEUED_FILL_REPORTS = 50;
+export const MAX_QUEUED_FILL_REPORT_BYTES = 512 * 1024;
 const CALL_TIMEOUT_MS = 5_000;
 /** Deadline for one chrome.storage.session operation: a call that never settles must not hang the ping that records the marker. */
 const SESSION_TIMEOUT_MS = 2_000;
@@ -318,6 +321,100 @@ export function createStore(opts: StoreOptions = {}) {
     try {
       await bounded(session.set({ [FILL_REPORTS_DROPPED_KEY]: fillReportsDropped }), sessionTimeoutMs, "session storage timed out");
     } catch { /* the in-memory count stands */ }
+  }
+
+  function bumpDropped(n: number): Promise<void> {
+    if (n <= 0) return Promise.resolve();
+    fillReportsDropped = Math.min(fillReportsDropped + n, MAX_DROPPED);
+    return persistDropped();
+  }
+
+  interface QueuedFillReport { at: string; report: FillReport; meta: Omit<FillReportMeta, "dropped"> }
+  const utf8 = new TextEncoder();
+
+  async function readFillReportQueue(): Promise<QueuedFillReport[]> {
+    try {
+      const raw = (await local.get(FILL_REPORT_QUEUE_KEY))[FILL_REPORT_QUEUE_KEY];
+      if (!Array.isArray(raw)) return [];
+      const out: QueuedFillReport[] = [];
+      for (const x of raw) {
+        if (!isRecord(x) || typeof x.at !== "string") continue;
+        const r = validateFillReport(x.report);
+        const m = validateFillReportMeta(isRecord(x.meta) ? { ...x.meta, dropped: 0 } : null);
+        if (!r || !m) continue;
+        const { dropped: _d, ...rest } = m;
+        out.push({ at: x.at, report: r, meta: rest });
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  async function writeFillReportQueue(q: QueuedFillReport[]): Promise<boolean> {
+    try {
+      if (q.length === 0) await local.remove(FILL_REPORT_QUEUE_KEY);
+      else await local.set({ [FILL_REPORT_QUEUE_KEY]: q });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function enqueueFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
+    const validReport = validateFillReport(report);
+    const validMeta = validateFillReportMeta({ ...meta, dropped: 0 });
+    if (!validReport || !validMeta) { await bumpDropped(1); return; }
+    const { dropped: _d, ...cleanMeta } = validMeta;
+    const q = await readFillReportQueue();
+    q.push({ at: new Date(now()).toISOString(), report: validReport, meta: cleanMeta });
+    let evicted = 0;
+    while (q.length > MAX_QUEUED_FILL_REPORTS || (q.length > 0 && utf8.encode(JSON.stringify(q)).length > MAX_QUEUED_FILL_REPORT_BYTES)) {
+      q.shift();
+      evicted++;
+    }
+    const stored = await writeFillReportQueue(q);
+    if (!stored) await bumpDropped(1 + evicted);
+    else if (evicted > 0) await bumpDropped(evicted);
+  }
+
+  async function sendFillReportToNative(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<"ok" | "refused" | "offline"> {
+    const dropped = fillReportsDropped;
+    try {
+      const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
+      if (r.ok !== true) return "refused";
+      nativeUntil = Math.max(nativeUntil, now() + ttl);
+      if (dropped > 0) {
+        fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
+        await persistDropped();
+      }
+      return "ok";
+    } catch (e) {
+      if (e instanceof TransportError) return "offline";
+      if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
+      return "refused";
+    }
+  }
+
+  async function drainQueueUnlocked(): Promise<void> {
+    if (fillReportsUnsupported || now() >= nativeUntil) return;
+    const q = await readFillReportQueue();
+    if (q.length === 0) return;
+    while (q.length > 0 && !fillReportsUnsupported && now() < nativeUntil) {
+      const head = q[0]!;
+      const res = await sendFillReportToNative(head.report, head.meta);
+      if (res === "offline") break;
+      q.shift();
+      await writeFillReportQueue(q);
+      if (res === "refused") await bumpDropped(1);
+    }
+  }
+
+  function drainFillReports(): Promise<void> {
+    return serializeFillReport(async () => {
+      await hydrateDropped();
+      await drainQueueUnlocked();
+    });
   }
 
   async function loadSessionVaultKey(): Promise<{ key: CryptoKey; salt: Uint8Array<ArrayBuffer>; iterations: number } | null> {
@@ -678,6 +775,7 @@ export function createStore(opts: StoreOptions = {}) {
         await recordHome();
         await migrate();
         nativeUntil = now() + ttl;
+        void drainFillReports();
         return true;
       } finally {
         pingPromise = null;
@@ -843,6 +941,11 @@ export function createStore(opts: StoreOptions = {}) {
       return (await useNative()) ? "mac-app" : "browser";
     },
 
+    /** Whether this install has been linked to the Mac app (checks local/session markers only; never sends a native ping). */
+    isMacAppLinked(): Promise<boolean> {
+      return homeIsMacApp();
+    },
+
     /** Current encryption and migration status for browser-only or Mac app storage. */
     async vaultStatus(): Promise<VaultStatus> {
       let mode: StorageMode = "browser";
@@ -974,38 +1077,41 @@ export function createStore(opts: StoreOptions = {}) {
     },
 
     /**
-     * Fire-and-forget fill report (fillreportwire.ts). Mac app only; never throws, never rejects. A report that cannot
-     * be delivered (the Mac app is not reachable, it refused, or it is too old to know the op) is counted, never kept:
-     * page labels must not rest in a second place. The count (an integer only) is kept in chrome.storage.session
-     * across MV3 worker restarts, rides on the next delivered report's meta.dropped, and is taken off only after the
-     * Mac app answered that report { ok: true }. After "unknown op" this worker stops trying. Reports go one at a time
-     * (serializeFillReport), so the count rides on one report, not on every report that overlapped it; an accepted
-     * report renews the reachability window, so a report queued behind it is not dropped while the host answers.
+     * Fire-and-forget fill report (fillreportwire.ts). Never throws, never rejects. When the Mac app is offline or
+     * unreachable, stores validated redacted reports in a bounded chrome.storage.local ring buffer (50 reports / 512 KiB,
+     * FIFO eviction) that drains asynchronously when the host reconnects and can be exported as JSONL on demand.
      */
     logFillReport(report: FillReport, meta: Omit<FillReportMeta, "dropped">): Promise<void> {
       return serializeFillReport(async () => {
         await hydrateDropped();
-        const drop = (): Promise<void> => {
-          fillReportsDropped = Math.min(fillReportsDropped + 1, MAX_DROPPED);
-          return persistDropped();
-        };
-        if (fillReportsUnsupported || now() >= nativeUntil) return drop();
-        const dropped = fillReportsDropped;
-        try {
-          const r = await call({ op: "fillReport", report, meta: { ...meta, dropped } });
-          if (r.ok !== true) return drop();
-          // An accepted report is as good a sign of the Mac app as a ping: renew the window, so a report queued behind
-          // this one is not dropped because the ping's window lapsed while it waited. A transport failure still closes
-          // it (call sets nativeUntil = 0).
-          nativeUntil = Math.max(nativeUntil, now() + ttl);
-          if (dropped > 0) {
-            fillReportsDropped = Math.max(0, fillReportsDropped - dropped);
-            await persistDropped();
-          }
-        } catch (e) {
-          if (e instanceof NativeError && /^unknown op\b/.test(e.message)) fillReportsUnsupported = true;
-          await drop();
+        if (fillReportsUnsupported) { await bumpDropped(1); return; }
+        if (now() >= nativeUntil) { await enqueueFillReport(report, meta); return; }
+        await drainQueueUnlocked();
+        if (fillReportsUnsupported) { await bumpDropped(1); return; }
+        if (now() >= nativeUntil) { await enqueueFillReport(report, meta); return; }
+        const res = await sendFillReportToNative(report, meta);
+        if (res === "refused") await bumpDropped(1);
+        else if (res === "offline") await enqueueFillReport(report, meta);
+      });
+    },
+
+    /** Drain any buffered fill reports to the Mac app in FIFO order when reachable. Never throws. */
+    drainFillReports(): Promise<void> {
+      return drainFillReports();
+    },
+
+    /** Export buffered redacted fill reports as fill-reports.jsonl lines for browser-only debugging. */
+    exportFillReportsJsonl(): Promise<{ jsonl: string; count: number }> {
+      return serializeFillReport(async () => {
+        const q = await readFillReportQueue();
+        const lines: string[] = [];
+        for (const item of q) {
+          const r = validateFillReport(item.report);
+          const m = validateFillReportMeta({ ...item.meta, dropped: 0 });
+          if (!r || !m) continue;
+          lines.push(JSON.stringify({ at: item.at, build: m.build, dropped: 0, host: m.host, report: r, source: "browser", topHost: m.topHost, version: m.version }));
         }
+        return { jsonl: lines.length > 0 ? lines.join("\n") + "\n" : "", count: lines.length };
       });
     },
 
@@ -1067,6 +1173,7 @@ export const loadSnapshot = store.loadSnapshot;
 export const updateBank = store.updateBank;
 export const replaceBank = store.replaceBank;
 export const storageMode = store.storageMode;
+export const isMacAppLinked = store.isMacAppLinked;
 export const vaultStatus = store.vaultStatus;
 export const enableVault = store.enableVault;
 export const unlockVault = store.unlockVault;
@@ -1077,6 +1184,8 @@ export const resetEncryptedVault = store.resetEncryptedVault;
 export const migrationNote = store.migrationNote;
 export const logActivity = store.logActivity;
 export const logFillReport = store.logFillReport;
+export const drainFillReports = store.drainFillReports;
+export const exportFillReportsJsonl = store.exportFillReportsJsonl;
 export const patchAnswers = store.patchAnswers;
 export const clearLocal = store.clearLocal;
 export const resetHome = store.resetHome;

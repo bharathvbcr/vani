@@ -43,11 +43,13 @@ final class RetriageModel {
     var onManualChange: (String) async -> Void = { _ in }
     /// A batch re-triage (`RetriageBatchModel`) is in flight; set by JobsModel.
     var otherBusy: () -> Bool = { false }
+    @ObservationIgnored var feedback: FeedbackCoordinator?
     private var flag: CancelFlag?
     private var generation = 0
 
-    init(client: (() -> RetriageClient)?) {
+    init(client: (() -> RetriageClient)?, feedback: FeedbackCoordinator? = nil) {
         self.client = client
+        self.feedback = feedback
     }
 
     /// The feature needs a runner the app built; a test host without one does not offer it.
@@ -78,13 +80,16 @@ final class RetriageModel {
     func start(_ job: Job) {
         guard let client, blockedReason(for: job) == nil else { return }
         begin(key: job.key, phase: .estimating(key: job.key))
+        feedback?.announceStatus("Asking Vani what re-triaging this posting would cost.")
         let c = client(), key = job.key, flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.estimate(key, cancellation: flag) }
             guard gen == generation else { return }
             switch result {
             case let .success(dry): phase = .confirming(key: key, dry: dry)
-            case let .failure(f): phase = .failed(key: key, failure: f)
+            case let .failure(f):
+                phase = .failed(key: key, failure: f)
+                announceFailure(f)
             case .cancelled: phase = .idle
             }
         }
@@ -95,6 +100,7 @@ final class RetriageModel {
         guard let client, case let .confirming(key, dry) = phase,
               RetriagePresentation.confirmation(for: dry).canConfirm else { return }
         begin(key: key, phase: .running(key: key, cancelling: false))
+        feedback?.announceStatus("Asking \(RetriageWords.displayModel(dry.model)) to re-triage this posting.")
         let c = client(), flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.run(key, cancellation: flag) }
@@ -102,9 +108,11 @@ final class RetriageModel {
             switch result {
             case let .success(r):
                 phase = .succeeded(key: key, result: r, at: Date())
+                feedback?.announceStatus("Re-triage complete. \(RetriagePresentation.orderNote(before: r.before, after: r.after))")
                 await onManualChange(key)
             case let .failure(f):
                 phase = .failed(key: key, failure: f)
+                announceFailure(f)
                 // A stop that came after Sonnet answered may have stored its reading: look.
                 if f.code == "cancelled" { await onManualChange(key) }
             case .cancelled:
@@ -128,6 +136,7 @@ final class RetriageModel {
         case let .running(key, _):
             flag?.set()
             phase = .running(key: key, cancelling: true)
+            feedback?.announceStatus("Stopping re-triage.")
         default:
             break
         }
@@ -151,6 +160,7 @@ final class RetriageModel {
     func clear(_ job: Job) {
         guard let client, !isBusy, !otherBusy() else { return }
         begin(key: job.key, phase: .clearing(key: job.key))
+        feedback?.announceStatus("Clearing the manual reading…")
         let c = client(), key = job.key, before = job.relevance, flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.clear(key, cancellation: flag) }
@@ -158,8 +168,11 @@ final class RetriageModel {
             switch result {
             case let .success(r):
                 phase = .cleared(key: key, result: r, relevanceBefore: before)
+                feedback?.announceStatus(r.hadManual == false ? "There was no manual reading to clear." : "The manual reading was cleared.")
                 await onManualChange(key)
-            case let .failure(f): phase = .failed(key: key, failure: f)
+            case let .failure(f):
+                phase = .failed(key: key, failure: f)
+                announceFailure(f)
             case .cancelled: phase = .idle
             }
         }
@@ -175,6 +188,12 @@ final class RetriageModel {
 
     /// Where `retry()` finds the posting again; set by JobsModel.
     var candidate: (String) -> Job? = { _ in nil }
+
+    private func announceFailure(_ failure: RetriageFailure) {
+        guard let text = RetriagePresentation.errorText(for: failure) else { return }
+        let message = text.costNote.map { "\(text.message) \($0)" } ?? text.message
+        feedback?.announceStatus(message)
+    }
 
     private func begin(key: String, phase next: Phase) {
         generation += 1

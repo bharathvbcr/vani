@@ -34,6 +34,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/sources/smartrecruiters"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
 	"github.com/bharathvbcr/Vani/internal/sources/srcutil"
+	"github.com/bharathvbcr/Vani/internal/sources/successfactors"
 	"github.com/bharathvbcr/Vani/internal/sources/talentbrew"
 	"github.com/bharathvbcr/Vani/internal/sources/workday"
 )
@@ -294,7 +295,7 @@ func oracleFake() fake {
 }
 
 func all() []fake {
-	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), ripplingFake(), diceFake(), icimsFake(), jazzhrFake()}
+	return []fake{workdayFake(), eightfoldFake(), appleFake(), smartrecruitersFake(), avatureFake(), oracleFake(), talentbrewFake(), successfactorsFake(), ripplingFake(), diceFake(), icimsFake(), jazzhrFake()}
 }
 
 // ---- rippling ----
@@ -380,6 +381,54 @@ func talentbrewFake() fake {
 			t.Fatal(err)
 		}
 		return s, sources.Board{ATS: posting.TalentBrew, Token: "intuit", Company: "Intuit", Host: host}, rep
+	}}
+}
+
+// ---- successfactors ----
+
+func successfactorsFake() fake {
+	return fake{"successfactors", func(t *testing.T, n int, bad map[int]srctest.Reply) (sources.Source, sources.Board, *reports) {
+		rep := &reports{}
+		const host = "seagatecareers.com"
+		const base = 100000
+		loc := func(i int) string {
+			return fmt.Sprintf("https://%s/job/Fremont-Role-%d/%d/", host, i, base+i)
+		}
+		var site strings.Builder
+		site.WriteString(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">`)
+		for i := 0; i < n; i++ {
+			fmt.Fprintf(&site, "<url><loc>%s</loc></url>", loc(i))
+		}
+		site.WriteString("</urlset>")
+		d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			switch u.Path {
+			case "/robots.txt":
+				return ok("User-agent: *\nDisallow: /services/\n"), true
+			case "/sitemap.xml":
+				return ok(site.String()), true
+			}
+			trimmed := strings.TrimSuffix(u.Path, "/")
+			i := 0
+			fmt.Sscan(trimmed[strings.LastIndex(trimmed, "/")+1:], &i)
+			i -= base
+			if i < 0 || i >= n {
+				return srctest.Reply{}, false
+			}
+			if rp, hit := bad[i]; hit {
+				return rp, true
+			}
+			return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"R%d","datePosted":"2026-10-27","description":"<p>d</p>"}</script></head></html>`, i)), true
+		})
+		s, err := successfactors.NewWith(d, successfactors.Options{
+			Stored: func(sources.Board) []posting.Posting { return nil },
+			Report: func(_ sources.Board, st successfactors.Stats) { rep.add(st.Listed, st.Gone) },
+			Wait:   noWait,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s, sources.Board{ATS: posting.SuccessFactors, Token: "seagate", Company: "Seagate", Host: host}, rep
 	}}
 }
 

@@ -238,3 +238,70 @@ func TestTriagerExtraSlotsSingleFlow(t *testing.T) {
 		t.Errorf("last slot = %+v", last)
 	}
 }
+
+func TestFixtureV3PinnedAndSelectable(t *testing.T) {
+	sum := sha256.Sum256(FixtureV3JSON)
+	if got := hex.EncodeToString(sum[:]); got != FixtureV3SHA256 {
+		t.Fatalf("fixture_v3.json sha256 = %s, pinned %s", got, FixtureV3SHA256)
+	}
+	f2, raw2, err := FixtureByVersion(FixtureVersion2)
+	if err != nil {
+		t.Fatalf("FixtureByVersion(2): %v", err)
+	}
+	if f2.Version != 2 || len(f2.Families) != 4 || string(raw2) != string(FixtureJSON) {
+		t.Fatalf("unexpected v2 fixture: version=%d families=%d", f2.Version, len(f2.Families))
+	}
+	f3, raw3, err := FixtureByContract(ContractV2)
+	if err != nil {
+		t.Fatalf("FixtureByContract(%q): %v", ContractV2, err)
+	}
+	if f3.Version != 3 || len(f3.Families) != 5 || string(raw3) != string(FixtureV3JSON) {
+		t.Fatalf("unexpected v3 fixture: version=%d families=%d", f3.Version, len(f3.Families))
+	}
+	df := f3.Families[4]
+	if df.Task != "career.jd_domain_fit" || df.Slot.Name != SlotDomainFit {
+		t.Fatalf("5th family = %+v", df)
+	}
+	if df.Question != DomainFitPrompt {
+		t.Errorf("domain_fit question = %q, want %q", df.Question, DomainFitPrompt)
+	}
+	if len(df.Slot.Options) != len(DomainFitOptions) {
+		t.Fatalf("domain_fit options = %d, want %d", len(df.Slot.Options), len(DomainFitOptions))
+	}
+	for i, want := range DomainFitOptions {
+		if df.Slot.Options[i] != want {
+			t.Errorf("domain_fit option[%d] = %+v, want %+v", i, df.Slot.Options[i], want)
+		}
+	}
+	if _, _, err := FixtureByVersion(99); err == nil {
+		t.Error("FixtureByVersion(99) accepted")
+	}
+	if _, _, err := FixtureByContract("v9-unknown"); err == nil {
+		t.Error("FixtureByContract(v9-unknown) accepted")
+	}
+}
+
+func TestTriagerFixtureVersion3ServesFiveSlots(t *testing.T) {
+	c := &capture{}
+	tr := Triager{
+		D:              c,
+		TargetSummary:  "ML systems / inference engineering",
+		FixtureVersion: FixtureVersion3,
+	}
+	p := posting.Posting{Key: "gh:acme:v3", Title: "Staff ML Systems Engineer", Description: "Build inference runtimes."}
+	if _, err := tr.Triage(context.Background(), p); err != nil {
+		t.Fatalf("Triage v3 failed: %v", err)
+	}
+	if err := decide.ValidateQuestion(c.q); err != nil {
+		t.Fatalf("ValidateQuestion v3 failed: %v", err)
+	}
+	if len(c.q.Slots) != 5 {
+		t.Fatalf("v3 slots = %d, want 5", len(c.q.Slots))
+	}
+	if c.q.Slots[4].Name != SlotDomainFit || strings.Join(c.q.Slots[4].Options, ",") != strings.Join(DomainFitOptionValues(), ",") {
+		t.Errorf("5th slot = %+v", c.q.Slots[4])
+	}
+	if _, err := (Triager{D: c, FixtureVersion: 4}).Triage(context.Background(), p); err == nil {
+		t.Error("Triager with unsupported FixtureVersion=4 accepted")
+	}
+}

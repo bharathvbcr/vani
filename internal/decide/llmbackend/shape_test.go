@@ -5,6 +5,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
+	"github.com/bharathvbcr/Manvi/manvi/llm/gemini"
 )
 
 // anthropicCaps answers Capability from Manvi's real Anthropic catalogue.
@@ -83,4 +84,135 @@ func TestShapeKeepsTemperatureZeroElsewhere(t *testing.T) {
 	if req.Temperature == nil || *req.Temperature != 0 || req.Effort != "" || req.MaxTokens != 100 {
 		t.Errorf("non-anthropic request = %+v", req)
 	}
+}
+
+// geminiCaps answers Capability from Manvi's real Gemini catalogue.
+type geminiCaps struct{ fakeProvider }
+
+func (*geminiCaps) Name() string { return gemini.Name }
+func (*geminiCaps) Capability(model string) (llm.Capability, bool) {
+	return gemini.Capability(model)
+}
+
+func TestShapeAndShapeHighOnGeminiAndAnthropicCapabilities(t *testing.T) {
+	// Reasoning Gemini models get low/high effort, headroom, no pinned temperature,
+	// and pass Manvi's gemini pre-flight validation.
+	for _, model := range []string{"gemini-4-hydrogen", "gemini-3.8-flash", "gemini-2.5-pro"} {
+		req := llm.Request{Model: model, MaxTokens: DefaultMaxTokens}
+		Shape(&geminiCaps{}, &req)
+		if req.Temperature != nil || req.Effort != "low" || req.MaxTokens != DefaultMaxTokens+ReasoningHeadroom {
+			t.Errorf("Shape(%s) = temp:%v effort:%q max:%d", model, req.Temperature, req.Effort, req.MaxTokens)
+		}
+		if err := gemini.ValidateRequest(req); err != nil {
+			t.Errorf("Shape(%s) failed gemini.ValidateRequest: %v", model, err)
+		}
+
+		hi := llm.Request{Model: model, MaxTokens: DefaultMaxTokens}
+		ShapeHigh(&geminiCaps{}, &hi)
+		if hi.Temperature != nil || hi.Effort != "high" || hi.MaxTokens != DefaultMaxTokens+ReasoningHeadroom+HighEffortRoom {
+			t.Errorf("ShapeHigh(%s) = temp:%v effort:%q max:%d", model, hi.Temperature, hi.Effort, hi.MaxTokens)
+		}
+		if err := gemini.ValidateRequest(hi); err != nil {
+			t.Errorf("ShapeHigh(%s) failed gemini.ValidateRequest: %v", model, err)
+		}
+	}
+
+	// Non-reasoning Gemini models keep Temperature = 0.0 and untouched MaxTokens.
+	for _, model := range []string{"gemini-2.5-flash", "gemini-3.5-flash-lite"} {
+		req := llm.Request{Model: model, MaxTokens: DefaultMaxTokens}
+		ShapeHigh(&geminiCaps{}, &req)
+		if req.Temperature == nil || *req.Temperature != 0 || req.Effort != "" || req.MaxTokens != DefaultMaxTokens {
+			t.Errorf("ShapeHigh(%s) = %+v, want temp=0 effort=\"\" max=%d", model, req, DefaultMaxTokens)
+		}
+		if err := gemini.ValidateRequest(req); err != nil {
+			t.Errorf("ShapeHigh(%s) failed gemini.ValidateRequest: %v", model, err)
+		}
+	}
+
+	// Non-reasoning Anthropic model (claude-haiku-4-5) rejects sampling so
+	// Temperature stays nil, while Effort stays empty and MaxTokens unchanged.
+	haiku45 := llm.Request{Model: "claude-haiku-4-5", MaxTokens: DefaultMaxTokens,
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: "q"}}}}}
+	ShapeHigh(&anthropicCaps{}, &haiku45)
+	if haiku45.Temperature != nil || haiku45.Effort != "" || haiku45.MaxTokens != DefaultMaxTokens {
+		t.Errorf("ShapeHigh(claude-haiku-4-5) = %+v", haiku45)
+	}
+	if err := anthropic.ValidateRequest(haiku45, anthropic.ThinkingDefault); err != nil {
+		t.Errorf("ShapeHigh(claude-haiku-4-5) failed anthropic.ValidateRequest: %v", err)
+	}
+
+	// Reasoning Anthropic model under ShapeHigh gets "high" and both rooms.
+	opus := llm.Request{Model: "claude-opus-5-5", MaxTokens: DefaultMaxTokens,
+		Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentBlock{llm.TextBlock{Text: "q"}}}}}
+	ShapeHigh(&anthropicCaps{}, &opus)
+	if opus.Temperature != nil || opus.Effort != "high" || opus.MaxTokens != DefaultMaxTokens+ReasoningHeadroom+HighEffortRoom {
+		t.Errorf("ShapeHigh(claude-opus-5-5) = temp:%v effort:%q max:%d", opus.Temperature, opus.Effort, opus.MaxTokens)
+	}
+	if err := anthropic.ValidateRequest(opus, anthropic.ThinkingAdaptive); err != nil {
+		t.Errorf("ShapeHigh(claude-opus-5-5) failed anthropic.ValidateRequest: %v", err)
+	}
+}
+
+type customCapProvider struct {
+	fakeProvider
+	cap llm.Capability
+	ok  bool
+}
+
+func (p *customCapProvider) Capability(string) (llm.Capability, bool) { return p.cap, p.ok }
+
+func TestShapeAndShapeHighEdgeCases(t *testing.T) {
+	// Custom non-Anthropic reasoning provider with zero ceiling and low/high levels.
+	p := &customCapProvider{
+		cap: llm.Capability{Provider: "custom", Model: "r1", MaxOutputTokens: 0, SupportsReasoning: true, EffortLevels: []string{"low", "high"}},
+		ok:  true,
+	}
+	req := llm.Request{Model: "r1", MaxTokens: 512}
+	Shape(p, &req)
+	if req.Temperature != nil || req.Effort != "low" || req.MaxTokens != 512+ReasoningHeadroom {
+		t.Errorf("Shape(custom) = temp:%v effort:%q max:%d", req.Temperature, req.Effort, req.MaxTokens)
+	}
+	hi := llm.Request{Model: "r1", MaxTokens: 512}
+	ShapeHigh(p, &hi)
+	if hi.Temperature != nil || hi.Effort != "high" || hi.MaxTokens != 512+ReasoningHeadroom+HighEffortRoom {
+		t.Errorf("ShapeHigh(custom) = temp:%v effort:%q max:%d", hi.Temperature, hi.Effort, hi.MaxTokens)
+	}
+
+	// Reasoning model without "high" keeps Shape's effort and budget.
+	noHigh := &customCapProvider{
+		cap: llm.Capability{Provider: "custom", Model: "r-mid", MaxOutputTokens: 8192, SupportsReasoning: true, EffortLevels: []string{"low", "medium"}},
+		ok:  true,
+	}
+	sreq := llm.Request{Model: "r-mid", MaxTokens: 512}
+	ShapeHigh(noHigh, &sreq)
+	if sreq.Effort != "low" || sreq.MaxTokens != 512+ReasoningHeadroom {
+		t.Errorf("ShapeHigh(no-high) = effort:%q max:%d", sreq.Effort, sreq.MaxTokens)
+	}
+
+	// Tight ceiling clamps HighEffortRoom too.
+	tight := &customCapProvider{
+		cap: llm.Capability{Provider: "custom", Model: "r-tight", MaxOutputTokens: 2048, SupportsReasoning: true, EffortLevels: []string{"low", "high"}},
+		ok:  true,
+	}
+	treq := llm.Request{Model: "r-tight", MaxTokens: 512}
+	ShapeHigh(tight, &treq)
+	if treq.Effort != "high" || treq.MaxTokens != 2048 {
+		t.Errorf("ShapeHigh(tight) = effort:%q max:%d, want high / 2048", treq.Effort, treq.MaxTokens)
+	}
+
+	// Unknown model keeps Temperature = 0.0 and untouched MaxTokens.
+	unk := &customCapProvider{ok: false}
+	ureq := llm.Request{Model: "unknown", MaxTokens: 128}
+	ShapeHigh(unk, &ureq)
+	if ureq.Temperature == nil || *ureq.Temperature != 0 || ureq.Effort != "" || ureq.MaxTokens != 128 {
+		t.Errorf("ShapeHigh(unknown) = %+v", ureq)
+	}
+
+	// Nil provider or nil request does not panic.
+	nreq := llm.Request{Model: "m", MaxTokens: 64}
+	ShapeHigh(nil, &nreq)
+	if nreq.Temperature == nil || *nreq.Temperature != 0 || nreq.MaxTokens != 64 {
+		t.Errorf("ShapeHigh(nil provider) = %+v", nreq)
+	}
+	ShapeHigh(p, nil)
 }

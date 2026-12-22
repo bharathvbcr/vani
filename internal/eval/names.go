@@ -49,6 +49,28 @@ type Names struct {
 	// annotations never distort evaluation metrics. When true, they evaluate
 	// domain_fit (with role_fit tracked separately on fallback).
 	UseDomainFit bool
+	// DropRules, when provided, lets BuildReport identify legacy untagged
+	// drop_candidates shadow readings on read without rewriting existing
+	// JSONL ledger records.
+	DropRules []DropRuleSpec
+}
+
+// LegacyUnattributedShadow is the label suffix shown for historical "llm" or
+// "escalate" shadow rows recorded before triage.<slot>.shadow_model existed.
+const LegacyUnattributedShadow = "legacy unattributed"
+
+// formatShadowDisplay formats a (shadow_backend, shadow_model) pair for tables.
+// Rows with an explicit shadow_model always display that recorded model; rows
+// under "llm" or "escalate" that lack shadow_model are labelled as legacy
+// unattributed rather than stamped with the currently configured LLMModel.
+func formatShadowDisplay(backend, model string) string {
+	if model != "" {
+		return backend + " (" + model + ")"
+	}
+	if backend == "llm" || backend == escalateShadow {
+		return backend + " (" + LegacyUnattributedShadow + ")"
+	}
+	return backend
 }
 
 // sparedLevel reports whether v is a non-empty seniority value listed in levels.
@@ -64,13 +86,19 @@ func sparedLevel(levels []string, v string) bool {
 	return false
 }
 
-// primary returns the name a slot's recorded primary backend is reported
+// Primary returns the name a slot's recorded primary backend is reported
 // under, and whether it was mapped from the legacy name.
-func (n Names) primary(recorded string) (string, bool) {
+func (n Names) Primary(recorded string) (string, bool) {
 	if recorded == LegacyOpenRouterName && n.OpenRouter != "" && n.OpenRouter != LegacyOpenRouterName {
 		return LegacyOpenRouterModel, true
 	}
 	return recorded, false
+}
+
+// primary returns the name a slot's recorded primary backend is reported
+// under, and whether it was mapped from the legacy name.
+func (n Names) primary(recorded string) (string, bool) {
+	return n.Primary(recorded)
 }
 
 // probability names the backend whose recorded probabilities the threshold

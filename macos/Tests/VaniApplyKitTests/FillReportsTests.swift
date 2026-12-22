@@ -342,6 +342,61 @@ final class FillReportsTests: XCTestCase {
         XCTAssertNil(FillReports.validate(withSubmit(["outcome": "confirmed", "confirmMs": NSNull()])))
         XCTAssertNil(FillReports.validate(withSubmit(NSNull())))
     }
+
+    func testV2SchemaAndCaps() throws {
+        let cases = try XCTUnwrap(try vectors()["cases"] as? [[String: Any]])
+        let baseV1 = try XCTUnwrap(cases.first { $0["name"] as? String == "minimal fill report" }?["in"] as? [String: Any])
+        var v2 = baseV1
+        v2["v"] = 2
+        v2["attemptId"] = "att_abc-123"
+        v2["roundsDetail"] = [
+            ["scanned": 5, "untried": 5, "filled": 4, "mutated": true, "fillMs": 120, "settleMs": 30],
+            ["scanned": 5, "untried": 1, "filled": 0, "mutated": false, "stop": "quiet", "fillMs": 15, "settleMs": 0],
+        ]
+        v2["frameTopology"] = ["frames": 2, "crossOrigin": 1, "shadowRoots": 4]
+        let filledRow: [String: Any] = [
+            "reason": "filled", "kind": "text", "widget": "native", "cls": "standard",
+            "label": "Company", "name": "company", "automationId": "", "autocomplete": "",
+            "required": true, "options": 0, "round": 1, "section": "Work Experience", "entryIndex": 1, "fieldIndex": 0,
+        ]
+        v2["rows"] = [filledRow]
+        let kept = try XCTUnwrap(FillReports.validate(v2))
+        XCTAssertEqual(kept["v"] as? Int, 2)
+        XCTAssertEqual(kept["attemptId"] as? String, "att_abc-123")
+
+        // v2 allows up to 250 rows; 251 is refused. v1 still caps at 80.
+        v2["rows"] = Array(repeating: filledRow, count: 250)
+        XCTAssertNotNil(FillReports.validate(v2))
+        v2["rows"] = Array(repeating: filledRow, count: 251)
+        XCTAssertNil(FillReports.validate(v2))
+
+        // v1 refuses v2-only fields and v2-only row reasons.
+        var badV1 = baseV1
+        badV1["attemptId"] = "att_1"
+        XCTAssertNil(FillReports.validate(badV1))
+        var badV1Row = baseV1
+        badV1Row["rows"] = [[
+            "reason": "filled", "kind": "text", "widget": "native", "cls": "standard",
+            "label": "Company", "name": "company", "automationId": "", "autocomplete": "",
+            "required": false, "options": 0,
+        ]]
+        XCTAssertNil(FillReports.validate(badV1Row))
+
+        // self_id row with non-empty section is refused in v2.
+        var badSelfId = v2
+        badSelfId["rows"] = [[
+            "reason": "filled", "kind": "radio", "widget": "native", "cls": "self_id",
+            "label": "", "name": "", "automationId": "", "autocomplete": "",
+            "required": false, "options": 2, "section": "Voluntary Self-ID",
+        ]]
+        XCTAssertNil(FillReports.validate(badSelfId))
+
+        // Version 3 is refused.
+        var v3 = v2
+        v3["v"] = 3
+        v3["rows"] = []
+        XCTAssertNil(FillReports.validate(v3))
+    }
 }
 
 private extension ISO8601DateFormatter {

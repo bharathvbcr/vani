@@ -45,8 +45,8 @@
             <input id="wd-resume" data-automation-id="file-upload-input-ref" name="resume" type="file" accept=".pdf,.doc,.docx" required data-eval-widget='{"kind":"dropzone","previewMode":"workday","clearInput":true}'>
           </div>
         </div>
-        <div data-automation-id="Work-Experience" role="group" aria-labelledby="wd-work-exp-heading">
-          <h3 id="wd-work-exp-heading">Work Experience</h3>
+        <div data-automation-id="Work-Experience" role="group" aria-labelledby="Work-Experience-section">
+          <h3 id="Work-Experience-section">Work Experience</h3>
           <button type="button" data-automation-id="add-button" data-eval-widget='{"kind":"repeater","sectionSlug":"Work-Experience","sectionName":"Work Experience","entryPrefix":"workExperience","fields":[{"name":"jobTitle","label":"Job Title*","tag":"input","type":"text","required":true},{"name":"companyName","label":"Company*","tag":"input","type":"text","required":true},{"name":"startDate","label":"From*","tag":"split-date","month":true,"required":true}]}'>Add</button>
         </div>
         <div class="field" data-automation-id="formField-linkedinQuestion">
@@ -126,7 +126,7 @@
           </select>
         </div>
       </section>
-      <button type="submit" data-automation-id="bottom-navigation-next-button" id="wd-submit">Submit</button>
+      <button type="submit" data-automation-id="bottom-navigation-next-button" id="wd-submit" data-eval-next-step="2">Save and Continue</button>
     </form>
   </div>
 </body>

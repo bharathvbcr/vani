@@ -89,6 +89,9 @@ func rdRows(t *testing.T, path string) map[posting.Key]TeacherRow {
 		}
 		out[r.Key] = r
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read the teacher rows: %v", err)
+	}
 	return out
 }
 

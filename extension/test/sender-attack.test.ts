@@ -11,6 +11,7 @@ let listener: Listener | undefined;
 const EXT = "chrome-extension://testextensionidxxxxxxxxxxxxxxxx/";
 let ownRoot: string | (() => string) = EXT;
 let local: Record<string, unknown> = {};
+let session: Record<string, unknown> = {};
 let nativeSent: Array<Record<string, unknown>> = [];
 let tabSent: Array<{ tabId: number; msg: unknown; frameId: number | undefined }> = [];
 let nativeReply: (m: Record<string, unknown>) => unknown = () => ({ ok: true });
@@ -40,7 +41,11 @@ beforeAll(async () => {
         set: async (items: Record<string, unknown>) => { local = { ...local, ...items }; },
         remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete local[x]; },
       },
-      session: undefined,
+      session: {
+        get: async (k: string | string[]) => Object.fromEntries((Array.isArray(k) ? k : [k]).filter(x => x in session).map(x => [x, session[x]])),
+        set: async (items: Record<string, unknown>) => { session = { ...session, ...items }; },
+        remove: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) delete session[x]; },
+      },
     },
     tabs: {
       onUpdated: on,
@@ -56,7 +61,7 @@ beforeAll(async () => {
   await import("../src/background.ts?sender-attack");
 });
 afterAll(() => { g.chrome = saved.chrome; g.browser = saved.browser; });
-beforeEach(() => { nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; });
+beforeEach(() => { session = {}; nativeSent = []; tabSent = []; ownRoot = EXT; nativeReply = () => ({ ok: true }); tabsById = []; });
 
 async function ask(msg: unknown, sender: object = {}): Promise<{ async: boolean; replies: unknown[] }> {
   const replies: unknown[] = [];
@@ -73,7 +78,15 @@ const sub = { tab: { id: 3, url: "https://a.example/" }, frameId: 4, url: "https
 const extTab = { tab: { id: 9 }, frameId: 0, url: EXT + "popup.html" };
 
 const job = { title: "Engineer", company: "Acme", location: "Remote", url: "https://a.example/j/1", snippet: "s" };
-const ingest = (url: string, extra: Record<string, unknown> = {}) => ({ type: "ingestJobs", page: { url, title: "t" }, saveSearch: false, jobs: [job], ...extra });
+const jobOn = (url: string) => ({ ...job, url });
+const ingest = (url: string, extra: Record<string, unknown> = {}) => {
+  let jobUrl = job.url;
+  try {
+    const u = new URL(url);
+    if (u.protocol === "http:" || u.protocol === "https:") jobUrl = `${u.origin}/j/1`;
+  } catch { /* keep default */ }
+  return { type: "ingestJobs", page: { url, title: "t" }, saveSearch: false, jobs: [jobOn(jobUrl)], ...extra };
+};
 const ingests = () => nativeSent.filter(m => m.op === "jobsIngest");
 
 describe("attack: message shape", () => {
@@ -228,23 +241,28 @@ describe("attack: ingestJobs origin", () => {
 
   test("sender origin null, absent with about:blank/data:, or unparsable refuses; blob inheriting the origin matches only that origin", async () => {
     for (const s of [
-      { tab: { id: 3 }, frameId: 2, url: "https://a.com/x", origin: "null" },
-      { tab: { id: 3 }, frameId: 2, url: "about:blank" },
-      { tab: { id: 3 }, frameId: 2, url: "about:srcdoc" },
-      { tab: { id: 3 }, frameId: 2, url: "data:text/html,x" },
-      { tab: { id: 3 }, frameId: 2 },
-      { tab: { id: 3 }, frameId: 2, url: "", origin: "" },
-      { tab: { id: 3 }, frameId: 2, url: "https://a.com/x", origin: "" },
+      { tab: { id: 3 }, frameId: 0, url: "https://a.com/x", origin: "null" },
+      { tab: { id: 3 }, frameId: 0, url: "about:blank" },
+      { tab: { id: 3 }, frameId: 0, url: "about:srcdoc" },
+      { tab: { id: 3 }, frameId: 0, url: "data:text/html,x" },
+      { tab: { id: 3 }, frameId: 0 },
+      { tab: { id: 3 }, frameId: 0, url: "", origin: "" },
+      { tab: { id: 3 }, frameId: 0, url: "https://a.com/x", origin: "" },
     ]) {
       nativeSent = [];
       await ask(ingest("https://a.com/x"), s);
       expect(ingests().length, JSON.stringify(s)).toBe(0);
     }
     nativeSent = [];
-    await ask(ingest("https://a.com/x"), { tab: { id: 3 }, frameId: 2, url: "blob:https://a.com/uuid" });
+    await ask(ingest("https://a.com/x"), { tab: { id: 3 }, frameId: 0, url: "blob:https://a.com/uuid" });
     expect(ingests().length).toBe(1);
     nativeSent = [];
-    await ask(ingest("https://b.com/x"), { tab: { id: 3 }, frameId: 2, url: "blob:https://a.com/uuid" });
+    await ask(ingest("https://b.com/x"), { tab: { id: 3 }, frameId: 0, url: "blob:https://a.com/uuid" });
+    expect(ingests().length).toBe(0);
+    // A subframe is always refused on ingestJobs and bootCrawler, even on a matching origin.
+    nativeSent = [];
+    expect(refused(await ask(ingest("https://a.com/x"), { tab: { id: 3 }, frameId: 2, url: "https://a.com/x", origin: "https://a.com" }))).toBe(true);
+    expect(refused(await ask({ type: "bootCrawler" }, { tab: { id: 3 }, frameId: 2, url: "https://a.com/x", origin: "https://a.com" }))).toBe(true);
     expect(ingests().length).toBe(0);
   });
 
@@ -254,12 +272,59 @@ describe("attack: ingestJobs origin", () => {
     expect(ingests().length).toBe(0);
   });
 
-  test("saveSearch from a page on another origin is refused and adds no host; the popup is unrestricted", async () => {
-    await ask(ingest("https://b.com/search", { saveSearch: true }), from("https://a.com/", "https://a.com"));
+  test("saveSearch from a page on another origin or without popup authorization is refused; popup-armed grant succeeds once", async () => {
+    const pageSender = from("https://a.com/search", "https://a.com");
+    await ask(ingest("https://b.com/search", { saveSearch: true }), pageSender);
     expect(ingests().length).toBe(0);
+    // Unarmed topFrame saveSearch: true is refused with bad_request and reaches no host.
+    const unarmed = await ask(ingest("https://a.com/search", { saveSearch: true }), pageSender);
+    expect(refused(unarmed)).toBe(true);
+    expect(ingests().length).toBe(0);
+    // Arming from popup stores a session grant for (tabId=3, origin=https://a.com).
+    tabsById = [{ id: 3, url: "https://a.com/search" }];
+    const arm = await ask({ type: "armSaveSearch", tabId: 3, origin: "https://a.com" }, popup);
+    expect(arm.replies[0]).toEqual({ ok: true });
+    expect(session["vani.saveSearchGrants"]).toBeDefined();
+    // Wrong tabId or wrong origin cannot consume the grant.
+    expect(refused(await ask(ingest("https://a.com/search", { saveSearch: true }), { tab: { id: 99, url: "https://a.com/search" }, frameId: 0, url: "https://a.com/search", origin: "https://a.com" }))).toBe(true);
+    expect(refused(await ask(ingest("https://b.com/search", { saveSearch: true }), { tab: { id: 3, url: "https://b.com/search" }, frameId: 0, url: "https://b.com/search", origin: "https://b.com" }))).toBe(true);
+    expect(ingests().length).toBe(0);
+    // Matching (tabId, origin) consumes the grant once.
+    await ask(ingest("https://a.com/search", { saveSearch: true }), pageSender);
+    expect(ingests().length).toBe(1);
+    // Replaying saveSearch: true a second time fails because the grant is single-use.
+    const replay = await ask(ingest("https://a.com/search", { saveSearch: true }), pageSender);
+    expect(refused(replay)).toBe(true);
+    expect(ingests().length).toBe(1);
+    // Popup and extensionTab remain authorized directly.
     await ask(ingest("https://b.com/search", { saveSearch: true }), popup);
     await ask(ingest("https://b.com/search", { saveSearch: true }), extTab);
-    expect(ingests().length).toBe(2);
+    expect(ingests().length).toBe(3);
+  });
+
+  test("store build rejects ingestJobs and armSaveSearch with unavailable before reaching native host", async () => {
+    g.VANI_STORE_BUILD = true;
+    try {
+      const r1 = await ask(ingest("https://a.example/search"), popup);
+      expect(r1.replies[0]).toEqual({ error: "Job scraping is not part of this build.", code: "unavailable" });
+      const r2 = await ask(ingest("https://a.example/search"), top);
+      expect(r2.replies[0]).toEqual({ error: "Job scraping is not part of this build.", code: "unavailable" });
+      const r3 = await ask({ type: "armSaveSearch", tabId: 3, origin: "https://a.example" }, popup);
+      expect(r3.replies[0]).toEqual({ error: "Job scraping is not part of this build.", code: "unavailable" });
+      expect(ingests()).toEqual([]);
+    } finally {
+      delete g.VANI_STORE_BUILD;
+    }
+  });
+
+  test("cross-origin job URLs outside page site and recognized ATS domains are refused", async () => {
+    const s = from("https://careers.acme.com/jobs", "https://careers.acme.com");
+    const foreign = await ask(ingest("https://careers.acme.com/jobs", { jobs: [jobOn("https://evil.example/jobs/1")] }), s);
+    expect((foreign.replies[0] as { error?: string }).error).toBeDefined();
+    expect(ingests()).toEqual([]);
+    // Recognized ATS host is accepted.
+    await ask(ingest("https://careers.acme.com/jobs", { jobs: [jobOn("https://boards.greenhouse.io/acme/jobs/1")] }), s);
+    expect(ingests().length).toBe(1);
   });
 
   test("oversized bodies are refused before the native call", async () => {
@@ -341,6 +406,8 @@ describe("attack: rights", () => {
     "contacts.import": { type: "contacts", op: "import", items: [{ key: "email", text: "x" }] }, contactsCopied: { type: "contactsCopied", set: true },
     coverInfo: { type: "coverInfo", url: "https://a.example/" }, coverOpen: { type: "coverOpen", url: "https://a.example/" }, resumeInfo: { type: "resumeInfo", url: "https://a.example/" },
     resumeDelete: { type: "resumeDelete", url: "https://a.example/" },
+    armSaveSearch: { type: "armSaveSearch", tabId: 3, origin: "https://a.example" },
+    exportFillReports: { type: "exportFillReports" },
     submitPage: { type: "submitPage", armed: true },
     vaultStatus: { type: "vaultStatus" },
     vaultEnable: { type: "vaultEnable", passphrase: "correct horse battery staple" },
@@ -349,6 +416,14 @@ describe("attack: rights", () => {
     vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
     vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
     vaultReset: { type: "vaultReset" },
+    credStatus: { type: "credStatus" },
+    credListOrigins: { type: "credListOrigins" },
+    credUnlock: { type: "credUnlock", passphrase: "correct horse battery staple" },
+    credLock: { type: "credLock" },
+    credReset: { type: "credReset" },
+    credMigrate: { type: "credMigrate", passphrase: "correct horse battery staple" },
+    exportDiagnosticBundle: { type: "exportDiagnosticBundle" },
+
   };
   test("every popup-only policy key is refused from top and sub frames, runs nothing, and the table covers them all", async () => {
     const popupOnly = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].every(s => !isPageKind(s)));
@@ -356,6 +431,19 @@ describe("attack: rights", () => {
     for (const k of popupOnly) for (const s of [top, sub]) expect(refused(await ask(popupBodies[k], s)), k).toBe(true);
     expect(nativeSent).toEqual([]);
     expect(tabSent).toEqual([]);
+    expect(local).toEqual({});
+  });
+
+  test("subframes are refused on credCheck, credGet, credPut, and credDelete and run nothing", async () => {
+    for (const msg of [
+      { type: "credCheck" },
+      { type: "credGet" },
+      { type: "credPut", username: "a@example.test", password: "secret-password" },
+      { type: "credDelete" },
+    ]) {
+      expect(refused(await ask(msg, sub)), msg.type).toBe(true);
+    }
+    expect(nativeSent).toEqual([]);
     expect(local).toEqual({});
   });
 
@@ -437,7 +525,7 @@ describe("attack round 2: a sender in no tab is the popup only when it is this e
     const keys = (Object.keys(SENDER_POLICY) as PolicyKey[]).filter(k => SENDER_POLICY[k].includes("popup") && !SENDER_POLICY[k].includes("topFrame"));
     expect(keys.length).toBeGreaterThan(3);
     for (const k of keys) {
-      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
+      const r = await ask({ type: k.split(".")[0], op: k.split(".")[1], key: "k", settings: {}, json: "{}", value: [], url: "https://a.example/", origin: "https://a.example", username: "u", password: "p", set: true, overwrite: true, items: [], text: "t", passphrase: "correct horse battery staple" }, { url: "https://evil.example/" });
       expect([k, (r.replies[0] as { code?: string })?.code]).toEqual([k, "bad_request"]);
       expect(nativeSent.length).toBe(0);
     }

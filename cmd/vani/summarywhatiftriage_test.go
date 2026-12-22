@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -31,6 +33,7 @@ func seedMismatchJudgedState(t *testing.T, nWanted, nUnwanted int) string {
 	t.Helper()
 	_, state := setup(t)
 	mustCode(t, 0, "init")
+	writeKBWords(t, state, kbTestOwnWord)
 	l, err := ledger.Open(filepath.Join(state, "ledger"))
 	if err != nil {
 		t.Fatal(err)
@@ -287,4 +290,101 @@ func TestSummaryWhatIfTriageAdversarialInputsAndTimeout(t *testing.T) {
 		t.Errorf("exhausted cap returned %v, want ErrBudget", err)
 	}
 	_ = time.Second
+}
+
+func TestSummaryWhatIfTriageDomainFitParity(t *testing.T) {
+	// 1. applyTriageAnswer copies domain_fit into jobinsight.Inputs.DomainFit.
+	base := jobinsight.Inputs{
+		RoleFit:   jobinsight.Slot{Value: "mismatch_seniority", Answered: true, HasP: true, P: 0.9, Backend: "d1-ultra"},
+		DomainFit: jobinsight.Slot{Value: "mismatch_domain", Answered: true, HasP: true, P: 0.9, Backend: "d1-ultra"},
+		AgeKnown:  true,
+	}
+	ans := decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"role_fit":             {Reading: decide.Answered, Value: "mismatch_seniority", Jev: &decide.JevCalib{Probability: 0.9}},
+			jdtriage.SlotDomainFit: {Reading: decide.Answered, Value: "strong_fit", Jev: &decide.JevCalib{Probability: 0.92}},
+		},
+	}
+	after := applyTriageAnswer(base, ans)
+	if !after.DomainFit.Answered || after.DomainFit.Value != "strong_fit" || !after.DomainFit.HasP || after.DomainFit.P != 0.92 || after.DomainFit.Backend != "d1-ultra" {
+		t.Fatalf("applyTriageAnswer DomainFit = %+v, want strong_fit p=0.92", after.DomainFit)
+	}
+	w := jobinsight.DefaultWeights()
+	w.UseDomainFit = true
+	if !(jobinsight.ScoreWith(after, w).Relevance > jobinsight.ScoreWith(base, w).Relevance) {
+		t.Fatalf("ScoreWith did not improve after DomainFit update: before=%v after=%v",
+			jobinsight.ScoreWith(base, w).Relevance, jobinsight.ScoreWith(after, w).Relevance)
+	}
+
+	// 2. runWhatIfTriage requests ExtraSlots (category + domain_fit when cfg.Decide.DomainFit is true).
+	cfgPath, state := setup(t)
+	mustCode(t, 0, "init")
+	cfg, err := config.Load(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Decide.DomainFit = true
+	if err := config.Save(cfgPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+	writeKBWords(t, state, kbTestOwnWord)
+	l, err := ledger.Open(filepath.Join(state, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := eval.NewStore(filepath.Join(state, "eval", "labels"), filepath.Join(state, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	k := posting.Key("gh:df:001")
+	p := posting.Posting{Key: k, ATS: "gh", Company: "Acme", Title: "ML Engineer", Description: "Serve models."}
+	if err := l.Append(context.Background(), ledger.Event{
+		V: 1, At: jobsT0, Key: k, Status: posting.Scored, Posting: &p,
+		Annotations: map[string]string{
+			"triage.role_fit":         "mismatch_seniority",
+			"triage.role_fit.reading": "answered",
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Put(eval.Entry{Key: k, Labels: map[string]string{eval.WouldApply: "yes"}, Source: "decile:9", PSelect: 0.5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	old := openWhatIfTriager
+	t.Cleanup(func() { openWhatIfTriager = old })
+	var seenSlots []string
+	openWhatIfTriager = func(_ context.Context, _ config.Config, _ string, _ decide.Spend) (decide.Decider, error) {
+		return fakeWhatIfDecider{fn: func(_ context.Context, q decide.Question) (decide.Answer, error) {
+			for _, sl := range q.Slots {
+				seenSlots = append(seenSlots, sl.Name)
+			}
+			return decide.Answer{
+				Backend: "d1-ultra",
+				Slots: map[string]decide.SlotReading{
+					"role_fit":             {Reading: decide.Answered, Value: "strong_fit", Jev: &decide.JevCalib{Probability: 0.9}},
+					jdtriage.SlotDomainFit: {Reading: decide.Answered, Value: "strong_fit", Jev: &decide.JevCalib{Probability: 0.9}},
+				},
+			}, nil
+		}}, nil
+	}
+
+	draft := writeDraft(t, "ML systems and inference engineering roles")
+	mustCode(t, 0, "relevance", "--json", "--what-if-summary", draft, "--what-if-triage", "--what-if-triage-cap", "5")
+	hasCat, hasDF := false, false
+	for _, s := range seenSlots {
+		if s == "category" {
+			hasCat = true
+		}
+		if s == jdtriage.SlotDomainFit {
+			hasDF = true
+		}
+	}
+	if !hasCat || !hasDF {
+		t.Fatalf("runWhatIfTriage slots = %v, want both category and domain_fit", seenSlots)
+	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -118,7 +119,7 @@ func TestExplorePicksBothPoolsDeterministically(t *testing.T) {
 		m[posting.Key(fmt.Sprintf("gh:d:%02d", i))] = marks.Saved
 	}
 	m["gh:d:29"] = marks.None
-	o := Options{Rules: rules, ExploreBelowFold: 2, ExploreDropped: 1}
+	o := Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreBelowFold: 2, ExploreDropped: 1}
 	md, keys, shown := RenderShown(recs, m, day, Counts{}, o)
 	ex := sectionKeys(shown, SectionExplore)
 	if len(keys) != 0 || len(ex) != 3 {
@@ -175,7 +176,7 @@ func TestExploreRowsCarrySelectionProbability(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		recs = append(recs, dropped(fmt.Sprintf("gh:d:%02d", i), "title", "role_fit", "mismatch_domain"))
 	}
-	md, _, shown := RenderShown(recs, nil, day, Counts{}, Options{Rules: rules, ExploreBelowFold: 2, ExploreDropped: 1})
+	md, _, shown := RenderShown(recs, nil, day, Counts{}, Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreBelowFold: 2, ExploreDropped: 1})
 	n := 0
 	for _, s := range shown {
 		if s.Section != SectionExplore {
@@ -201,6 +202,54 @@ func TestExploreRowsCarrySelectionProbability(t *testing.T) {
 	}
 }
 
+// Explicitly excluded postings (at triage or via post-triage ApplyExclusions)
+// never enter explore:dropped, even when no other dropped postings exist, and
+// p_select is computed solely over the non-excluded dropped pool.
+func TestExploreSkipsExcludedPostingsAndComputesExactPSelect(t *testing.T) {
+	triageExcl := rec("gh:x:triage", posting.Dropped, "Excluded at triage", map[string]string{
+		"triage.backend":     pipeline.ExcludeBackend,
+		pipeline.AnnExcluded: `company is "Initech"`,
+	})
+	backendOnlyExcl := rec("gh:x:backend", posting.Dropped, "Excluded backend only", map[string]string{
+		"triage.backend": pipeline.ExcludeBackend,
+	})
+	postTriageExcl := rec("gh:x:applied", posting.Dropped, "Excluded after triage", map[string]string{
+		"triage.backend":          "liquid/d1-ultra",
+		"triage.role_fit":         "mismatch_domain",
+		"triage.role_fit.backend": "liquid/d1-ultra",
+		pipeline.AnnExcluded:      `excluded: title matches "sales"`,
+	})
+
+	// When only excluded drops exist, explore:dropped emits nothing.
+	onlyExcluded := []ledger.Record{triageExcl, backendOnlyExcl, postTriageExcl}
+	_, _, shown := RenderShown(onlyExcluded, nil, day, Counts{}, Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreDropped: 2})
+	if ex := sectionKeys(shown, SectionExplore); len(ex) != 0 {
+		t.Fatalf("explore picked excluded postings when no other drops exist: %v", ex)
+	}
+
+	// When mixed with non-excluded drops, only non-excluded drops are sampled
+	// and p_select uses the filtered pool size (1/2, not 1/5).
+	nonExcl1 := dropped("gh:d:01", "title", "role_fit", "mismatch_domain")
+	nonExcl2 := dropped("gh:d:02", "liquid/d1-ultra", "seniority", "staff_plus")
+	mixed := []ledger.Record{triageExcl, backendOnlyExcl, postTriageExcl, nonExcl1, nonExcl2}
+	_, _, shown = RenderShown(mixed, nil, day, Counts{}, Options{RankContext: &jobinsight.RankContext{DropRules: rules}, ExploreDropped: 1})
+	var got []Shown
+	for _, s := range shown {
+		if s.Section == SectionExplore && s.Source == ExploreSourceDropped {
+			got = append(got, s)
+		}
+	}
+	if len(got) != 1 {
+		t.Fatalf("explore:dropped returned %d rows, want 1: %+v", len(got), got)
+	}
+	if got[0].Key != "gh:d:01" && got[0].Key != "gh:d:02" {
+		t.Fatalf("explore:dropped picked excluded key %s", got[0].Key)
+	}
+	if wantP := 1.0 / 2.0; got[0].PSelect != wantP {
+		t.Fatalf("explore:dropped p_select = %v, want %v (filtered pool of 2)", got[0].PSelect, wantP)
+	}
+}
+
 func TestFooterNamesWhatCouldNotBeChecked(t *testing.T) {
 	c := Counts{New: 1, CouldNotCheck: []Unchecked{{"empty description", 3}, {"title unread", 0}, {"prescore failed", 1}, {"bad`\n<x>", 2}}}
 	md, _, _ := RenderShown(nil, nil, day, c, Options{})
@@ -219,19 +268,43 @@ func TestFooterNamesWhatCouldNotBeChecked(t *testing.T) {
 
 func TestDropClass(t *testing.T) {
 	cases := []struct {
+		name string
 		r    ledger.Record
 		want string
 	}{
-		{dropped("k", "title", "role_fit", "mismatch_domain"), "title:role_fit"},
-		{dropped("k", "liquid/d1-ultra", "seniority", "staff_plus"), "liquid/d1-ultra:seniority"},
-		{dropped("k", "", "seniority", "manager"), "unknown:seniority"},
-		{dropped("k", "title", "work_mode", "onsite"), "title:other"},
-		{dropped("k", "x`y\n<b>", "role_fit", "mismatch_domain"), "xyb:role_fit"},
-		{rec("k", posting.Digested, "Kept", fit("mismatch_domain")), ""},
+		{"title slot", dropped("k", "title", "role_fit", "mismatch_domain"), "title:role_fit"},
+		{"model slot", dropped("k", "liquid/d1-ultra", "seniority", "staff_plus"), "model:seniority"},
+		{"unknown backend slot", dropped("k", "", "seniority", "manager"), "unknown:seniority"},
+		{"unmatched slot", dropped("k", "title", "work_mode", "onsite"), "title:other"},
+		{"sanitized backend", dropped("k", "x`y\n<b>", "role_fit", "mismatch_domain"), "model:role_fit"},
+		{"not dropped", rec("k", posting.Digested, "Kept", fit("mismatch_domain")), ""},
+		{"triage exclude company", rec("k", posting.Dropped, "Ex", map[string]string{
+			"triage.backend": pipeline.ExcludeBackend, pipeline.AnnExcluded: `company is "SecretCorp"`,
+		}), "exclude:company"},
+		{"triage exclude location unrecognised", rec("k", posting.Dropped, "Ex", map[string]string{
+			"triage.backend": pipeline.ExcludeBackend, pipeline.AnnExcluded: "location is outside only_locations (unrecognised location)",
+		}), "exclude:location_unrecognised"},
+		{"triage exclude backend only", rec("k", posting.Dropped, "Ex", map[string]string{
+			"triage.backend": pipeline.ExcludeBackend,
+		}), "exclude:other"},
+		{"post-triage ApplyExclusions over model reading", rec("k", posting.Dropped, "Ex", map[string]string{
+			"triage.backend": "liquid/d1-ultra", "triage.role_fit": "mismatch_domain", "triage.role_fit.backend": "liquid/d1-ultra",
+			pipeline.AnnExcluded: `excluded: title matches "SecretRule"`,
+		}), "exclude:title"},
+		{"cleared exclusion falls back to model", rec("k", posting.Dropped, "Model", map[string]string{
+			"triage.backend": "liquid/d1-ultra", "triage.role_fit": "mismatch_domain", pipeline.AnnExcluded: "",
+		}), "model:role_fit"},
+		{"not dropped with exclude annotation", rec("k", posting.Digested, "Kept", map[string]string{
+			pipeline.AnnExcluded: `company is "SecretCorp"`,
+		}), ""},
 	}
 	for _, c := range cases {
-		if got := DropClass(c.r, rules); got != c.want {
-			t.Errorf("DropClass = %q, want %q", got, c.want)
+		got := DropClass(c.r, rules)
+		if got != c.want {
+			t.Errorf("%s: DropClass = %q, want %q", c.name, got, c.want)
+		}
+		if strings.Contains(got, "Secret") {
+			t.Errorf("%s: DropClass leaked rule value: %q", c.name, got)
 		}
 	}
 }

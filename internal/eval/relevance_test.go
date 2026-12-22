@@ -272,3 +272,42 @@ func TestWouldApplyEntriesDoNotMoveTheTriageReport(t *testing.T) {
 		t.Errorf("held-out ranked %d err %v, want 1", h1.Ranked, err)
 	}
 }
+
+func TestBackendRowLogLossAndMarkdown(t *testing.T) {
+	m := map[posting.Key]Entry{}
+	lab(m, "a", "yes", "decile:9", 0.5)
+	lab(m, "b", "no", "decile:9", 0.5)
+	lab(m, "c", "no", "decile:9", 0.5)
+	lab(m, "d", "yes", "decile:9", 0.5)
+	recs := []ledger.Record{
+		fitRec("a", "strong_fit", "d1-ultra", "0.9000"),
+		fitRec("b", "partial_fit", "d1-ultra", "0.8000"),
+		fitRec("c", "strong_fit", "extreme", "1.0000"),
+		fitRec("d", "strong_fit", "lappi", ""),
+	}
+	r := BuildRelevance(m, recs, nil, nil, Names{})
+	byBackend := map[string]BackendRow{}
+	for _, row := range r.Backends {
+		byBackend[row.Backend] = row
+	}
+	d1 := byBackend["d1-ultra"]
+	wantD1 := (-math.Log(0.9) - math.Log(1-0.8)) / 2
+	if ll, ok := d1.LogLoss(); !ok || !near(ll, wantD1) {
+		t.Errorf("d1-ultra LogLoss() = %.6f (%v), want %.6f", ll, ok, wantD1)
+	}
+	ext := byBackend["extreme"]
+	wantExt := -math.Log(1e-6)
+	if ll, ok := ext.LogLoss(); !ok || math.IsInf(ll, 0) || math.IsNaN(ll) || !near(ll, wantExt) {
+		t.Errorf("extreme LogLoss() = %.6f (%v), want clamped %.6f", ll, ok, wantExt)
+	}
+	lp := byBackend["lappi"]
+	if _, ok := lp.LogLoss(); ok {
+		t.Error("lappi with no p must not report LogLoss")
+	}
+	md := r.Markdown()
+	for _, want := range []string{"| Log-loss |", fmt.Sprintf("%.3f", wantD1), "| lappi | 1 | 1 | 0 | no data (n=0) | no data | no data | no data |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("Relevance.Markdown() missing %q:\n%s", want, md)
+		}
+	}
+}

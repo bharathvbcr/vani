@@ -222,6 +222,66 @@
       "domFingerprint": "eff6ede326638bbd"
     },
     {
+      "portal": "generic-careers",
+      "file": "generic-careers-2026-12.html",
+      "host": "careers.acme-corp.example",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "sourceKind": "synthetic",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "generic-careers-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Disclosures",
+          "file": "generic-careers-2026-12-step2.html"
+        }
+      ]
+    },
+    {
+      "portal": "shadow-portal",
+      "file": "shadow-portal-2026-12.html",
+      "host": "careers.shadow-ui.example",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "sourceKind": "synthetic",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application (Shadow DOM)",
+          "file": "shadow-portal-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Disclosures (Shadow DOM)",
+          "file": "shadow-portal-2026-12-step2.html"
+        }
+      ]
+    },
+    {
+      "portal": "signin-portal",
+      "file": "signin-portal-2026-12.html",
+      "host": "apply.northstar-jobs.example",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "sourceKind": "synthetic",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Candidate Sign In",
+          "file": "signin-portal-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Application",
+          "file": "signin-portal-2026-12-step2.html"
+        }
+      ]
+    },
+    {
       "portal": "workday",
       "file": "workday-acme-2026-12.html",
       "host": "wd5.myworkdayjobs.com",
@@ -240,6 +300,55 @@
         }
       ],
       "domFingerprint": "2ddc9e7c57c4e3b9"
+    },
+    {
+      "portal": "dynamic-spa",
+      "file": "dynamic-spa-acme-2026-12.html",
+      "host": "dynamic.ashbyhq.com",
+      "capturedAt": "2026-12-19",
+      "sanitizedBy": "manual",
+      "steps": [
+        {
+          "step": 1,
+          "name": "Application",
+          "file": "dynamic-spa-acme-2026-12.html"
+        },
+        {
+          "step": 2,
+          "name": "Additional Questions & Legal",
+          "file": "dynamic-spa-acme-2026-12-step2.html"
+        }
+      ],
+      "domFingerprint": "d4a7c2e19b308f12"
+    }
+  ],
+  "gates": [
+    {
+      "id": "signin",
+      "kind": "signin",
+      "file": "gate-signin-acme-2026-12.html",
+      "host": "wd5.myworkdayjobs.com",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
+    },
+    {
+      "id": "mfa",
+      "kind": "mfa",
+      "file": "gate-mfa-acme-2026-12.html",
+      "host": "smartapply.indeed.com",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
+    },
+    {
+      "id": "captcha",
+      "kind": "captcha",
+      "file": "gate-captcha-acme-2026-12.html",
+      "host": "job-boards.greenhouse.io",
+      "capturedAt": "2026-12-16",
+      "sanitizedBy": "extension/scripts/sanitize-fixture.ts",
+      "sourceKind": "synthetic"
     }
   ]
 }

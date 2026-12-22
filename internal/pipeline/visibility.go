@@ -4,6 +4,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -13,6 +14,10 @@ import (
 // via ReconcilePartial / posting.Page that is not on a watched board) stays
 // active for advancement and digest surfacing without a new sighting.
 const DefaultPartialFreshnessTTL = 14 * 24 * time.Hour
+
+// DefaultMaxAge is the default age cap (30 days) for new roles in the digest
+// and for advancing postings in the daily pipeline.
+const DefaultMaxAge = 30 * 24 * time.Hour
 
 // VisibilityReason explains why a record failed active-surface visibility.
 // Empty means the record is active and verified for surfacing and advancement.
@@ -51,6 +56,10 @@ type VisibilityOptions struct {
 	// without a new sighting. Zero means DefaultPartialFreshnessTTL; negative
 	// disables the partial freshness check.
 	PartialFreshnessTTL time.Duration
+	// AbsentDropped is the set of dropped posting keys whose board's clean full
+	// listings have omitted them across their hold window (DroppedLiveness).
+	// SurfaceVisibility returns VisibilityAbsent for a Dropped record in this set.
+	AbsentDropped map[posting.Key]bool
 }
 
 // BoardPrefix extracts the board key prefix (matching sources.Board.KeyPrefix)
@@ -143,6 +152,9 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 	if r.MissedRuns > 0 {
 		return VisibilityAbsent
 	}
+	if r.Status == posting.Dropped && len(opts.AbsentDropped) > 0 && opts.AbsentDropped[r.Key] {
+		return VisibilityAbsent
+	}
 	if len(opts.StaleBoards) > 0 {
 		if p := BoardPrefix(r.Key); p != "" && opts.StaleBoards[p] {
 			return VisibilityBoardStale
@@ -164,4 +176,38 @@ func SurfaceVisibility(r ledger.Record, opts VisibilityOptions) VisibilityReason
 // pipeline advancement and digest surfacing. It never mutates r or the ledger.
 func IsActiveForSurface(r ledger.Record, opts VisibilityOptions) bool {
 	return SurfaceVisibility(r, opts) == VisibleOK
+}
+
+// PostingTooOld reports whether r is older than maxAge at now, measured from
+// the date ranking reads (jobinsight.FreshAge: a plausible PostedAt, never
+// later than FirstSeen, else FirstSeen), so a placeholder PostedAt (1970) or a
+// board's refreshed PostedAt on an old repost cannot move a posting's age.
+// Zero maxAge uses DefaultMaxAge; negative maxAge disables the check. A zero
+// now or a zero or future reference timestamp fails safe and returns false.
+func PostingTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
+	if maxAge < 0 || now.IsZero() {
+		return false
+	}
+	if maxAge == 0 {
+		maxAge = DefaultMaxAge
+	}
+	// No board first crawl is passed: only the date is read here, not whether
+	// the age is known.
+	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
+	if ref.IsZero() || ref.After(now) {
+		return false
+	}
+	return now.Sub(ref) > maxAge
+}
+
+// NewRoleTooOld is PostingTooOld for a new or advancing role, except that an
+// undated posting (aged from FirstSeen) from an AgeNeutral employer is never
+// too old.
+func NewRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
+	if len(ageNeutral) > 0 {
+		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
+			return false
+		}
+	}
+	return PostingTooOld(r, now, maxAge)
 }

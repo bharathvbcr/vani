@@ -28,7 +28,7 @@ func TestConfigModelsReadsAndSwitches(t *testing.T) {
 	initWithLLM(t, cfgPath)
 
 	r := modelsOut(t, func() string { o, _ := mustCode(t, 0, "config", "models"); return o }())
-	if r.Decision.Provider != config.DecisionOpenRouter || len(r.Decision.Choices) != 3 || len(r.LLM.Choices) != 2 || r.Error != "" {
+	if r.Decision.Provider != config.DecisionOpenRouter || len(r.Decision.Choices) != 3 || len(r.LLM.Choices) != 3 || r.Error != "" {
 		t.Fatalf("read = %+v", r)
 	}
 	for _, c := range r.Decision.Choices {
@@ -116,6 +116,8 @@ func TestEveryOfferedModelIsServedByTheLinkedManvi(t *testing.T) {
 				_, ok = anthropic.Capability(m.ID)
 			case "gemini":
 				_, ok = gemini.Capability(m.ID)
+			case "openrouter":
+				ok = m.ID != ""
 			default:
 				t.Fatalf("no adapter check for provider %q", p.ID)
 			}

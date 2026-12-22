@@ -3,12 +3,16 @@
 import type { FieldRef } from "./extract";
 import type { FieldInfo } from "./types";
 import { LIGHT_TOKENS } from "./tokens";
+import { closestComposed, parentOf } from "./domwidget";
 import { overLimit } from "./guards";
 import { visibleText } from "./iframes";
 import { isHiddenLive, isHiddenStatic } from "./visibility";
 import { clearUploadState, pruneDisconnectedUploads, resetUploadsSent } from "./wdupload";
+import { looksConfirmed } from "./submit";
+import { composedClosest, composedParent, composedQueryAll } from "./composeddom";
+import { detectChallengeGate, type ChallengeGate } from "./gates";
 
-export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long";
+export type MissedReason = "empty_required" | "invalid" | "unattached_file" | "manual_action" | "too_long" | "challenge_gate";
 
 export interface MissedFilling {
   id: string;
@@ -25,7 +29,12 @@ export interface FormAuditReport {
   missedCount: number;
   missed: MissedFilling[];
   fileMissing: boolean;
+  /** Visible portal-level validation error banners detected on scanned documents. */
+  errorBanners?: string[];
+  /** Number of frames that failed to reply during tab-wide aggregation. */
+  failedFrames?: number;
   isReadyToSubmit: boolean;
+  challengeGate?: ChallengeGate;
 }
 
 // Uploads the page took and then cleared. A widget that sends the file itself (Ashby's submit rows) empties the input
@@ -37,6 +46,7 @@ const MAX_UPLOAD_FIELDS = 128;
 let uploadedEls = new WeakSet<Element>();
 const uploadedFields = new Map<string, Element>();
 const watchedDocs = new WeakSet<Document>();
+let activeUploadStep = "";
 
 const UPLOAD_CONTAINER_SEL = ".file-upload, [data-automation-id*='file'], [class*='upload'], [class*='dropzone'], fieldset, [role='group']";
 const UPLOAD_PREVIEW_SEL = ".attached-document, .file-name, [data-automation-id*='file-upload-item'], [class*='uploaded'], [class*='file-preview']";
@@ -44,6 +54,27 @@ const EMPTY_PREVIEW_RE = /^(?:no\s+(?:files?|documents?|attachments?|resumes?|co
 const MAX_PREVIEW_ANCESTOR_DEPTH = 128;
 /** Preview candidates read per container: each costs an ancestor walk of computed styles. */
 const MAX_PREVIEW_NODES = 64;
+
+const ERROR_BANNER_SEL = [
+  '[role="alert"]',
+  '[data-automation-id="errorMessage"]',
+  '[data-automation-id="errorWidget"]',
+  '[data-automation-id*="errorBanner"]',
+  '[data-automation-id="validationError"]',
+  ".alert-danger",
+  ".alert-error",
+  ".error-banner",
+  ".validation-summary-errors",
+  ".form-errors",
+  ".artdeco-inline-feedback--error",
+  ".ashby-application-form-error",
+  '[data-testid="error-banner"]',
+  '[data-qa="error-banner"]',
+].join(", ");
+const MAX_ERROR_BANNER_NODES = 64;
+const MAX_ERROR_BANNERS = 10;
+const MAX_BANNER_CHARS = 200;
+const NON_RENDERED_TAGS = new Set(["TEMPLATE", "SCRIPT", "STYLE", "NOSCRIPT"]);
 
 /** Current page origin and pathname for scoping remembered file uploads. */
 function currentPage(el?: Element): string {
@@ -58,7 +89,7 @@ function fieldIdentity(name: string, automationId: string): string | null {
 }
 
 function pageFieldKey(el: Element | undefined, id: string): string {
-  return `${currentPage(el)}\t${id}`;
+  return activeUploadStep ? `${currentPage(el)}\t${activeUploadStep}\t${id}` : `${currentPage(el)}\t${id}`;
 }
 
 function inputIdentity(el: Element): string | null {
@@ -80,10 +111,16 @@ function remember(el: Element): void {
   if (uploadedFields.size > MAX_UPLOAD_FIELDS) uploadedFields.delete(uploadedFields.keys().next().value as string);
 }
 
+/** Update the active step identifier used to scope remembered file uploads on same-URL SPAs. */
+export function setUploadStep(stepId: string): void {
+  activeUploadStep = stepId.slice(0, 128);
+}
+
 /** Clear remembered file uploads (e.g. on SPA route change or between tests). */
 export function resetUploadedFields(): void {
   uploadedFields.clear();
   uploadedEls = new WeakSet<Element>();
+  activeUploadStep = "";
   resetUploadsSent();
 }
 
@@ -98,6 +135,12 @@ export function pruneUploadedFields(): void {
   pruneDisconnectedUploads();
 }
 
+/** Prune disconnected uploads and scope subsequent uploads to the new step on a confirmed same-URL step transition. */
+export function onStepUploadTransition(stepId?: string): void {
+  pruneUploadedFields();
+  if (stepId !== undefined) setUploadStep(stepId);
+}
+
 /** Whether `el` (or its field identity on the current page) has a tracked upload that has not been cleared or reset. */
 export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "automationId">): boolean {
   if (uploadedEls.has(el)) return true;
@@ -105,12 +148,12 @@ export function isTrackedUpload(el: Element, info?: Pick<FieldInfo, "name" | "au
   return id !== null && uploadedFields.has(pageFieldKey(el, id));
 }
 
-function uploadContainer(el: Element): Element | null {
-  const container = typeof el.closest === "function"
-    ? (el.closest(UPLOAD_CONTAINER_SEL) ?? el.parentElement)
-    : el.parentElement;
-  if (!container || typeof container.querySelectorAll !== "function") return null;
-  const otherInputs = container.querySelectorAll("input[type='file']");
+export function uploadContainer(el: Element): Element | null {
+  const container = composedClosest(el, UPLOAD_CONTAINER_SEL)
+    ?? (typeof el.closest === "function" ? el.closest(UPLOAD_CONTAINER_SEL) : null)
+    ?? composedParent(el);
+  if (!container) return null;
+  const otherInputs = composedQueryAll(container, "input[type='file']");
   if (otherInputs.length > 1) return null;
   return container;
 }
@@ -152,7 +195,7 @@ export function snapshotUploadPreviews(el: Element): Map<Element, string> {
   const out = new Map<Element, string>();
   const container = uploadContainer(el);
   if (!container) return out;
-  const nodes = Array.from(container.querySelectorAll(UPLOAD_PREVIEW_SEL)).slice(0, MAX_PREVIEW_NODES);
+  const nodes = composedQueryAll(container, UPLOAD_PREVIEW_SEL).slice(0, MAX_PREVIEW_NODES);
   for (const node of nodes) {
     if (!isPreviewVisible(node)) continue;
     const text = previewText(node);
@@ -209,8 +252,11 @@ export function hasValue(ref: FieldRef): boolean {
   const el = ref.els[0];
   if (!el) return false;
 
+  // An unticked lone checkbox reads ["no"] (extract.ts): only its live state says whether it is ticked.
+  const readsUnticked = ref.info.kind === "checkbox" && ref.info.value?.length === 1 && ref.info.value[0] === "no";
+
   // If already extracted non-empty values into info (e.g. combobox, split-date, split-phone)
-  if (ref.info.value && ref.info.value.length > 0 && ref.info.value.some(v => v.trim() !== "")) {
+  if (!readsUnticked && ref.info.value && ref.info.value.length > 0 && ref.info.value.some(v => v.trim() !== "")) {
     return true;
   }
 
@@ -265,25 +311,98 @@ export function hasValue(ref: FieldRef): boolean {
   return val.trim().length > 0;
 }
 
-/** Check if the field is flagged invalid by HTML5 or ARIA formatting. */
+/** Check if any control of the field is flagged invalid by HTML5 or ARIA formatting. */
 export function isInvalid(ref: FieldRef): boolean {
-  const el = ref.els[0];
-  if (!el) return false;
-  if (el.getAttribute("aria-invalid") === "true") return true;
-  if (el.classList?.contains("invalid") || el.classList?.contains("is-invalid") || el.classList?.contains("error")) {
-    return true;
-  }
-  if ("validity" in el && typeof (el as HTMLInputElement).validity === "object") {
-    const v = (el as HTMLInputElement).validity;
-    if (v.badInput || v.patternMismatch || v.typeMismatch || v.rangeOverflow || v.rangeUnderflow || v.stepMismatch || v.tooLong || v.tooShort || v.customError) {
+  if (!ref.els || ref.els.length === 0) return false;
+  let filled: boolean | undefined;
+  for (const el of ref.els) {
+    if (!el) continue;
+    if (el.getAttribute("aria-invalid") === "true") return true;
+    if (el.classList?.contains("invalid") || el.classList?.contains("is-invalid") || el.classList?.contains("error")) {
       return true;
     }
-  } else if ("checkValidity" in el && typeof (el as HTMLInputElement).checkValidity === "function") {
-    try {
-      if (hasValue(ref) && !(el as HTMLInputElement).checkValidity()) return true;
-    } catch {}
+    if ("validity" in el && typeof (el as HTMLInputElement).validity === "object" && (el as HTMLInputElement).validity !== null) {
+      const v = (el as HTMLInputElement).validity;
+      if (v.badInput || v.patternMismatch || v.typeMismatch || v.rangeOverflow || v.rangeUnderflow || v.stepMismatch || v.tooLong || v.tooShort || v.customError) {
+        return true;
+      }
+    } else if ("checkValidity" in el && typeof (el as HTMLInputElement).checkValidity === "function") {
+      try {
+        if (filled === undefined) filled = hasValue(ref);
+        if (filled && !(el as HTMLInputElement).checkValidity()) return true;
+      } catch {}
+    }
   }
   return false;
+}
+
+export type AuditRoot = Pick<Document, "querySelectorAll">;
+
+function isZeroSizeElement(node: Element): boolean {
+  const html = node as HTMLElement;
+  if ("offsetWidth" in html && "offsetHeight" in html && typeof html.offsetWidth === "number" && typeof html.offsetHeight === "number") {
+    return html.offsetWidth === 0 && html.offsetHeight === 0;
+  }
+  if (typeof node.getBoundingClientRect === "function") {
+    try {
+      const r = node.getBoundingClientRect();
+      if (r && r.width === 0 && r.height === 0) return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+function isBannerVisible(node: Element, styleCache: WeakMap<Element, CSSStyleDeclaration | null>): boolean {
+  const view = node.ownerDocument?.defaultView ?? null;
+  let cur: Element | null = node;
+  let depth = 0;
+  while (cur && depth < MAX_PREVIEW_ANCESTOR_DEPTH) {
+    const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : "";
+    if (NON_RENDERED_TAGS.has(tag)) return false;
+    if (view ? isHiddenLive(cur, view, styleCache) : isHiddenStatic(cur)) return false;
+    cur = nextAncestor(cur);
+    depth++;
+  }
+  if (isZeroSizeElement(node)) return false;
+  return true;
+}
+
+function bannerText(node: Element): string {
+  const raw = visibleText(node as { innerText?: unknown; textContent?: unknown });
+  return raw.replace(/\s+/g, " ").trim();
+}
+
+/**
+ * Scan document and shadow roots for visible portal-level validation error banners.
+ * Ignores hidden templates, invisible/zero-size containers, empty alerts, and confirmation phrases.
+ */
+export function scanErrorBanners(roots?: readonly AuditRoot[]): string[] {
+  if (!roots || roots.length === 0) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
+  for (const root of roots) {
+    if (!root || typeof root.querySelectorAll !== "function") continue;
+    let nodes: Element[];
+    try {
+      nodes = Array.from(root.querySelectorAll(ERROR_BANNER_SEL)).slice(0, MAX_ERROR_BANNER_NODES);
+    } catch {
+      continue;
+    }
+    for (const node of nodes) {
+      if (out.length >= MAX_ERROR_BANNERS) return out;
+      if (!isBannerVisible(node, styleCache)) continue;
+      const text = bannerText(node);
+      if (!text) continue;
+      if (looksConfirmed(text)) continue;
+      const clipped = text.length > MAX_BANNER_CHARS ? `${text.slice(0, MAX_BANNER_CHARS - 1).trimEnd()}…` : text;
+      const key = clipped.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(clipped);
+    }
+  }
+  return out;
 }
 
 /**
@@ -300,10 +419,30 @@ function overValue(ref: FieldRef): { limit: number; length: number } | null {
   return null;
 }
 
-/** Audit all fields from a form scan and compile a missed fillings report. */
-export function auditForm(refs: FieldRef[]): FormAuditReport {
+/** Audit all fields from a form scan (with optional scanned document/shadow roots and/or challenge gate) and compile a missed fillings report. */
+export function auditForm(
+  refs: FieldRef[],
+  rootsOrGate?: readonly AuditRoot[] | ChallengeGate | null,
+  gateArg?: ChallengeGate | null,
+): FormAuditReport {
+  const roots = Array.isArray(rootsOrGate) ? (rootsOrGate as readonly AuditRoot[]) : undefined;
+  const gate = Array.isArray(rootsOrGate) ? gateArg : (rootsOrGate as ChallengeGate | null | undefined);
   const missed: MissedFilling[] = [];
   let fileMissing = false;
+
+  const activeGate = gate !== undefined
+    ? gate
+    : detectChallengeGate(typeof document !== "undefined" ? document : null);
+  if (activeGate) {
+    missed.push({
+      id: `challenge-${activeGate.kind}`,
+      label: activeGate.label,
+      kind: "challenge",
+      reason: "challenge_gate",
+      description: activeGate.description,
+      refIndex: -1,
+    });
+  }
 
   refs.forEach((ref, idx) => {
     const label = ref.info.label.trim() || ref.info.name || `Field #${idx + 1}`;
@@ -376,12 +515,52 @@ export function auditForm(refs: FieldRef[]): FormAuditReport {
     }
   });
 
+  const errorBanners = scanErrorBanners(roots);
+
   return {
     totalFields: refs.length,
     missedCount: missed.length,
     missed,
     fileMissing,
-    isReadyToSubmit: missed.length === 0,
+    ...(errorBanners.length > 0 ? { errorBanners } : {}),
+    isReadyToSubmit: missed.length === 0 && errorBanners.length === 0 && !activeGate,
+    ...(activeGate ? { challengeGate: activeGate } : {}),
+  };
+}
+
+/** Aggregate per-frame form audits while preserving challenge_gate blockers across all frames. */
+export function aggregateFormAudits(
+  entries: ReadonlyArray<{ frameId: number; audit?: FormAuditReport }>,
+): FormAuditReport {
+  let totalFields = 0;
+  let missedCount = 0;
+  let fileMissing = false;
+  let isReadyToSubmit = true;
+  let challengeGate: ChallengeGate | undefined;
+  const missed: Array<MissedFilling & { frameId?: number }> = [];
+
+  for (const a of entries) {
+    if (!a.audit) continue;
+    totalFields += a.audit.totalFields;
+    missedCount += a.audit.missedCount;
+    fileMissing = fileMissing || a.audit.fileMissing;
+    isReadyToSubmit = isReadyToSubmit && a.audit.isReadyToSubmit;
+    if (!challengeGate && a.audit.challengeGate) {
+      challengeGate = a.audit.challengeGate;
+    }
+    for (const m of a.audit.missed) {
+      missed.push({ ...m, frameId: a.frameId });
+    }
+  }
+
+  const hasChallengeBlocker = !!challengeGate || missed.some(m => m.reason === "challenge_gate");
+  return {
+    totalFields,
+    missedCount,
+    missed,
+    fileMissing,
+    ...(challengeGate ? { challengeGate } : {}),
+    isReadyToSubmit: isReadyToSubmit && missedCount === 0 && !hasChallengeBlocker,
   };
 }
 
@@ -402,10 +581,16 @@ function prefersReducedMotion(el: HTMLElement): boolean {
   }
 }
 
+const JUMP_FOCUS_FALLBACK_MS = 450;
+let cancelPendingJumpFocus: (() => void) | null = null;
+
 /** Smoothly scroll to a field and apply a temporary visual pulse to locate it. */
 export function jumpToField(ref: FieldRef): void {
   const el = ref.els[0];
   if (!el) return;
+
+  cancelPendingJumpFocus?.();
+  cancelPendingJumpFocus = null;
 
   // If input element is invisible or 0x0 (e.g. styled file upload or hidden select), target its visible wrapper
   const isZeroSize = ("offsetWidth" in el && el.offsetWidth === 0 && el.offsetHeight === 0);
@@ -414,16 +599,53 @@ export function jumpToField(ref: FieldRef): void {
     : el;
 
   const reducedMotion = prefersReducedMotion(target);
-
-  try {
-    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+  const focusTarget = (): void => {
     if ("focus" in target && typeof target.focus === "function") {
       target.focus({ preventScroll: true });
     } else if ("focus" in el && typeof el.focus === "function") {
       el.focus({ preventScroll: true });
     }
+  };
+  const scheduleFocusAfterScroll = (): void => {
+    const doc = target.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    const win = doc?.defaultView ?? (typeof window !== "undefined" ? window : null);
+    let done = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = (): void => {
+      if (done) return;
+      done = true;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      doc?.removeEventListener?.("scrollend", onScrollEnd, true);
+      win?.removeEventListener?.("scrollend", onScrollEnd);
+      if (cancelPendingJumpFocus === cleanup) cancelPendingJumpFocus = null;
+    };
+
+    const onScrollEnd = (): void => {
+      if (done) return;
+      cleanup();
+      try { focusTarget(); } catch { /* ignore */ }
+    };
+
+    cancelPendingJumpFocus = cleanup;
+    doc?.addEventListener?.("scrollend", onScrollEnd, { capture: true, once: true });
+    win?.addEventListener?.("scrollend", onScrollEnd, { once: true });
+    timer = setTimeout(onScrollEnd, JUMP_FOCUS_FALLBACK_MS);
+  };
+
+  try {
+    target.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    if (reducedMotion) {
+      focusTarget();
+    } else {
+      scheduleFocusAfterScroll();
+    }
   } catch {
     target.scrollIntoView();
+    focusTarget();
   }
 
   // Visual pulse highlight with state tracking to avoid stuck outline on rapid clicks

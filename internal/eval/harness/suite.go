@@ -35,6 +35,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 	"github.com/bharathvbcr/Vani/internal/sources"
@@ -45,26 +46,27 @@ const SuiteSchemaVersion = 1
 
 // Suite is the declarative offline evaluation suite loaded from JSON.
 type Suite struct {
-	SchemaVersion       int                   `json:"schema_version"`
-	Name                string                `json:"name"`
-	Description         string                `json:"description"`
-	PrimaryBackend      string                `json:"primary_backend"`
-	LLMBackendName      string                `json:"llm_backend_name"`
-	LLMModel            string                `json:"llm_model"`
-	TargetSummary       string                `json:"target_summary"`
-	Exclude             config.Exclude        `json:"exclude"`
-	TitleSignals        config.TitleSignals   `json:"title_signals"`
-	DropRules           []DropRuleSpec        `json:"drop_rules"`
-	Watchlist           []sources.Board       `json:"watchlist,omitempty"`
-	StaleBoards         []string              `json:"stale_boards,omitempty"`
-	AgeNeutralCompanies []string              `json:"age_neutral_companies,omitempty"`
-	EscalateBelowP      float64               `json:"escalate_below_p,omitempty"`
-	DigestAssembly      DigestAssemblyConfig  `json:"digest_assembly,omitempty"`
-	Thresholds          Thresholds            `json:"thresholds"`
-	TriagePostings      []TriagePostingSpec   `json:"triage_postings"`
-	WireLLMCases        []WireLLMCase         `json:"wire_llm_cases"`
-	AuxiliaryMarked     []AuxiliaryMarkedSpec `json:"auxiliary_marked"`
-	GoldenPostings      []GoldenPostingSpec   `json:"golden_postings"`
+	SchemaVersion       int                    `json:"schema_version"`
+	Name                string                 `json:"name"`
+	Description         string                 `json:"description"`
+	PrimaryBackend      string                 `json:"primary_backend"`
+	LLMBackendName      string                 `json:"llm_backend_name"`
+	LLMModel            string                 `json:"llm_model"`
+	TargetSummary       string                 `json:"target_summary"`
+	Exclude             config.Exclude         `json:"exclude"`
+	TitleSignals        config.TitleSignals    `json:"title_signals"`
+	DropRules           []DropRuleSpec         `json:"drop_rules"`
+	Watchlist           []sources.Board        `json:"watchlist,omitempty"`
+	StaleBoards         []string               `json:"stale_boards,omitempty"`
+	AgeNeutralCompanies []string               `json:"age_neutral_companies,omitempty"`
+	EscalateBelowP      float64                `json:"escalate_below_p,omitempty"`
+	DigestAssembly      DigestAssemblyConfig   `json:"digest_assembly,omitempty"`
+	Thresholds          Thresholds             `json:"thresholds"`
+	PrefilterListings   []PrefilterListingSpec `json:"prefilter_listings,omitempty"`
+	TriagePostings      []TriagePostingSpec    `json:"triage_postings"`
+	WireLLMCases        []WireLLMCase          `json:"wire_llm_cases"`
+	AuxiliaryMarked     []AuxiliaryMarkedSpec  `json:"auxiliary_marked"`
+	GoldenPostings      []GoldenPostingSpec    `json:"golden_postings"`
 }
 
 // DigestAssemblyConfig configures production-parity digest assembly options
@@ -92,22 +94,30 @@ type DropRuleSpec struct {
 	MinLappiScore     float64  `json:"min_lappi_score,omitempty"`
 }
 
-// Thresholds defines the pass/fail floors and ceilings for all four stages.
+// Thresholds defines the pass/fail floors and ceilings for all five stages.
 type Thresholds struct {
+	// Stage 0: Listing prefilter.
+	MinPrefilterRecall       float64 `json:"min_prefilter_recall,omitempty"`
+	MinPrefilterExpectedDrop float64 `json:"min_prefilter_expected_drop,omitempty"`
+	MinPrefilterAuditCapture float64 `json:"min_prefilter_audit_capture,omitempty"`
+
 	// Stage 1: Triage replay.
 	MinDropRecall          float64            `json:"min_drop_recall"`
 	MinSlotAccuracy        map[string]float64 `json:"min_slot_accuracy"`
 	MinWireLLMCasePassRate float64            `json:"min_wire_llm_case_pass_rate"`
 
 	// Stage 2: Calibration and relevance under DefaultWeights().
-	MaxRoleFitBrier   float64        `json:"max_role_fit_brier"`
-	MaxDomainFitBrier float64        `json:"max_domain_fit_brier"`
-	BaseRelevance     RelevanceFloor `json:"base_relevance"`
+	MaxRoleFitBrier     float64        `json:"max_role_fit_brier"`
+	MaxDomainFitBrier   float64        `json:"max_domain_fit_brier"`
+	MaxRoleFitLogLoss   float64        `json:"max_role_fit_log_loss,omitempty"`
+	MaxDomainFitLogLoss float64        `json:"max_domain_fit_log_loss,omitempty"`
+	BaseRelevance       RelevanceFloor `json:"base_relevance"`
 
 	// Stage 3: Platt calibration and fitted-weight relevance.
-	MinPlattBrierImprovement float64        `json:"min_platt_brier_improvement"`
-	MinRankFitHeldOutAcc     float64        `json:"min_rankfit_heldout_accuracy"`
-	FittedRelevance          RelevanceFloor `json:"fitted_relevance"`
+	MinPlattBrierImprovement   float64        `json:"min_platt_brier_improvement"`
+	MinPlattLogLossImprovement float64        `json:"min_platt_log_loss_improvement,omitempty"`
+	MinRankFitHeldOutAcc       float64        `json:"min_rankfit_heldout_accuracy"`
+	FittedRelevance            RelevanceFloor `json:"fitted_relevance"`
 
 	// Stage 4: Full digest assembly (Top open, Explore, canonical diversity, stale boards).
 	TopOpenRelevance            TopOpenRelevanceFloor `json:"top_open_relevance,omitempty"`
@@ -131,6 +141,20 @@ type RelevanceFloor struct {
 	P20    float64 `json:"p20"`
 	NDCG10 float64 `json:"ndcg10"`
 	NDCG20 float64 `json:"ndcg20"`
+}
+
+// PrefilterListingSpec is one synthetic listing-time row evaluated by Stage 0
+// (listing_prefilter) through pipeline.DropPolicy.ListedDropsFor and recorded
+// into an in-memory pipeline.PrefilterSample when dropped.
+type PrefilterListingSpec struct {
+	ATS          posting.ATS                 `json:"ats,omitempty"`
+	Company      string                      `json:"company"`
+	Title        string                      `json:"title"`
+	Location     string                      `json:"location"`
+	Remote       bool                        `json:"remote,omitempty"`
+	Caps         pipeline.ListedLocationCaps `json:"caps,omitempty"`
+	WouldApply   string                      `json:"would_apply"`
+	ExpectedDrop bool                        `json:"expected_drop,omitempty"`
 }
 
 // TriagePostingSpec is one synthetic labeled posting replayed through the
@@ -302,6 +326,17 @@ func (s Suite) Validate() error {
 		if strings.TrimSpace(p) == "" || !strings.HasSuffix(p, ":") {
 			return fmt.Errorf("stale_boards[%d] %q must be a non-empty board prefix ending in ':'", i, p)
 		}
+	}
+	for i, pl := range s.PrefilterListings {
+		if strings.TrimSpace(pl.Title) == "" {
+			return fmt.Errorf("prefilter_listings[%d] missing title", i)
+		}
+		if !slices.Contains([]string{"yes", "maybe", "no"}, pl.WouldApply) {
+			return fmt.Errorf("prefilter_listings[%d] (%s) invalid would_apply %q", i, pl.Title, pl.WouldApply)
+		}
+	}
+	if (s.Thresholds.MinPrefilterRecall > 0 || s.Thresholds.MinPrefilterExpectedDrop > 0 || s.Thresholds.MinPrefilterAuditCapture > 0) && len(s.PrefilterListings) == 0 {
+		return errors.New("prefilter thresholds are set but prefilter_listings is empty: Stage 0 gate would not run")
 	}
 	if len(s.TriagePostings) == 0 {
 		return errors.New("triage_postings must not be empty")

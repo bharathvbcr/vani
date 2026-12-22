@@ -55,9 +55,21 @@ LOCK="${VANI_BOOTSTRAP_LOCK:-$ROOT/scripts/deps.lock}"
 [ -f "$ROOT/go.mod" ] || die "no go.mod at $ROOT"
 [ -f "$LOCK" ] || die "no lock file at $LOCK"
 
-# ver_ge A B: dotted numeric version A is at least B.
+# ver_key V: V as a dotted number that sorts pre-releases before their release: 1.28beta1, 1.28rc1, 1.28.0.
+ver_key() {
+  local base="$1" kind=2 n=0
+  if [[ "$1" =~ ^([0-9.]+)(beta|rc)([0-9]+)$ ]]; then
+    base="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[3]}"; kind=0
+    [ "${BASH_REMATCH[2]}" = rc ] && kind=1
+  fi
+  case "$base" in *.*.*) ;; *.*) base="$base.0" ;; *) base="$base.0.0" ;; esac
+  printf '%s.%s.%s' "$base" "$kind" "$n"
+}
+
+# ver_ge A B: Go version A is at least B.
 ver_ge() {
-  local a="$1" b="$2" x y
+  local a b x y
+  a=$(ver_key "$1"); b=$(ver_key "$2")
   while [ -n "$a" ] || [ -n "$b" ]; do
     x=${a%%.*}; y=${b%%.*}
     if [ "$a" = "$x" ]; then a=""; else a=${a#*.}; fi
@@ -71,14 +83,14 @@ ver_ge() {
 
 step "1/6 prerequisites"
 NEED=$(awk '$1 == "go" { print $2; exit }' "$ROOT/go.mod")
-[[ "$NEED" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "go.mod names no usable go version (read '$NEED')"
+[[ "$NEED" =~ ^[0-9]+(\.[0-9]+)*((beta|rc)[0-9]+)?$ ]] || die "go.mod names no usable go version (read '$NEED')"
 command -v "$GIT" >/dev/null 2>&1 || die "git not found (on macOS: xcode-select --install)"
 command -v "$GO" >/dev/null 2>&1 || die "go not found: install Go $NEED or newer from https://go.dev/dl/"
 echo "  git: $("$GIT" --version 2>/dev/null)"
 # GOTOOLCHAIN=local reports the installed Go, not one go.mod would make it download.
 RAW=$(GOTOOLCHAIN=local "$GO" env GOVERSION 2>/dev/null)
 TOOLCHAIN=$("$GO" env GOTOOLCHAIN 2>/dev/null)
-HAVE=$(printf '%s' "${RAW#go}" | sed 's/[^0-9.].*//')
+HAVE=$(printf '%s' "${RAW#go}" | sed -nE 's/^([0-9.]+((beta|rc)[0-9]+)?).*/\1/p')
 if [ -z "$HAVE" ]; then
   echo "  go: version not read ('$RAW'); not checked here, the build below fails if it is too old"
 elif ver_ge "$HAVE" "$NEED"; then
@@ -220,19 +232,70 @@ step "6/6 optional layers (each adds a capability; the core pipeline runs withou
 layer() { printf '  %-18s %-12s %s\n' "$1" "$2" "$3"; }
 OS=$(uname -s); ARCH=$(uname -m)
 
-if [ -n "${OPENROUTER_API_KEY:-}" ]; then
-  layer "OpenRouter key" found "OPENROUTER_API_KEY is set in this shell"
-elif [ "$OS" != Darwin ]; then
-  layer "OpenRouter key" missing "export OPENROUTER_API_KEY=... (triage needs it, or an llm block)"
-elif [ -n "${VANI_NO_KEYCHAIN:-}" ]; then
-  layer "OpenRouter key" "not checked" "VANI_NO_KEYCHAIN is set, so the Keychain was not asked"
+CHECK_JSON=""
+if [ "$CONFIG_OK" = 1 ]; then
+  CHECK_JSON=$("$V" config check --json 2>/dev/null || true)
+fi
+
+if printf '%s' "$CHECK_JSON" | grep -q '"ai_readiness"' && command -v python3 >/dev/null 2>&1; then
+  CHECK_JSON="$CHECK_JSON" python3 - "$V" <<'PY'
+import json, os, sys
+
+vani_bin = sys.argv[1]
+try:
+    data = json.loads(os.environ.get("CHECK_JSON", ""))
+except Exception:
+    sys.exit(1)
+
+ai = data.get("ai_readiness") or {}
+
+def status_word(c):
+    st = c.get("status", "")
+    if c.get("ready"):
+        return "found"
+    if st == "not_configured":
+        return "not set"
+    if st in ("keychain_skipped", "keychain_unavailable"):
+        return "not checked"
+    return "missing"
+
+def detail_text(c):
+    parts = []
+    prov = c.get("provider", "")
+    model = c.get("model", "")
+    if prov and model:
+        parts.append(f"{prov} ({model})")
+    elif prov:
+        parts.append(prov)
+    detail = c.get("detail", "")
+    if detail:
+        parts.append(detail)
+    hint = c.get("hint", "")
+    if not c.get("ready") and hint:
+        parts.append("fix: " + hint)
+    return " — ".join(parts) if parts else ""
+
+for label, key in [("Decision model", "decision"), ("Language model", "llm"), ("Autofill", "autofill")]:
+    c = ai.get(key)
+    if not isinstance(c, dict):
+        continue
+    print(f"  {label:<18} {status_word(c):<12} {detail_text(c)}")
+PY
 else
-  security find-generic-password -s openrouter-api-key >/dev/null 2>&1; rc=$?
-  case "$rc" in
-    0) layer "OpenRouter key" found "Keychain item openrouter-api-key exists (not read)" ;;
-    44) layer "OpenRouter key" missing "security add-generic-password -U -a \"\$USER\" -s openrouter-api-key -T $V -w" ;;
-    *) layer "OpenRouter key" "not checked" "security exited $rc" ;;
-  esac
+  if [ -n "${OPENROUTER_API_KEY:-}" ]; then
+    layer "OpenRouter key" found "OPENROUTER_API_KEY is set in this shell"
+  elif [ "$OS" != Darwin ]; then
+    layer "OpenRouter key" missing "export OPENROUTER_API_KEY=... (triage needs it, or an llm block)"
+  elif [ -n "${VANI_NO_KEYCHAIN:-}" ]; then
+    layer "OpenRouter key" "not checked" "VANI_NO_KEYCHAIN is set, so the Keychain was not asked"
+  else
+    security find-generic-password -s openrouter-api-key >/dev/null 2>&1; rc=$?
+    case "$rc" in
+      0) layer "OpenRouter key" found "Keychain item openrouter-api-key exists (not read)" ;;
+      44) layer "OpenRouter key" missing "security add-generic-password -U -a \"\$USER\" -s openrouter-api-key -T $V -w" ;;
+      *) layer "OpenRouter key" "not checked" "security exited $rc" ;;
+    esac
+  fi
 fi
 
 if [ -x "$ROOT/build/rkb" ]; then

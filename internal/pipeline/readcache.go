@@ -5,8 +5,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/location"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
 )
@@ -27,22 +29,134 @@ const (
 	AnnTriageSkipped = ledger.AnnTriagePrefix + "skipped"
 )
 
+// escalateBackend is the shadow_backend name written by the escalation tier
+// (jobinsight.ShadowEscalate). Only non-outage shadows from this backend are
+// eligible for filtered ReadCache inheritance; evaluation shadows (lappi,
+// shadow_every, drop_candidates) are never copied.
+const escalateBackend = "escalate"
+
+// escalateCachePolicy controls which cached "escalate" shadows ReadCache.lookup
+// copies into an inherited Answer, independent of the primary ModelID.
+type escalateCachePolicy struct {
+	Enabled bool
+	BelowP  float64
+	Model   string
+}
+
 // normText lower-cases s and collapses whitespace, so cosmetic differences in
 // a title or location do not defeat the cache.
 func normText(s string) string {
 	return strings.Join(strings.Fields(strings.ToLower(s)), " ")
 }
 
+// Work-mode signal buckets used by ReadCache keys.
+const (
+	readModeRemote      = "remote"
+	readModeHybrid      = "hybrid"
+	readModeOnsite      = "onsite"
+	readModeUnspecified = "unspecified"
+)
+
+// workModeSignal extracts a deterministic work-mode cue bucket (remote, hybrid,
+// onsite, or unspecified) from a posting's untrusted Location header so
+// multi-city reposts with the same work-mode cue share a ReadCache entry while
+// distinct work-mode headers stay separated.
+func workModeSignal(raw string) string {
+	if len(raw) > 0 {
+		// Bound untrusted location text before tokenizing.
+		n := 0
+		for i := range raw {
+			if n == location.MaxInputRunes {
+				raw = raw[:i]
+				break
+			}
+			n++
+		}
+	}
+	ws := strings.FieldsFunc(strings.ToLower(raw), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
+	if len(ws) == 0 {
+		return readModeUnspecified
+	}
+	isNeg := func(idx int) bool {
+		if idx <= 0 {
+			return false
+		}
+		switch ws[idx-1] {
+		case "non", "no", "not":
+			return true
+		}
+		return false
+	}
+	var hasHybrid, hasRemote, hasOnsite bool
+	for i, w := range ws {
+		switch w {
+		case "hybrid":
+			if !isNeg(i) {
+				hasHybrid = true
+			}
+		case "remote", "distributed", "telecommute", "telework", "wfh":
+			if isNeg(i) {
+				hasOnsite = true
+			} else {
+				hasRemote = true
+			}
+		case "home":
+			if i >= 2 && ws[i-1] == "from" && ws[i-2] == "work" {
+				if isNeg(i - 2) {
+					hasOnsite = true
+				} else {
+					hasRemote = true
+				}
+			}
+		case "onsite":
+			if !isNeg(i) {
+				hasOnsite = true
+			}
+		case "site":
+			if i >= 1 && ws[i-1] == "on" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "office":
+			if i >= 1 && ws[i-1] == "in" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "person":
+			if i >= 1 && ws[i-1] == "in" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "based":
+			if i >= 1 && ws[i-1] == "office" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		case "premise", "premises":
+			if i >= 1 && ws[i-1] == "on" && !isNeg(i-1) {
+				hasOnsite = true
+			}
+		}
+	}
+	switch {
+	case hasHybrid || (hasRemote && hasOnsite):
+		return readModeHybrid
+	case hasRemote:
+		return readModeRemote
+	case hasOnsite:
+		return readModeOnsite
+	default:
+		return readModeUnspecified
+	}
+}
+
 // readKeyFromHash builds a triage reading cache key from a precomputed
-// description hash, title, location and model id.
+// description hash, title, location work-mode cue, and model id.
 func readKeyFromHash(descHash, title, location, modelID string) string {
-	return strings.Join([]string{descHash, normText(title), normText(location), modelID}, "\x1f")
+	return strings.Join([]string{descHash, normText(title), workModeSignal(location), modelID}, "\x1f")
 }
 
 // readKey identifies what a triage reading depends on: the description (by the
 // posting package's own hash, the owner of "same description"), the title, the
-// location and the model id. Location is part of the key, so a reading, and a
-// drop made on it, is never carried to a posting in another location.
+// location's work-mode signal bucket, and the model id.
 func readKey(p posting.Posting, modelID string) string {
 	return readKeyFromHash(p.DescriptionHash(), p.Title, p.Location, modelID)
 }
@@ -68,9 +182,32 @@ type ReadCache struct {
 // NewReadCache returns an empty cache.
 func NewReadCache() *ReadCache { return &ReadCache{entries: map[string]*readEntry{}} }
 
+// boundTextMoved reports whether any bound triage text hash on rec disagrees
+// with rec's in-memory posting fields. Title and Location are always checked;
+// Description is checked only when the body is resident (!rec.BodyEvicted) so
+// ReadCache.seed never hydrates evicted bodies from disk solely to check
+// AnnTriageDescSHA256. Absent bindings (legacy records or copied readings) are
+// not treated as drift.
+func boundTextMoved(rec ledger.Record) bool {
+	a := rec.Annotations
+	if h := a[ledger.AnnTriageTitleSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Title) {
+		return true
+	}
+	if h := a[ledger.AnnTriageLocationSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Location) {
+		return true
+	}
+	if !rec.BodyEvicted {
+		if h := a[ledger.AnnTriageDescSHA256]; h != "" && h != posting.RawSHA256(rec.Posting.Description) {
+			return true
+		}
+	}
+	return false
+}
+
 // inheritable reports whether rec holds a real backend reading made under
 // modelID that may be copied: not a title read, not an outage, not skipped,
-// not unsure.
+// not unsure, not escalation-capped, and its bound triage text hashes (when
+// present) still match the record's current fields.
 func inheritable(rec ledger.Record, modelID string) bool {
 	a := rec.Annotations
 	switch rec.Status {
@@ -81,17 +218,15 @@ func inheritable(rec ledger.Record, modelID string) bool {
 	backend := a[ledger.AnnTriagePrefix+"backend"]
 	return a[AnnTriageModel] == modelID && backend != "" && backend != TitleBackend &&
 		a[AnnTriageSkipped] == "" && a[ledger.AnnTriageUnsure] == "" &&
-		a[ledger.AnnTriagePartialOutage] == "" && !Unread(rec) && !PartialOutage(rec)
+		a[ledger.AnnTriagePartialOutage] == "" && a[ledger.AnnTriageCacheSkip] == "" &&
+		a[ledger.AnnTriageEscalationCapped] == "" &&
+		!Unread(rec) && !PartialOutage(rec) && !boundTextMoved(rec) && !HasFailedSlot(rec)
 }
 
-// escalateShadowBackend is the shadow_backend name of the escalation tier
-// (matching jobinsight.ShadowEscalate). Only non-outage readings from this
-// tier are carried across ReadCache hits; evaluation shadows are never copied.
-const escalateShadowBackend = "escalate"
-
-// answerFromAnnotations rebuilds the answer a record's triage annotations
-// describe, with the calibration fields DropPolicy reads and any non-outage
-// escalation shadow readings. Evaluation shadows and outages are left out.
+// answerFromAnnotations rebuilds the primary answer a record's triage
+// annotations describe, with the calibration fields DropPolicy reads, plus any
+// non-outage "escalate" shadow readings (filtered per-lookup against the active
+// escalateCachePolicy). Non-escalation evaluation shadows are never copied.
 func answerFromAnnotations(a map[string]string) decide.Answer {
 	ans := decide.Answer{Backend: a[ledger.AnnTriagePrefix+"backend"], Slots: map[string]decide.SlotReading{}}
 	for k, v := range a {
@@ -123,20 +258,89 @@ func answerFromAnnotations(a map[string]string) decide.Answer {
 			sr.Lappi = &decide.LappiCalib{Score: s}
 		}
 		ans.Slots[slot] = sr
-		shBackend := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend])
-		shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
-		if shBackend == escalateShadowBackend && shReading != "" && !outageReading(shReading) {
-			if ans.Shadow == nil {
-				ans.Shadow = map[string]decide.SlotReading{}
-			}
-			ans.Shadow[slot] = decide.SlotReading{
-				Reading: shReading,
-				Value:   a[pre+ledger.AnnTriageSuffixShadow],
-				Detail:  TagModel("backend="+shBackend, a[pre+ledger.AnnTriageSuffixShadowModel]),
+		if strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowBackend]) == escalateBackend {
+			shReading := decide.Reading(strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowReading]))
+			if shReading != "" && !outageReading(shReading) {
+				sh := decide.SlotReading{
+					Reading: shReading,
+					Value:   a[pre+ledger.AnnTriageSuffixShadow],
+					Detail:  "backend=" + escalateBackend,
+				}
+				if m := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixShadowModel]); m != "" {
+					sh.Detail = TagModel(sh.Detail, m)
+				}
+				if ans.Shadow == nil {
+					ans.Shadow = map[string]decide.SlotReading{}
+				}
+				ans.Shadow[slot] = sh
 			}
 		}
 	}
 	return ans
+}
+
+// escalateShadowsOnly returns a fresh map containing only non-outage "escalate"
+// shadow readings from shadow, or nil when none qualify.
+func escalateShadowsOnly(shadow map[string]decide.SlotReading) map[string]decide.SlotReading {
+	var out map[string]decide.SlotReading
+	for slot, sh := range shadow {
+		if slotBackend(decide.Answer{}, sh) != escalateBackend || outageReading(sh.Reading) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]decide.SlotReading)
+		}
+		out[slot] = sh
+	}
+	return out
+}
+
+// filterEscalateShadows returns a fresh Shadow map containing only non-outage
+// "escalate" shadows from ans that match esc.Model and whose primary slot is a
+// calibrated answer with probability strictly below esc.BelowP. Returns nil
+// when escalation is disabled or no shadow qualifies.
+func filterEscalateShadows(ans decide.Answer, esc escalateCachePolicy) map[string]decide.SlotReading {
+	if !esc.Enabled || len(ans.Shadow) == 0 {
+		return nil
+	}
+	wantModel := strings.TrimSpace(esc.Model)
+	var out map[string]decide.SlotReading
+	for slot, sh := range ans.Shadow {
+		if slotBackend(decide.Answer{}, sh) != escalateBackend || outageReading(sh.Reading) {
+			continue
+		}
+		if strings.TrimSpace(slotModel(sh)) != wantModel {
+			continue
+		}
+		sr, ok := ans.Slots[slot]
+		if !ok || sr.Reading != decide.Answered || sr.Jev == nil || !(sr.Jev.Probability < esc.BelowP) {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]decide.SlotReading)
+		}
+		out[slot] = sh
+	}
+	return out
+}
+
+// recordTextMoved reports whether rec's stored fields differ from the
+// triage.*_sha256 bindings recorded when it was triaged. When rec.BodyEvicted
+// is true, only Title and Location are checked so seeding does not hydrate
+// evicted descriptions from disk.
+func recordTextMoved(rec ledger.Record) bool {
+	if !rec.BodyEvicted {
+		return textMoved(rec.Posting, rec.Annotations)
+	}
+	for k, v := range map[string]string{
+		ledger.AnnTriageTitleSHA256:    rec.Posting.Title,
+		ledger.AnnTriageLocationSHA256: rec.Posting.Location,
+	} {
+		if h := rec.Annotations[k]; h != "" && h != posting.RawSHA256(v) {
+			return true
+		}
+	}
+	return false
 }
 
 // seed loads earlier readings from the ledger once; the first record in
@@ -158,13 +362,16 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 					// the reading under the hash of empty text, so a posting
 					// with no text would inherit it: skip it.
 					rec = ledger.Full(l, rec)
-					if rec.BodyEvicted {
+					if rec.BodyEvicted || boundTextMoved(rec) {
 						continue
 					}
 					descHash = rec.Posting.DescriptionHash()
 				}
 			} else {
 				descHash = rec.Posting.DescriptionHash()
+			}
+			if recordTextMoved(rec) {
+				continue
 			}
 			k := readKeyFromHash(descHash, rec.Posting.Title, rec.Posting.Location, modelID)
 			if _, dup := staged[k]; dup {
@@ -194,7 +401,7 @@ func (c *ReadCache) seed(l ledger.Ledger, modelID string) {
 // must ask a backend and then report back with finish. A waiter whose leader
 // failed becomes the next leader. hit false and leader false means the only
 // reading held is the caller's own: ask without registering.
-func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
+func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Key, key, modelID string, esc escalateCachePolicy) (ans decide.Answer, from posting.Key, hit, leader bool, err error) {
 	c.seed(l, modelID)
 	for {
 		c.mu.Lock()
@@ -217,7 +424,9 @@ func (c *ReadCache) lookup(ctx context.Context, l ledger.Ledger, self posting.Ke
 			if e.from == self {
 				return decide.Answer{}, "", false, false, nil
 			}
-			return e.ans, e.from, true, false, nil
+			got := e.ans
+			got.Shadow = filterEscalateShadows(e.ans, esc)
+			return got, e.from, true, false, nil
 		}
 	}
 }
@@ -237,16 +446,7 @@ func (c *ReadCache) finish(key string, self posting.Key, ans decide.Answer, ok b
 	default:
 	}
 	if ok {
-		var esc map[string]decide.SlotReading
-		for slot, sh := range ans.Shadow {
-			if slotBackend(decide.Answer{}, sh) == escalateShadowBackend && sh.Reading != "" && !outageReading(sh.Reading) {
-				if esc == nil {
-					esc = map[string]decide.SlotReading{}
-				}
-				esc[slot] = sh
-			}
-		}
-		ans.Shadow = esc
+		ans.Shadow = escalateShadowsOnly(ans.Shadow)
 		e.ok, e.ans, e.from = true, ans, self
 	} else {
 		delete(c.entries, key)

@@ -10,7 +10,7 @@
  * only; when there is no store or it throws, the in-memory copy serves, as the frame registry's does.
  */
 
-import { MAX_MS, MAX_REPORT_BYTES, MAX_SIMILAR_CALLS, type FillReport, type SimilarCall, validateFillReport } from "./fillreportwire";
+import { MAX_MS, MAX_SIMILAR_CALLS, maxReportBytesFor, type FillReport, type SimilarCall, validateFillReport } from "./fillreportwire";
 
 export const SIMILAR_CACHE_ENTRIES = 64;
 export const SIMILAR_CACHE_TTL_MS = 10 * 60_000;
@@ -224,9 +224,10 @@ export function withSimilarCalls(report: FillReport, calls: readonly SimilarCall
   const bare: FillReport = { ...report, ms };
   if (report.trigger !== "fill" || calls.length === 0) return bare;
   let keep = Math.min(calls.length, MAX_SIMILAR_CALLS);
+  const maxBytes = maxReportBytesFor(report.v);
   while (keep > 0) {
     const r: FillReport = { ...report, ms: { ...ms, similar: calls.slice(0, keep) } };
-    if (utf8.encode(JSON.stringify(r)).length <= MAX_REPORT_BYTES) {
+    if (utf8.encode(JSON.stringify(r)).length <= maxBytes) {
       const checked = validateFillReport(r);
       if (checked !== null) return checked;
     }

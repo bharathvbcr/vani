@@ -239,4 +239,30 @@ final class RetriageBatchModelTests: XCTestCase {
         XCTAssertFalse(TopTriageKey.shouldOffer(flags: .command, characters: nil, isRepeat: false, textEditing: false, sheet: false))
         XCTAssertFalse(TopTriageKey.shouldOffer(flags: .command, characters: "", isRepeat: false, textEditing: false, sheet: false))
     }
+
+    func testBatchModelAnnouncesTransitionsThroughFeedbackCoordinator() async throws {
+        var announcements: [String] = []
+        let coordinator = FeedbackCoordinator(
+            announcer: AccessibilityAnnouncer { message, _ in announcements.append(message) },
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
+        let jobs = try JobsFixture(self)
+        let done = #"{"event":"done","summary":{"kept":1,"failed":0,"not_asked":0,"skipped":1,"changed":1,"usd":0.004}}"#
+        let f = try fake(run: [#"{"event":"start","total":1}"#, Self.item("fx:alpha:1"), done])
+        let m = model(jobs, f)
+        m.feedback = coordinator
+        await m.refresh()
+
+        m.selectedKeys = ["fx:alpha:1", "fx:beta:2"]
+        m.startBatchRetriage()
+        try await eventually("the confirmation") { m.batch.confirming != nil }
+        m.batch.confirm()
+        try await eventually("finished") { if case .finished = m.batch.phase { true } else { false } }
+
+        XCTAssertEqual(announcements.count, 3)
+        XCTAssertEqual(announcements[0], "Asking Vani what reading 2 roles would cost.")
+        XCTAssertEqual(announcements[1], "Asking claude-sonnet-5-5 to re-triage 1 role.")
+        XCTAssertTrue(announcements[2].contains("The triage model read 1 of 1 role"), announcements[2])
+    }
 }

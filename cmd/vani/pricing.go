@@ -1,8 +1,11 @@
 package main
 
 import (
+	"fmt"
 	"math"
 	"math/bits"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
@@ -95,4 +98,61 @@ func tablePrices(p llm.Provider, model string) (budget.Prices, bool) {
 		return budget.Prices{}, false
 	}
 	return t, true
+}
+
+// providerDisplayName formats a provider identifier for user-facing price
+// source labels (for example, "anthropic" -> "Anthropic", "gemini" -> "Gemini").
+func providerDisplayName(name string) string {
+	if name == "" {
+		return "provider"
+	}
+	r, size := utf8.DecodeRuneInString(name)
+	return string(unicode.ToUpper(r)) + name[size:]
+}
+
+// resolvePrices resolves the per-token prices for model under cfg using the
+// provider's published table (tablePrices) and pricedProvider, falling back to
+// cfg.LLM.Prices(). fromTable is true when the provider's published table
+// supplied the rates (model != cfg.LLM.Model and tablePrices succeeded).
+func resolvePrices(cfg config.Config, model string) (prices budget.Prices, providerName string, fromTable bool, err error) {
+	return resolvePricesWithProvider(metadataProvider(cfg.LLM.Provider), cfg, model)
+}
+
+func resolvePricesWithProvider(inner llm.Provider, cfg config.Config, model string) (prices budget.Prices, providerName string, fromTable bool, err error) {
+	providerName = cfg.LLM.Provider
+	if inner != nil && inner.Name() != "" {
+		providerName = inner.Name()
+	}
+	if model != cfg.LLM.Model {
+		if t, ok := tablePrices(inner, model); ok {
+			return t, providerName, true, nil
+		}
+	}
+	in, out, err := cfg.LLM.Prices()
+	if err != nil {
+		return budget.Prices{}, providerName, false, err
+	}
+	p, _ := newPricedProvider(inner, cfg.LLM.Model, in, out).PriceOf(model)
+	return p, providerName, false, p.Validate()
+}
+
+// resumeProviderPrices resolves the metered prices and price-source label for
+// model against an already-constructed provider p. It fails closed (ok == false)
+// when p does not publish a valid price for model.
+func resumeProviderPrices(p llm.Provider, cfg config.Config, model string) (budget.Prices, string, bool) {
+	prices, ok := tablePrices(p, model)
+	if !ok {
+		return budget.Prices{}, "", false
+	}
+	if _, prov, fromTable, err := resolvePrices(cfg, model); err == nil {
+		if fromTable {
+			return prices, fmt.Sprintf("%s's published rates for %s", providerDisplayName(prov), model), true
+		}
+		return prices, "the configured llm prices", true
+	}
+	prov := cfg.LLM.Provider
+	if prov == "" && p != nil {
+		prov = p.Name()
+	}
+	return prices, fmt.Sprintf("%s's published rates for %s", providerDisplayName(prov), model), true
 }

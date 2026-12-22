@@ -156,7 +156,7 @@ final class ResumeStudioEditor {
         return name.isEmpty ? nil : name
     }
 
-    var failureText: ResumeFailureText? { failure.flatMap(ResumeWords.failure) }
+    var failureText: ResumeFailureText? { failure.flatMap { ResumeWords.failure($0) } }
 
     /// The shown version's record (without its choice, which is the draft's seed).
     var version: ResumeVersion? {

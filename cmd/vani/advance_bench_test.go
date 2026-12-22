@@ -195,27 +195,26 @@ func benchLedger(tb testing.TB, n int) *eventLedger {
 // 0 no shadow, 1 the ungated shadow on every posting (the run before
 // decide.shadow_every), above 1 the gate the run wires, one call in flight
 // as on a parallel-1 llama-server.
-func benchRunner(l ledger.Ledger, every, slots int) (*pipeline.Runner, *shadowGate) {
+func benchRunner(l ledger.Ledger, every, slots int) (*pipeline.Runner, *shadowQueue) {
 	rt := decide.NewRouter(&sleepBackend{name: "d1-ultra", delay: benchPrimary})
-	var g *shadowGate
-	if every > 0 {
-		rt.Shadow = &sleepBackend{name: "local-vllm-d3-mini-combined", delay: benchShadow, serial: true}
-	}
-	if every > 1 {
-		g = gateShadow(rt, every, slots)
-	}
-	return &pipeline.Runner{
+	r := &pipeline.Runner{
 		Ledger:    l,
 		Triager:   &jdtriage.Triager{D: rt},
 		Scorer:    &sleepScorer{delay: benchScore},
 		Explainer: sleepExplainer{delay: benchNotes},
-	}, g
+	}
+	var sq *shadowQueue
+	if every > 0 {
+		sh := &sleepBackend{name: "local-vllm-d3-mini-combined", delay: benchShadow, serial: true}
+		sq = attachShadowQueue(r, sh, every, slots, defaultShadowQueueSize, defaultShadowDrainTimeout, nil)
+	}
+	return r, sq
 }
 
 // BenchmarkAdvance times the advance phase of a run over benchPostings live
 // postings and reports seconds per posting at the measured (unscaled)
-// latencies, and for a gated shadow how many postings per run it read and
-// how many sampled ones it skipped while busy.
+// latencies, and for a sampled shadow how many postings per run it queued and
+// dropped.
 func BenchmarkAdvance(b *testing.B) {
 	for _, c := range []struct{ workers, every, slots int }{
 		{1, 0, 1}, {1, 1, 1}, {1, config.DefaultShadowEvery, 2},
@@ -228,17 +227,20 @@ func BenchmarkAdvance(b *testing.B) {
 			for range b.N {
 				b.StopTimer()
 				l := benchLedger(b, benchPostings)
-				r, g := benchRunner(l, every, slots)
+				r, sq := benchRunner(l, every, slots)
 				b.StartTimer()
 				start := time.Now()
 				rep, err := advanceAll(context.Background(), l.All(), nil, benchPostings, workers, nil, r.Advance, func(string, ...any) {})
+				if sq != nil {
+					sq.Drain(context.Background())
+				}
 				total += time.Since(start)
 				if err != nil || rep.Attempted != benchPostings || rep.Failed != 0 || rep.Unread != 0 {
 					b.Fatalf("err %v report %+v", err, rep)
 				}
-				if g != nil {
-					asked += g.asked.Load()
-					busy += g.busy.Load()
+				if sq != nil {
+					asked += sq.completed.Load()
+					busy += sq.dropped.Load() + sq.timedOut.Load()
 				}
 			}
 			perPosting := total / time.Duration(b.N*benchPostings)

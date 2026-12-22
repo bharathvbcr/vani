@@ -7,6 +7,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -16,9 +17,22 @@ func (e *env) heldoutExportPath() string {
 	return filepath.Join(e.stateDir, "export", "heldout", "owner_labels.jsonl")
 }
 
-// cmdExport is `vani export heldout` or `vani export posting-fingerprints`.
+// heldoutFingerprintsPath is where the posting-door MinHash signatures go by
+// default: beside owner_labels.jsonl under Vani's state dir.
+func (e *env) heldoutFingerprintsPath() string {
+	return filepath.Join(e.stateDir, "export", "heldout", "signatures.json")
+}
+
+// retriageExportPath is where the materialized manual-retriage export goes by
+// default: under Vani's state dir, never overwriting the live store.
+func (e *env) retriageExportPath() string {
+	return filepath.Join(e.stateDir, "export", "retriage", "readings.jsonl")
+}
+
+// cmdExport is `vani export heldout`, `vani export posting-fingerprints`,
+// `vani export pooled-vectors`, or `vani export retriage`.
 func (e *env) cmdExport(args []string) error {
-	const want = "export: want `export heldout`, `export posting-fingerprints` or `export pooled-vectors`"
+	const want = "export: want `export heldout`, `export posting-fingerprints`, `export pooled-vectors` or `export retriage`"
 	if len(args) == 0 {
 		return usagef(want)
 	}
@@ -29,6 +43,8 @@ func (e *env) cmdExport(args []string) error {
 		return e.cmdExportPostingFingerprints(args)
 	case "pooled-vectors":
 		return e.cmdExportPooledVectors(args[1:])
+	case "retriage":
+		return e.cmdExportRetriage(args)
 	default:
 		return usagef(want)
 	}
@@ -92,14 +108,14 @@ func (e *env) cmdExportPostingFingerprints(args []string) error {
 	}
 	path := *out
 	if path == "" {
-		path = filepath.Join(e.stateDir, "export", "heldout", "signatures.json")
+		path = e.heldoutFingerprintsPath()
 	}
 	recs, err := e.ledgerRecords()
 	if err != nil {
 		return err
 	}
 	snap := ledger.Snapshot{Records: recs}
-	raw, missing, err := eval.ExportLabelledFingerprints(s, func(k posting.Key) (string, bool) {
+	raw, missing, skipped, err := eval.ExportLabelledFingerprintsLocked(path, s, func(k posting.Key) (string, bool) {
 		r, ok := findRecord(snap, k)
 		return r.Posting.Description, ok
 	}, *seed)
@@ -114,17 +130,17 @@ func (e *env) cmdExportPostingFingerprints(args []string) error {
 	if err := json.Unmarshal(raw, &doc); err != nil {
 		return fmt.Errorf("export posting-fingerprints: the export is not readable back: %w", err)
 	}
-	if err := eval.WriteDoorExport(path, raw); err != nil {
-		return err
-	}
 	var missingErr error
 	if len(missing) > 0 {
 		missingErr = fmt.Errorf("export posting-fingerprints: %d labelled posting(s) have no text and are not in the export", len(missing))
 	}
 	if *asJSON {
-		return e.reply(true, &heldoutReply{Path: path, Exported: len(doc.Entries), Missing: nonNil(missing)}, missingErr, nil)
+		return e.reply(true, &heldoutReply{Path: path, Exported: len(doc.Entries), Missing: nonNil(missing), Skipped: skipped}, missingErr, nil)
 	}
 	fmt.Fprintf(e.stdout, "exported %d posting fingerprint(s) to %s\n", len(doc.Entries), path)
+	for _, k := range skipped {
+		fmt.Fprintf(e.stderr, "vani: held-out posting %s has fewer than %d words; skipped from fingerprints\n", k, eval.DoorNgramN)
+	}
 	for _, k := range missing {
 		fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the export\n", k)
 	}
@@ -137,11 +153,62 @@ type heldoutReply struct {
 	Path     string        `json:"path"`
 	Exported int           `json:"exported"`
 	Missing  []posting.Key `json:"missing"`
+	Skipped  []string      `json:"skipped,omitempty"`
 	failure
 }
 
+// retriageExportReply is `vani export retriage --json`.
+type retriageExportReply struct {
+	Path           string `json:"path"`
+	SchemaVersion  string `json:"schema_version"`
+	Exported       int    `json:"exported"`
+	SkippedUnbound int    `json:"skipped_unbound"`
+	failure
+}
+
+// cmdExportRetriage is `vani export retriage [--json] [--out PATH]`. It folds
+// the manual retriage store via manualtriage.Read (removing all cleared keys)
+// and writes only live bound readings in the versioned teacher-compatible
+// `vani-retriage-export.v1` JSONL format.
+func (e *env) cmdExportRetriage(args []string) error {
+	if len(args) == 0 || args[0] != "retriage" {
+		return usagef("export: want `export retriage [--out PATH]`")
+	}
+	fs := e.newFlags("export retriage")
+	out := fs.String("out", "", "output file (default: <state dir>/export/retriage/readings.jsonl)")
+	asJSON := e.jsonFlag(fs, `{"path","schema_version","exported","skipped_unbound"} on stdout`)
+	if err := parse(fs, args[1:]); err != nil {
+		return err
+	}
+	path := *out
+	if path == "" {
+		path = e.retriageExportPath()
+	}
+	res, err := manualtriage.Export(manualtriage.Dir(e.stateDir))
+	if err != nil {
+		return e.reply(*asJSON, nil, err, nil)
+	}
+	if err := manualtriage.WriteExport(path, res.Data); err != nil {
+		return e.reply(*asJSON, nil, err, nil)
+	}
+	if *asJSON {
+		return e.reply(true, &retriageExportReply{
+			Path:           path,
+			SchemaVersion:  manualtriage.ExportSchemaVersion,
+			Exported:       res.Rows,
+			SkippedUnbound: res.SkippedUnbound,
+		}, nil, nil)
+	}
+	if res.SkippedUnbound > 0 {
+		fmt.Fprintf(e.stdout, "exported %d bound retriage reading(s) (%d unbound skipped) to %s\n", res.Rows, res.SkippedUnbound, path)
+	} else {
+		fmt.Fprintf(e.stdout, "exported %d bound retriage reading(s) to %s\n", res.Rows, path)
+	}
+	return nil
+}
+
 // exportHeldout writes the held-out export for s to path (atomically) and
-// returns the row count and the labelled keys that had no usable text.
+// returns the posting count and the labelled keys that had no usable text.
 func (e *env) exportHeldout(s *eval.Store, path string) (int, []posting.Key, error) {
 	recs, err := e.ledgerRecords()
 	if err != nil {
@@ -155,12 +222,13 @@ func (e *env) exportHeldout(s *eval.Store, path string) (int, []posting.Key, err
 	if err != nil {
 		return 0, nil, err
 	}
-	return x.Rows, x.Missing, nil
+	return x.Postings, x.Missing, nil
 }
 
-// reexportHeldout is the label store's AfterWrite hook: the export follows
-// every newly written label. A failure is reported, never fatal, because the
-// label itself has been saved; `vani export heldout` repeats it.
+// reexportHeldout is the label store's AfterWrite hook: both owner_labels.jsonl
+// and signatures.json follow every newly written label. A failure is reported,
+// never fatal, because the label itself has been saved; `vani export heldout`
+// and `vani export posting-fingerprints` repeat them.
 func (e *env) reexportHeldout(s *eval.Store) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -168,12 +236,30 @@ func (e *env) reexportHeldout(s *eval.Store) {
 			fmt.Fprintln(e.stderr, "vani: held-out export panicked and was not updated; the label was saved")
 		}
 	}()
-	_, missing, err := e.exportHeldout(s, e.heldoutExportPath())
+	recs, err := e.ledgerRecords()
 	if err != nil {
 		fmt.Fprintf(e.stderr, "vani: held-out export not updated: %v\n", err)
 		return
 	}
-	for _, k := range missing {
-		fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the held-out export\n", k)
+	snap := ledger.Snapshot{Records: recs}
+	ledgerText := func(k posting.Key) (string, bool) {
+		r, ok := findRecord(snap, k)
+		return r.Posting.Description, ok
+	}
+	x, err := eval.ExportHeldoutLocked(e.heldoutExportPath(), s, ledgerText)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "vani: held-out export not updated: %v\n", err)
+	} else {
+		for _, k := range x.Missing {
+			fmt.Fprintf(e.stderr, "vani: no text for labelled posting %s; left out of the held-out export\n", k)
+		}
+	}
+	_, _, skipped, err := eval.ExportLabelledFingerprintsLocked(e.heldoutFingerprintsPath(), s, ledgerText, eval.DoorSeed)
+	if err != nil {
+		fmt.Fprintf(e.stderr, "vani: posting fingerprints not updated: %v\n", err)
+		return
+	}
+	for _, k := range skipped {
+		fmt.Fprintf(e.stderr, "vani: held-out posting %s has fewer than %d words; skipped from fingerprints\n", k, eval.DoorNgramN)
 	}
 }

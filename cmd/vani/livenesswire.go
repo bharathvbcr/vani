@@ -53,6 +53,7 @@ func protectReconciler(rec *pipeline.Reconciler, led ledger.Ledger, stateDir str
 	rec.WorkedOn(worked.protects)
 	rec.CanCarryOver(worked.canCarryOver)
 	rec.CarryOver(worked.carryOver)
+	rec.Reanchor(worked.reanchor)
 	return worked.note
 }
 
@@ -70,8 +71,10 @@ func (w *wired) runReconciler(protect func(posting.Key) bool, at time.Time) (rec
 	}
 	workedNote := protectReconciler(rec, w.led, w.stateDir, w.cfg.EvalLabelsDirs, protect)
 	reopenFinish := w.reopenOnSighting(rec, at)
+	droppedFinish := w.trackDroppedLiveness(rec)
 	return rec, func() {
 		reopenFinish()
+		droppedFinish()
 		if note := workedNote(); note != "" {
 			w.warnf("reconcile: %s", note)
 		}

@@ -377,3 +377,31 @@ func TestSensitiveAnswerReadsLabelSeparatorsAsSpaces(t *testing.T) {
 		}
 	}
 }
+
+type namedFake struct {
+	name string
+	fake
+}
+
+func (n *namedFake) Name() string { return n.name }
+
+func TestNewAcceptsProviderAgnosticBackendAndTypedNil(t *testing.T) {
+	// Any decide.Backend (e.g. SubQ or Gemini Decision, not just *lappi.Backend) works via New.
+	b := &namedFake{name: "subq", fake: fake{reply: pick(1)}}
+	a := New(true, b, t.TempDir())
+	p := a.Select(context.Background(), choiceField("Work arrangement", []string{"Remote", "Hybrid", "On-site"}))
+	if p.Reading != decide.Answered || p.Index != 1 {
+		t.Fatalf("provider-agnostic New: proposal = %+v, want Answered index 1", p)
+	}
+	if b.calls() != 1 {
+		t.Fatalf("calls = %d, want 1", b.calls())
+	}
+
+	// A typed-nil backend pointer must never panic and must behave as disabled.
+	var typedNil *namedFake
+	disabled := New(true, typedNil, t.TempDir())
+	pNil := disabled.Select(context.Background(), choiceField("Work arrangement", []string{"Remote", "Hybrid"}))
+	if pNil.Reading != decide.NotAsked {
+		t.Fatalf("typed-nil backend: proposal = %+v, want NotAsked", pNil)
+	}
+}

@@ -726,6 +726,7 @@ func (e *env) publishDigest(ctx context.Context, app *App, date time.Time, loc *
 		StaleBoards:         opts.StaleBoards,
 		WatchedBoards:       opts.WatchedBoards,
 		PartialFreshnessTTL: opts.PartialFreshnessTTL,
+		AbsentDropped:       opts.AbsentDropped,
 	}
 	counts := countsForWith(recs, m, date, loc, vis)
 	if adv != nil {

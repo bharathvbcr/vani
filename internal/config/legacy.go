@@ -28,9 +28,12 @@ const (
 	legacyKBMatchBackend = "jev"
 )
 
-// ShadowOpenRouter is the decide.shadow value that makes the OpenRouter
-// decision model the shadow.
-const ShadowOpenRouter = "openrouter"
+// ShadowOpenRouter is the decide.shadow value that makes the configured
+// decision model the shadow. ShadowDecision is its vendor-neutral alias.
+const (
+	ShadowOpenRouter = "openrouter"
+	ShadowDecision   = "decision"
+)
 
 // MaxBackendName is decide/jev's MaxNameBytes: the longest backend name the
 // Jev client accepts. cmd/vani's tests check the two agree.
@@ -140,30 +143,33 @@ func (d *Decide) UnmarshalJSON(data []byte) error {
 	if out.OpenRouterKeyEnv, err = pick("decide.openrouter_key_env", "decide."+legacyKeyEnvKey, w.KeyEnv, w.OldKeyEnv); err != nil {
 		return err
 	}
-	if out.Shadow == legacyShadowValue {
+	if out.Shadow == legacyShadowValue || out.Shadow == ShadowDecision {
 		out.Shadow = ShadowOpenRouter
 	}
 	*d = out
 	return nil
 }
 
-// UnmarshalJSON reads KBMatch, accepting the old backend "jev".
+// UnmarshalJSON reads KBMatch, accepting the vendor-neutral "decision" alias
+// and the old backend "jev".
 func (k *KBMatch) UnmarshalJSON(data []byte) error {
 	type plain KBMatch
 	var w plain
 	if err := strictDecode(data, &w); err != nil {
 		return err
 	}
-	if w.Backend == legacyKBMatchBackend {
+	if w.Backend == legacyKBMatchBackend || w.Backend == KBMatchDecision {
 		w.Backend = KBMatchOpenRouter
 	}
 	*k = KBMatch(w)
 	return nil
 }
 
-// UnmarshalJSON reads DailyUSD, accepting the old "jev" cap.
+// UnmarshalJSON reads DailyUSD, accepting the vendor-neutral "decision" key,
+// "openrouter", and the old "jev" cap.
 func (u *DailyUSD) UnmarshalJSON(data []byte) error {
 	var w struct {
+		Decision      *float64 `json:"decision"`
 		OpenRouter    *float64 `json:"openrouter"`
 		OldOpenRouter *float64 `json:"jev"`
 		LLM           float64  `json:"llm"`
@@ -171,7 +177,19 @@ func (u *DailyUSD) UnmarshalJSON(data []byte) error {
 	if err := strictDecode(data, &w); err != nil {
 		return err
 	}
-	v, err := pick("decide.daily_usd.openrouter", "decide.daily_usd."+legacyDailyKey, w.OpenRouter, w.OldOpenRouter)
+	orVal, err := pick("decide.daily_usd.openrouter", "decide.daily_usd."+legacyDailyKey, w.OpenRouter, w.OldOpenRouter)
+	if err != nil {
+		return err
+	}
+	var legacyPtr *float64
+	legacyKey := "decide.daily_usd.openrouter"
+	if w.OpenRouter != nil || w.OldOpenRouter != nil {
+		legacyPtr = &orVal
+		if w.OpenRouter == nil {
+			legacyKey = "decide.daily_usd." + legacyDailyKey
+		}
+	}
+	v, err := pick("decide.daily_usd.decision", legacyKey, w.Decision, legacyPtr)
 	if err != nil {
 		return err
 	}
@@ -179,20 +197,33 @@ func (u *DailyUSD) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-// UnmarshalJSON reads DropRule, accepting the old min_jev_prob.
+// UnmarshalJSON reads DropRule, accepting the vendor-neutral min_decision_prob,
+// min_openrouter_prob, and the old min_jev_prob.
 func (r *DropRule) UnmarshalJSON(data []byte) error {
 	type plain DropRule
 	var w struct {
 		plain
-		MinProb    *float64 `json:"min_openrouter_prob"`
-		OldMinProb *float64 `json:"min_jev_prob"`
+		DecisionMinProb *float64 `json:"min_decision_prob"`
+		MinProb         *float64 `json:"min_openrouter_prob"`
+		OldMinProb      *float64 `json:"min_jev_prob"`
 	}
 	if err := strictDecode(data, &w); err != nil {
 		return err
 	}
 	out := DropRule(w.plain)
-	var err error
-	if out.MinOpenRouterProb, err = pick("drop_rules[].min_openrouter_prob", "drop_rules[]."+legacyMinProbKey, w.MinProb, w.OldMinProb); err != nil {
+	orVal, err := pick("drop_rules[].min_openrouter_prob", "drop_rules[]."+legacyMinProbKey, w.MinProb, w.OldMinProb)
+	if err != nil {
+		return fmt.Errorf("drop rule for slot %q: %w", out.Slot, err)
+	}
+	var legacyPtr *float64
+	legacyKey := "drop_rules[].min_openrouter_prob"
+	if w.MinProb != nil || w.OldMinProb != nil {
+		legacyPtr = &orVal
+		if w.MinProb == nil {
+			legacyKey = "drop_rules[]." + legacyMinProbKey
+		}
+	}
+	if out.MinOpenRouterProb, err = pick("drop_rules[].min_decision_prob", legacyKey, w.DecisionMinProb, legacyPtr); err != nil {
 		return fmt.Errorf("drop rule for slot %q: %w", out.Slot, err)
 	}
 	*r = out

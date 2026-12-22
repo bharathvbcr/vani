@@ -32,6 +32,17 @@ declare namespace chrome {
     const onMessage: {
       addListener(cb: (message: unknown, sender: MessageSender, sendResponse: (response?: unknown) => void) => boolean): void;
     };
+    const onStartup: { addListener(cb: () => void): void } | undefined;
+    const onInstalled: { addListener(cb: (details: { reason: string }) => void): void } | undefined;
+  }
+  namespace permissions {
+    interface Permissions { permissions?: string[]; origins?: string[] }
+    function contains(permissions: Permissions): Promise<boolean>;
+    function request(permissions: Permissions): Promise<boolean>;
+    function remove(permissions: Permissions): Promise<boolean>;
+    function getAll(): Promise<Permissions>;
+    const onRemoved: { addListener(cb: (permissions: Permissions) => void): void } | undefined;
+    const onAdded: { addListener(cb: (permissions: Permissions) => void): void } | undefined;
   }
   namespace storage {
     const local: {
@@ -69,15 +80,31 @@ declare namespace chrome {
   namespace scripting {
     /** One entry per frame the script ran in; `result` is the function's return value (a returned promise is awaited). */
     interface InjectionResult<T> { frameId: number; result?: T }
+    interface RegisteredContentScript {
+      id: string;
+      matches?: string[];
+      js?: string[];
+      runAt?: "document_start" | "document_end" | "document_idle";
+      allFrames?: boolean;
+      persistAcrossSessions?: boolean;
+    }
     function executeScript(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; files: string[] }): Promise<InjectionResult<unknown>[]>;
     function executeScript<T>(d: { target: { tabId: number; allFrames?: boolean; frameIds?: number[] }; func: () => T | Promise<T> }): Promise<InjectionResult<T>[]>;
+    function getRegisteredContentScripts(filter?: { ids?: string[] }): Promise<RegisteredContentScript[]>;
+    function registerContentScripts(scripts: RegisteredContentScript[]): Promise<void>;
+    function unregisterContentScripts(filter?: { ids?: string[] }): Promise<void>;
   }
   namespace commands {
     const onCommand: { addListener(cb: (command: string) => void): void };
   }
+  /** Chrome 88+ isolated-world DOM helper for traversing closed shadow roots without extra permissions. */
+  const dom: {
+    openOrClosedShadowRoot?(element: Element): ShadowRoot | null;
+  } | undefined;
 }
 
 /** Present in Safari (and Firefox); absent in Chrome. Promise-based. */
 declare var browser: {
   runtime?: { sendNativeMessage?(application: string, message: object): Promise<unknown> };
+  dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null };
 } | undefined;

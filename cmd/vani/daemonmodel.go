@@ -55,7 +55,7 @@ type keyLookup func() (key, from, why string)
 // names no decision model. The key's value is never read into the result.
 func daemonModelOf(cfg config.Config, getenv func(string) string) *daemonModel {
 	return daemonModelFor(cfg, func() (string, string, string) {
-		for _, name := range cfg.Decide.DecisionKeyEnvs() {
+		for _, name := range cfg.DecisionKeyEnvs() {
 			if v := getenv(name); strings.TrimSpace(v) != "" {
 				return v, keyFromEnvironment, ""
 			}
@@ -73,10 +73,10 @@ func daemonModelFor(cfg config.Config, lookup keyLookup) *daemonModel {
 	if !cfg.DecisionConfigured() {
 		return nil
 	}
-	envs := cfg.Decide.DecisionKeyEnvs()
+	envs := cfg.DecisionKeyEnvs()
 	env := strings.Join(envs, " or ")
 	m := &daemonModel{KeyEnv: env}
-	if p, ok := cfg.Decide.DecisionProvider(); ok {
+	if p, ok := cfg.LookupDecisionProvider(cfg.Decide.Provider); ok {
 		m.Service = p.KeychainService
 	}
 	key, from, why := lookup()
@@ -92,7 +92,7 @@ func daemonModelFor(cfg config.Config, lookup keyLookup) *daemonModel {
 	if why != "" {
 		reason += " and " + why
 	}
-	m.Reason = fmt.Sprintf("%s, so the decision model (%s) is disabled and the daemon triages no posting", reason, cfg.Decide.DecisionModel())
+	m.Reason = fmt.Sprintf("%s, so the decision model (%s) is disabled and the daemon triages no posting", reason, cfg.DecisionModel())
 	return m
 }
 

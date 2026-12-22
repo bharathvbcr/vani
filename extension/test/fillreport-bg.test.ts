@@ -144,7 +144,7 @@ describe("fillReport message", () => {
   });
 
   test("an invalid report is refused before anything is asked of the Mac app", async () => {
-    for (const bad of [{ ...report, v: 2 }, { ...report, trigger: "nope" }, { ...report, rows: "x" }, { ...report, extra: 1 }, null, 7]) {
+    for (const bad of [{ ...report, v: 3 }, { ...report, trigger: "nope" }, { ...report, rows: "x" }, { ...report, extra: 1 }, null, 7]) {
       const r = await ask({ type: "fillReport", report: bad }, top);
       expect(r).toHaveProperty("error");
     }
@@ -382,15 +382,23 @@ describe("logFillReport", () => {
 
   function mac(handle: (m: Record<string, unknown>) => unknown, sess?: SessionArea | null, sessionTimeoutMs?: number, clock?: { now: () => number; modeTtlMs: number }) {
     const seen: Array<Record<string, unknown>> = [];
+    const localData: Record<string, unknown> = {};
     const store = createStore({
       transport: async m => { const msg = m as Record<string, unknown>; seen.push(msg); return handle(msg); },
-      local: { get: async () => ({}), set: async () => undefined, remove: async () => undefined },
+      local: {
+        get: async k => {
+          const keys = Array.isArray(k) ? k : [k];
+          return Object.fromEntries(keys.filter(x => x in localData).map(x => [x, localData[x]]));
+        },
+        set: async items => { Object.assign(localData, items); },
+        remove: async k => { for (const x of Array.isArray(k) ? k : [k]) delete localData[x]; },
+      },
       session: sess === undefined ? memorySession().area : sess,
       ...(sessionTimeoutMs === undefined ? {} : { sessionTimeoutMs }),
       ...(clock ?? {}),
       timeoutMs: 50,
     });
-    return { seen, store, up: () => store.storageMode() };
+    return { seen, store, localData, up: () => store.storageMode() };
   }
   const ok = (m: Record<string, unknown>): unknown => (m.op === "ping" ? { ok: true, protocol: 1, rev: 1 } : m.op === "get" ? { rev: 1, bank: { version: 1, answers: {}, settings: { captureSelfId: false, disabledHosts: [] } } } : { ok: true });
 
@@ -428,16 +436,17 @@ describe("logFillReport", () => {
     expect(m.seen.filter(x => x.op === "fillReport").map(x => (x.meta as { dropped: number }).dropped)).toEqual([0, 1, 2, 3]);
   });
 
-  test("a Mac app that never answers: resolves, never rejects, counts the drop", async () => {
+  test("a Mac app that never answers: resolves, never rejects, queues locally and drains on reconnect", async () => {
     let hang = true;
     const m = mac(x => (x.op === "fillReport" && hang ? new Promise(() => undefined) : ok(x)));
     await m.up();
     await expect(wire(m.store)).resolves.toBeUndefined();
     hang = false;
-    await m.up(); // the timeout made it re-ping
+    await m.up(); // reconnect triggers async FIFO drain of queued report
     await wire(m.store);
-    const last = m.seen.filter(x => x.op === "fillReport").at(-1)!;
-    expect((last.meta as { dropped: number }).dropped).toBe(1);
+    const sent = m.seen.filter(x => x.op === "fillReport");
+    expect(sent.length).toBeGreaterThanOrEqual(2);
+    expect((sent.at(-1)!.meta as { dropped: number }).dropped).toBe(0);
   });
 
   test("without a reachable Mac app nothing is sent", async () => {
@@ -519,6 +528,73 @@ describe("logFillReport", () => {
     await m2.up();
     await expect(wire(m2.store)).resolves.toBeUndefined();
     expect(m2.seen.filter(x => x.op === "fillReport")).toHaveLength(1);
+  });
+
+  test("offline ring buffer retains up to 50 reports with FIFO eviction, drains without duplicates on reconnect, and exports JSONL", async () => {
+    let online = false;
+    const m = mac(x => {
+      if (!online) throw new Error("Mac app offline");
+      return ok(x);
+    });
+    const mkRep = (n: number): FillReport => ({
+      ...report,
+      v: 2,
+      attemptId: `att_${n}`,
+      rows: [{ ...report.rows[0]!, reason: "filled", label: `Field ${n}` }],
+    });
+    // Queue 55 reports while offline -> ring buffer keeps the newest 50 (att_5..att_54), evicting 5.
+    for (let i = 0; i < 55; i++) {
+      await m.store.logFillReport(mkRep(i), { host: "jobs.example", topHost: "jobs.example", version: "0.1.0", build: "b1" });
+    }
+    expect(m.seen.filter(x => x.op === "fillReport")).toHaveLength(0);
+
+    const exported = await m.store.exportFillReportsJsonl();
+    expect(exported.count).toBe(50);
+    const lines = exported.jsonl.trim().split("\n").map(l => JSON.parse(l) as { source: string; report: FillReport });
+    expect(lines).toHaveLength(50);
+    expect(lines[0]!.source).toBe("browser");
+    expect(lines[0]!.report.attemptId).toBe("att_5");
+    expect(lines[49]!.report.attemptId).toBe("att_54");
+
+    // Reconnect: async FIFO drain delivers all 50 in order, carrying the 5 evicted drops on the first delivered report, then empties queue.
+    online = true;
+    await m.up();
+    await m.store.drainFillReports();
+    const sent = m.seen.filter(x => x.op === "fillReport");
+    expect(sent).toHaveLength(50);
+    expect((sent[0]!.report as FillReport).attemptId).toBe("att_5");
+    expect((sent[0]!.meta as { dropped: number }).dropped).toBe(5);
+    expect((sent[49]!.report as FillReport).attemptId).toBe("att_54");
+    expect((sent[49]!.meta as { dropped: number }).dropped).toBe(0);
+
+    // Draining again produces zero duplicates and export is now empty.
+    await m.store.drainFillReports();
+    expect(m.seen.filter(x => x.op === "fillReport")).toHaveLength(50);
+    expect((await m.store.exportFillReportsJsonl()).count).toBe(0);
+  });
+
+  test("fillReport strips forged page attemptId and attaches background-owned attemptId across follow-up events", async () => {
+    const v2Fill: FillReport = { ...report, v: 2, trigger: "fill", attemptId: "forged-by-page" };
+    const v2Step: FillReport = { ...report, v: 2, trigger: "step", attemptId: "forged-step" };
+    const v2Submit: FillReport = { ...report, v: 2, trigger: "submit", rows: [] };
+    // Without a fillRun on tab 7, forged attemptId is stripped.
+    expect(await ask({ type: "fillReport", report: v2Fill }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 1);
+    expect((reports()[0]!.report as FillReport).attemptId).toBeUndefined();
+
+    // Start a fillRun on tab 3 -> issues an opaque attemptId attached to fill, step, and submit.
+    tabsById = [{ id: 3, url: "https://jobs.example/apply" }];
+    tabReply = () => ({ filled: 1, skipped: 0, total: 1 });
+    await ask({ type: "fillRun", tabId: 3 }, {});
+    expect(await ask({ type: "fillReport", report: v2Fill }, top)).toEqual({ ok: true });
+    expect(await ask({ type: "fillReport", report: v2Step }, top)).toEqual({ ok: true });
+    expect(await ask({ type: "fillReport", report: v2Submit }, top)).toEqual({ ok: true });
+    await until(() => reports().length === 4);
+    const ids = reports().slice(1).map(r => (r.report as FillReport).attemptId);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[0]).not.toBe("forged-by-page");
+    expect(ids[1]).toBe(ids[0]);
+    expect(ids[2]).toBe(ids[0]);
   });
 });
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -28,7 +29,9 @@ const maxDraftInput = 256 << 10
 var draftInput io.Reader = os.Stdin
 
 // draftProvider builds the metered provider for a draft. Tests replace it.
-var draftProvider = func(ctx context.Context, w *wired) (llm.Provider, error) { return w.provider(ctx) }
+var draftProvider = func(ctx context.Context, w *wired) (llm.Provider, error) {
+	return w.providerFor(ctx, cmp.Or(w.workflow, config.WorkflowDraft))
+}
 
 // draftReply is the one JSON object `vani draft` writes.
 type draftReply struct {
@@ -114,12 +117,9 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 		return draft.Result{}, code, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
 		return draft.Result{}, codeConfig, err
-	}
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
-		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
@@ -128,7 +128,20 @@ func (e *env) draftOnce() (draft.Result, string, error) {
 	if err != nil {
 		return draft.Result{}, jarvisio.CodeUnavailable, fmt.Errorf("draft: %w", err)
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
+	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisContactStrings(jarvisValues)}
+	// The summary is checked after the Jarvis read, on the identity built from
+	// it, so an unreadable Jarvis reports its own code and is read once.
+	ident, err := w.ownerIdentity(ctx)
+	if err != nil {
+		return draft.Result{}, codeConfig, fmt.Errorf("draft: %w", err)
+	}
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
+		return draft.Result{}, codeConfig, err
+	}
+	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	if !draftLLM.Configured() {
+		return draft.Result{}, codeConfig, errors.New("draft: no llm provider is configured")
+	}
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return draft.Result{}, codeConfig, err
@@ -167,6 +180,10 @@ func (e *env) drafterWith(ctx context.Context, cfg config.Config, p llm.Provider
 // drafterWithIdentifying builds a drafter with a preloaded identifying-word
 // matcher so callers such as `vani suggest` share one Jarvis contact load.
 func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
+	return e.drafterWithWorkflow(ctx, cfg, config.WorkflowDraft, p, timeout, hasIdentifying)
+}
+
+func (e *env) drafterWithWorkflow(ctx context.Context, cfg config.Config, workflow string, p llm.Provider, timeout time.Duration, hasIdentifying func(string) bool) (*draft.Drafter, string, error) {
 	// Whichever way cfg was built, its note is checked before a prompt can be.
 	if err := checkMotivationNotes(cfg.MotivationNotes); err != nil {
 		return nil, codeConfig, err
@@ -187,7 +204,11 @@ func (e *env) drafterWithIdentifying(ctx context.Context, cfg config.Config, p l
 	} else {
 		fmt.Fprintln(e.stderr, "vani: draft: kb.bank and kb.rkb are not configured; drafting without knowledge-base evidence")
 	}
-	d, err := draft.New(p, draft.Config{Model: cfg.LLM.Model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying}, evidence)
+	model := cfg.ResolveLLMWorkflow(workflow).Model
+	if model == "" {
+		model = cfg.LLM.Model
+	}
+	d, err := draft.New(p, draft.Config{Model: model, TargetSummary: cfg.TargetSummary, MotivationNotes: cfg.MotivationNotes, Timeout: timeout, HasIdentifying: hasIdentifying}, evidence)
 	if err != nil {
 		return nil, codeConfig, err
 	}

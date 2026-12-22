@@ -417,4 +417,34 @@ describe("popup ARIA and keyboard accessibility", () => {
     expect(cardSrc).toContain('trackBtn.setAttribute("aria-label", `Track ${jobContext}`)');
     expect(cardSrc).toContain("openButton(document, j.url, (u, t, f) => window.open(u, t, f), jobContext)");
   });
+
+  test("updateMeter sets dynamic aria-label on .meter-bar-track, renderRelevance updates aria-valuenow, and banners announce via shared announcer", () => {
+    expect(html).toContain('id="live-announcer" class="sr-only" role="status" aria-live="polite" aria-atomic="true"');
+
+    const meterSrc = script.slice(script.indexOf("function updateMeter("), script.indexOf("interface AnswerRowElements"));
+    expect(meterSrc).toContain('document.querySelector<HTMLElement>(".meter-bar-track")');
+    expect(meterSrc).toContain('meterTrack.setAttribute(');
+    expect(meterSrc).toContain('"aria-label"');
+
+    const relSrc = script.slice(script.indexOf("function renderRelevance("), script.indexOf("let submitReady ="));
+    expect(relSrc).toContain('document.querySelector<HTMLElement>(".rel-score-bar-track")');
+    expect(relSrc).toContain('scoreTrack.setAttribute("aria-valuenow", String(clampedScore))');
+
+    const renderSrc = script.slice(script.indexOf("const browserOnly = mode === \"browser\";"), script.indexOf("const storageActions = $(\"#storage-connect-actions\");"));
+    expect(renderSrc).toContain("announce(bannerAnnouncement)");
+
+    const exportSrc = script.slice(script.indexOf('$("#export").onclick = async () =>'), script.indexOf('$("#import-btn").onclick ='));
+    expect(exportSrc).toContain("announce(warning)");
+  });
+
+  test("scanTabExtended and renderMissedChecklist fail closed on frame RPC failures and visible error banners", () => {
+    expect(script).toContain("aggregateTabAudit(r)");
+    const missedSrc = script.slice(script.indexOf("function renderMissedChecklist("), script.indexOf("function readJobFilter("));
+    expect(missedSrc).toContain("const bannerCount = audit?.errorBanners?.length ?? 0;");
+    expect(missedSrc).toContain("const failedFrames = audit?.failedFrames ?? 0;");
+    expect(missedSrc).toContain("submitReady = Boolean(audit && audit.isReadyToSubmit && audit.missedCount === 0 && bannerCount === 0 && failedFrames === 0);");
+    expect(missedSrc).toContain("did not answer; readiness is incomplete.");
+    expect(missedSrc).toContain("for (const b of audit.errorBanners ?? [])");
+
+  });
 });

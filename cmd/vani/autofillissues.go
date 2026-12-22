@@ -37,6 +37,8 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	portal := fs.String("portal", "", "only reports of this portal (workday, greenhouse, ... or other)")
 	timing := fs.Bool("timing", false, "also print how long Fill took per host")
 	all := fs.Bool("all", false, "also list issues a later capture answered (by default they are counted, not listed)")
+	inventory := fs.Bool("inventory", false, "also list the redacted v2 field inventory (including filled and has_value rows) per host")
+	attempt := fs.String("attempt", "", "inspect all events sharing this attemptId in chronological order")
 	limit := fs.Int("limit", defaultIssuesLimit, "issues and errors listed per host (the rest are counted, not hidden)")
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	if err := parse(fs, args); err != nil {
@@ -58,10 +60,16 @@ func (e *env) cmdAutofillIssues(args []string) error {
 	if err != nil {
 		return e.fillIssuesFail(*asJSON, fmt.Errorf("autofill issues: %w", err), codeRuntime)
 	}
-	res := fillissues.Aggregate(log, fillissues.Options{Host: strings.ToLower(*host), Portal: *portal, Limit: *limit, All: *all})
+	if *attempt != "" {
+		res := fillissues.InspectAttempt(log, *attempt, fillissues.Options{Host: strings.ToLower(*host), Portal: *portal, Inventory: *inventory})
+		return e.reply(*asJSON, res, nil, func() {
+			printFillAttempt(e.stdout, res)
+		})
+	}
+	res := fillissues.Aggregate(log, fillissues.Options{Host: strings.ToLower(*host), Portal: *portal, Limit: *limit, All: *all, Inventory: *inventory})
 	rep := issuesReply{Result: res, Limit: *limit}
 	return e.reply(*asJSON, rep, nil, func() {
-		printFillIssues(e.stdout, rep, *timing, *host != "" || *portal != "")
+		printFillIssues(e.stdout, rep, *timing, *inventory, *host != "" || *portal != "")
 	})
 }
 
@@ -76,7 +84,7 @@ func (e *env) fillIssuesFail(asJSON bool, err error, code string) error {
 // q quotes page text so it can never read as a line of the report or an instruction.
 func q(s string) string { return strconv.Quote(s) }
 
-func printFillIssues(w io.Writer, rep issuesReply, timing, filtered bool) {
+func printFillIssues(w io.Writer, rep issuesReply, timing, inventory, filtered bool) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
 	p("%s", fillIssuesFraming)
 	if rep.Reports == 0 {
@@ -98,12 +106,12 @@ func printFillIssues(w io.Writer, rep issuesReply, timing, filtered bool) {
 		p("")
 		p("portal %s: %d reports", q(pt.Portal), pt.Reports)
 		for _, h := range pt.Hosts {
-			printFillHost(w, h, timing)
+			printFillHost(w, h, timing, inventory)
 		}
 	}
 }
 
-func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
+func printFillHost(w io.Writer, h fillissues.Host, timing, inventory bool) {
 	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
 	p("  host %s: %d reports, last %s version %s build %s", q(h.Host), h.Reports, q(h.LastAt), q(h.LastVersion), q(h.LastBuild))
 	p("    exits: %s; triggers: %s", issueCountsLine(h.Exits), issueCountsLine(h.Triggers))
@@ -197,6 +205,76 @@ func printFillHost(w io.Writer, h fillissues.Host, timing bool) {
 		}
 		if h.ErrorsHidden > 0 {
 			p("      (%d more errors hidden by --limit)", h.ErrorsHidden)
+		}
+	}
+	if inventory {
+		p("    inventory: showing %d of %d", len(h.Inventory), h.InventoryTotal)
+		for _, ie := range h.Inventory {
+			sec := ""
+			if ie.Section != "" {
+				sec = " section=" + q(ie.Section)
+			}
+			entry := ""
+			if ie.EntryIndex != nil {
+				entry = fmt.Sprintf(" entry=%d", *ie.EntryIndex)
+			}
+			p("      %dx trigger=%s reason=%s kind=%s widget=%s cls=%s label=%s name=%s automationId=%s%s%s last=%s",
+				ie.Count, q(ie.Trigger), q(ie.Reason), q(ie.Kind), q(ie.Widget), q(ie.Cls), q(ie.Label), q(ie.Name), q(ie.AutomationID), sec, entry, q(ie.LastAt))
+		}
+	}
+}
+
+func printFillAttempt(w io.Writer, res fillissues.AttemptResult) {
+	p := func(format string, a ...any) { fmt.Fprintf(w, format+"\n", a...) }
+	p("%s", fillIssuesFraming)
+	p("attempt %s: %d matching events (%d lines, %d skipped, %d reports)", q(res.AttemptID), res.Matched, res.Lines, res.Skipped, res.Reports)
+	if res.Matched == 0 {
+		p("no events match this attemptId")
+		return
+	}
+	for i, ev := range res.Events {
+		p("")
+		p("  [%d] at=%s trigger=%s exit=%s portal=%s host=%s v=%d scan=%d filled=%d rows=%d dropped=%d",
+			i+1, q(ev.At), q(ev.Trigger), q(ev.Exit), q(ev.Portal), q(ev.Host), ev.V, ev.Scan.Fields, ev.Filled, len(ev.Rows), ev.RowsDropped)
+		if ft := ev.FrameTopology; ft != nil {
+			p("    topology: frames=%d crossOrigin=%d shadowRoots=%d", ft.Frames, ft.CrossOrigin, ft.ShadowRoots)
+		}
+		for ri, rd := range ev.RoundsDetail {
+			stop := ""
+			if rd.Stop != "" {
+				stop = " stop=" + q(rd.Stop)
+			}
+			p("    round %d: scanned=%d untried=%d filled=%d mutated=%t fillMs=%d settleMs=%d%s",
+				ri+1, rd.Scanned, rd.Untried, rd.Filled, rd.Mutated, rd.FillMs, rd.SettleMs, stop)
+		}
+		if ev.Submit != nil {
+			p("    submit: outcome=%s gate=%s confirmVia=%s", q(ev.Submit.Outcome), q(ev.Submit.Gate), q(ev.Submit.ConfirmVia))
+		}
+		if ev.Error != nil {
+			p("    error: name=%s message=%s", q(ev.Error.Name), q(ev.Error.Message))
+		}
+		for _, row := range ev.Rows {
+			extra := ""
+			if row.Round != nil {
+				extra += fmt.Sprintf(" round=%d", *row.Round)
+			}
+			if row.Section != "" {
+				extra += " section=" + q(row.Section)
+			}
+			if row.EntryIndex != nil {
+				extra += fmt.Sprintf(" entry=%d", *row.EntryIndex)
+			}
+			if row.FieldIndex != nil {
+				extra += fmt.Sprintf(" field=%d", *row.FieldIndex)
+			}
+			if row.Via != "" {
+				extra += " via=" + q(row.Via+"/"+row.Band)
+			}
+			if row.Detail != "" {
+				extra += " detail=" + q(row.Detail)
+			}
+			p("    row: reason=%s kind=%s widget=%s cls=%s label=%s name=%s automationId=%s%s",
+				q(row.Reason), q(row.Kind), q(row.Widget), q(row.Cls), q(row.Label), q(row.Name), q(row.AutomationID), extra)
 		}
 	}
 }

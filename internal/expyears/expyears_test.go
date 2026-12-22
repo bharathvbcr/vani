@@ -48,6 +48,17 @@ func TestRequired(t *testing.T) {
 		{"longevity of history ignored", "25 years of history in fintech.", 0, false},
 		{"longevity of leadership beside lower ask", "20 years of leadership in AI. 4+ years of software engineering.", 4, true},
 		{"longevity of pioneering beside lower ask", "15 years of pioneering research. 5+ years leading projects.", 5, true},
+		{"plus longevity in business beside lower ask", "20+ years in business. 5+ years of experience.", 5, true},
+		{"plus longevity serving beside lower ask", "15+ years serving enterprise teams. 5+ years working with Kubernetes.", 5, true},
+		{"plus longevity helping beside lower ask", "12+ years helping customers scale. 4+ years building APIs.", 4, true},
+		{"plus longevity strong beside lower ask", "18+ years strong! 5 yrs exp in distributed systems.", 5, true},
+		{"plus longevity of history ignored", "25+ years of history in fintech.", 0, false},
+		{"plus longevity of innovation beside lower ask", "25+ years of innovation in cloud software. 4+ years of Go.", 4, true},
+		{"plus longevity of excellence beside lower ask", "20+ years of excellence in healthcare. 5+ years of Python.", 5, true},
+		{"plus longevity of pioneering beside lower ask", "15+ years of pioneering research. 5+ years leading projects.", 5, true},
+		{"plus word longevity in business beside lower ask", "20 plus years in business. 4+ years building backend systems.", 4, true},
+		{"plus word longevity of innovation beside lower ask", "25 plus years of innovation. 5+ years of experience.", 5, true},
+		{"plain industry ask preserved", "5+ years in the industry", 5, true},
 		{"multi-requirement explicit largest wins", "3+ years leading teams; 8+ years of software engineering; 5+ years of experience with Go.", 8, true},
 		{"multi-requirement unqualified largest wins", "2+ years of Go; 6+ years of distributed systems.", 6, true},
 	} {
@@ -107,6 +118,11 @@ func TestBelowStaff(t *testing.T) {
 		{"history after a list comma is still history", "20 years of leadership, and we are now hiring engineers for platform work. 5+ years of Go.", "senior", true},
 		{"history with an abbreviation is still history", "20 years of leadership in U.S. markets. 5+ years of Go.", "senior", true},
 		{"a real sentence end still ends the clause", "20 years of leadership in AI. Experience with Go: 5+ years.", "senior", true},
+		{"plus longevity in business ignored so 5 years reads senior", "20+ years in business. 5+ years of experience in Go.", "senior", true},
+		{"plus longevity of innovation ignored so 4 years reads mid", "25+ years of innovation. Member of Technical Staff: 4+ years building backend systems.", "mid", true},
+		{"plus longevity serving ignored so 5 years reads senior", "15+ years serving enterprise teams. 5+ years working with Kubernetes.", "senior", true},
+		{"plus word longevity of excellence ignored so 4 years reads mid", "20 plus years of excellence. 4+ years developing Go services.", "mid", true},
+		{"plus longevity only keeps staff reading", "25+ years of history in fintech.", "", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := BelowStaff(tc.text)
@@ -143,8 +159,12 @@ func TestRequiredLongevityCueYieldsToExperienceAsk(t *testing.T) {
 		{"comma list runs on to its ask", "5+ years of Go; 8 years of leadership, management, or mentoring experience.", 8},
 		{"parenthetical at minimum keeps the ask before it", "5+ years of Go. You must have, at minimum, 8 years of leadership.", 8},
 		{"plus form is a requirement shape", "5+ years of Go; 8+ years of leadership in engineering teams.", 8},
+		{"plus word leadership is a requirement shape", "5+ years of Go; 8 plus years of leadership in engineering teams.", 8},
 		{"role tenure is an ask", "5+ years of Go; 8 years serving as a technical lead.", 8},
+		{"plus role tenure is an ask", "5+ years of Go; 8+ years serving as a technical lead.", 8},
 		{"range is a requirement shape", "5+ years of Go; 8-10 years serving enterprise teams as a lead.", 8},
+		{"explicit ask overrides plus serving cue", "5+ years of Go; Requires 8+ years serving enterprise customers.", 8},
+		{"experience word overrides plus helping cue", "5+ years of Go; 8+ years helping build distributed systems experience.", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got, ok := Required(tc.text); !ok || got != tc.want {

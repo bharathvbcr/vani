@@ -17,6 +17,7 @@ import (
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -43,6 +44,11 @@ type Config struct {
 	// Claude backends on different models are told apart. Empty means DefaultName;
 	// otherwise 1..MaxNameBytes of [a-z0-9_-], and not one another backend uses.
 	Name string
+	// AllowNoneOption permits incoming questions whose slots include None ("none")
+	// as an explicit option. When true, None is stripped from each slot after
+	// decide.ValidateQuestion before prompting the provider; a "none" reply still
+	// parses as decide.Abstained.
+	AllowNoneOption bool
 }
 
 // DefaultName is the backend name when Config.Name is empty.
@@ -77,11 +83,12 @@ func checkName(n string) error {
 
 // Backend asks a provider to choose among options.
 type Backend struct {
-	p       llm.Provider
-	name    string
-	model   string
-	max     int
-	timeout time.Duration
+	p               llm.Provider
+	name            string
+	model           string
+	max             int
+	timeout         time.Duration
+	allowNoneOption bool
 }
 
 var _ decide.Backend = (*Backend)(nil)
@@ -119,7 +126,14 @@ func New(p llm.Provider, cfg Config) (*Backend, error) {
 	if err := capab.Validate(llm.Request{Model: cfg.Model, MaxTokens: cfg.MaxTokens}); err != nil {
 		return nil, fmt.Errorf("llmbackend: %w", err)
 	}
-	return &Backend{p: p, name: cfg.Name, model: cfg.Model, max: cfg.MaxTokens, timeout: cfg.Timeout}, nil
+	return &Backend{
+		p:               p,
+		name:            cfg.Name,
+		model:           cfg.Model,
+		max:             cfg.MaxTokens,
+		timeout:         cfg.Timeout,
+		allowNoneOption: cfg.AllowNoneOption,
+	}, nil
 }
 
 func (b *Backend) Name() string { return b.name }
@@ -143,6 +157,14 @@ func userMessage(q decide.Question) string {
 	for _, s := range q.Slots {
 		enc, _ := json.Marshal(s.Options) // []string always marshals
 		fmt.Fprintf(&sb, "- %q: %s\n", s.Name, enc)
+		if s.Name == jdtriage.SlotDomainFit {
+			if !strings.Contains(q.Prompt, jdtriage.DomainFitPrompt) {
+				fmt.Fprintf(&sb, "  Instruction: %s\n", jdtriage.DomainFitPrompt)
+			}
+			for _, opt := range jdtriage.DomainFitOptions {
+				fmt.Fprintf(&sb, "  - %q: %s\n", opt.Value, opt.Description)
+			}
+		}
 	}
 	sb.WriteString("\n" + BeginMarker + "\n")
 	sb.WriteString(frame(q.Context))
@@ -165,18 +187,47 @@ func allSlots(name string, q decide.Question, rd decide.SlotReading) decide.Answ
 	return a
 }
 
+// stripNoneOptions enforces llmbackend's reserved "none" option rule. When
+// allowNone is false, any slot containing None is refused (ok=false). When
+// allowNone is true, None is stripped from copied slots; if stripping leaves
+// any slot with zero options, it is refused (ok=false).
+func stripNoneOptions(q decide.Question, allowNone bool) (decide.Question, bool) {
+	if !allowNone {
+		for _, s := range q.Slots {
+			if slices.Contains(s.Options, None) {
+				return decide.Question{}, false
+			}
+		}
+		return q, true
+	}
+	slots := make([]decide.Slot, len(q.Slots))
+	for i, s := range q.Slots {
+		kept := make([]string, 0, len(s.Options))
+		for _, o := range s.Options {
+			if o != None {
+				kept = append(kept, o)
+			}
+		}
+		if len(kept) == 0 {
+			return decide.Question{}, false
+		}
+		s.Options = kept
+		slots[i] = s
+	}
+	q.Slots = slots
+	return q, true
+}
+
 // Decide makes one provider turn for every slot of q.
 func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer, error) {
 	if err := decide.ValidateQuestion(q); err != nil {
 		return decide.Answer{}, err
 	}
-	for _, s := range q.Slots {
-		for _, o := range s.Options {
-			if o == None {
-				return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "option_none_reserved"}), nil
-			}
-		}
+	stripped, ok := stripNoneOptions(q, b.allowNoneOption)
+	if !ok {
+		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "option_none_reserved"}), nil
 	}
+	q = stripped
 	ctx, cancel := context.WithTimeout(ctx, b.timeout)
 	defer cancel()
 
@@ -199,6 +250,9 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 			detail = "deadline"
 		}
 		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Unavailable, Detail: detail}), err
+	}
+	if reply.Refused() {
+		return allSlots(b.name, q, decide.SlotReading{Reading: decide.Refused, Detail: "refusal"}), nil
 	}
 	ans := parse(b.name, q, reply.Text)
 	if reply.Truncated() {
@@ -252,28 +306,45 @@ const ReasoningHeadroom = 1024
 
 // Shape sets the sampling and reasoning fields of req for the provider that
 // serves req.Model, so every single-turn caller asks each provider the same way.
-// Anthropic's current models reject temperature outright (Manvi refuses the
-// request before sending) and reason on every turn, so they get the lowest
-// effort and headroom for thinking; other providers get temperature 0. The
-// headroom never lifts MaxTokens past the model's output ceiling, which Manvi
-// would refuse; a request already within it keeps at least its own budget.
+// Models that reject pinned sampling (Capability.RejectsSampling) or reason
+// (Capability.SupportsReasoning) leave Temperature unset; non-reasoning models
+// that accept sampling get temperature 0. Reasoning-capable models get their
+// lowest effort tier ("low" when listed, else the first entry in EffortLevels)
+// and ReasoningHeadroom extra tokens, never lifting MaxTokens past the model's
+// declared output ceiling; a request already over that ceiling keeps its budget
+// for Manvi to refuse.
 func Shape(p llm.Provider, req *llm.Request) {
-	c, ok := p.Capability(req.Model)
-	if ok && c.Provider == "anthropic" {
-		req.Temperature = nil
-		if c.SupportsReasoning {
-			if slices.Contains(c.EffortLevels, "low") {
-				req.Effort = "low"
-			}
-			req.MaxTokens += ReasoningHeadroom
-			if c.MaxOutputTokens > 0 {
-				req.MaxTokens = min(req.MaxTokens, max(c.MaxOutputTokens, req.MaxTokens-ReasoningHeadroom))
-			}
-		}
+	if req == nil {
 		return
 	}
-	zero := 0.0
-	req.Temperature = &zero
+	var c llm.Capability
+	var ok bool
+	if p != nil {
+		c, ok = p.Capability(req.Model)
+	}
+	if !ok {
+		zero := 0.0
+		req.Temperature = &zero
+		return
+	}
+	if c.RejectsSampling || c.SupportsReasoning {
+		req.Temperature = nil
+	} else {
+		zero := 0.0
+		req.Temperature = &zero
+	}
+	if !c.SupportsReasoning {
+		return
+	}
+	if slices.Contains(c.EffortLevels, "low") {
+		req.Effort = "low"
+	} else if len(c.EffortLevels) > 0 {
+		req.Effort = c.EffortLevels[0]
+	}
+	req.MaxTokens += ReasoningHeadroom
+	if c.MaxOutputTokens > 0 {
+		req.MaxTokens = min(req.MaxTokens, max(c.MaxOutputTokens, req.MaxTokens-ReasoningHeadroom))
+	}
 }
 
 // HighEffortRoom is the extra max_tokens ShapeHigh adds: high effort thinks
@@ -283,13 +354,16 @@ const HighEffortRoom = 3072
 
 // ShapeHigh is Shape for a turn whose judgment is the product (an answer
 // draft, the bullets a resume shows), where the decision calls run at "low":
-// an Anthropic model that reasons and lists "high" runs at "high" with
+// any reasoning-capable model that lists "high" runs at "high" with
 // HighEffortRoom more tokens, never past its output ceiling and never below
 // Shape's budget. Any other model keeps Shape's settings.
 func ShapeHigh(p llm.Provider, req *llm.Request) {
 	Shape(p, req)
+	if p == nil || req == nil {
+		return
+	}
 	c, ok := p.Capability(req.Model)
-	if !ok || c.Provider != "anthropic" || !c.SupportsReasoning || !slices.Contains(c.EffortLevels, "high") {
+	if !ok || !c.SupportsReasoning || !slices.Contains(c.EffortLevels, "high") {
 		return
 	}
 	req.Effort = "high"
@@ -367,10 +441,46 @@ func stripFence(s string) string {
 // decodes up to the end of the reply.
 const maxTrailingCandidates = 16
 
+// stripTrailingFence returns body with a trailing closed Markdown code fence
+// line removed when body ends with a ``` or ```json fence block. Earlier lines
+// (including any earlier JSON objects) are left intact so trailingObject still
+// detects ambiguous_reply.
+func stripTrailingFence(body string) string {
+	lastNL := strings.LastIndexByte(body, '\n')
+	if lastNL < 0 || strings.TrimSpace(body[lastNL+1:]) != "```" {
+		return body
+	}
+	inFence := false
+	jsonFence := false
+	for rest := body[:lastNL]; ; {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		trimmed := strings.TrimSpace(line)
+		if !inFence {
+			if strings.HasPrefix(trimmed, "```") {
+				inFence = true
+				tag := strings.TrimSpace(strings.TrimPrefix(trimmed, "```"))
+				jsonFence = tag == "" || strings.EqualFold(tag, "json")
+			}
+		} else if trimmed == "```" {
+			inFence = false
+			jsonFence = false
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	if !inFence || !jsonFence {
+		return body
+	}
+	return body[:lastNL]
+}
+
 // trailingObject finds the answer in a reply that opens with a reason: the
 // JSON object that starts at the beginning of a line and runs exactly to the
-// end of the reply. The object gets the same checks as a bare one; this only
-// skips the reason before it. why, when there is no answer:
+// end of the reply (bare or inside a single trailing Markdown code fence). The
+// object gets the same checks as a bare one; this only skips the reason before
+// it. why, when there is no answer:
 //   - "ambiguous_reply": an earlier line also opens an object that decodes
 //     (two answers; which was meant cannot be told), or there are more
 //     object-opening lines than maxTrailingCandidates, so the earlier ones
@@ -379,6 +489,7 @@ const maxTrailingCandidates = 16
 //   - "unparseable": the last object-opening line does not decode;
 //   - "not_json": no line opens an object (prose, or an object mid-line).
 func trailingObject(body string) (map[string]json.RawMessage, string) {
+	body = stripTrailingFence(body)
 	// decodeFrom decodes one object at the start of s: ok, or trailing when
 	// something follows it.
 	decodeFrom := func(s string) (o map[string]json.RawMessage, ok, trailing bool) {

@@ -1,0 +1,24 @@
+{
+  "version": 1,
+  "portal": "signin-portal",
+  "fixture": "signin-portal-2026-12.html",
+  "host": "apply.northstar-jobs.example",
+  "fields": [
+    { "step": 1, "match_name": "email", "match_label": "Email Address", "category": "personal", "expected": ["alex.sample@example.invalid"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 1, "match_name": "password", "match_label": "Password", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" },
+    { "step": 2, "match_name": "firstName", "match_label": "First Name", "category": "personal", "expected": ["Alex"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "lastName", "match_label": "Last Name", "category": "personal", "expected": ["Sample"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "phone", "match_label": "Phone Number", "category": "personal", "expected": ["+1 555-0199"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "country", "match_label": "Country", "category": "personal", "widget": "listbox", "expected": ["United States"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "resume", "match_label": "Resume / CV", "category": "file_upload", "expected": ["Alex_Sample_Resume.pdf"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "", "match_label": "Will you now or in the future require visa sponsorship?", "category": "work_authorization", "widget": "radiogroup", "expected": ["No"], "abstain": false, "personal": true, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "", "match_label": "From", "category": "standard", "widget": "split-date", "expected": ["2021-03"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "primaryLanguage", "match_label": "Which programming language do you primarily build systems in?", "category": "standard", "expected": ["Go"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "embedding" },
+    { "step": 2, "match_name": "startAvailability", "match_label": "How soon could you join our team?", "category": "standard", "expected": ["Two weeks"], "abstain": false, "personal": false, "held_out": true, "expected_stage": "rework" },
+    { "step": 2, "match_name": "arbitrationAgreement", "match_label": "Arbitration Agreement", "category": "legal", "expected": ["I agree"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "aiPolicyConsent", "match_label": "AI policy for applications", "category": "legal", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "signatureDate", "match_label": "Signature date", "category": "standard", "widget": "date", "expected": ["2099-12-20"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "privacyConsent", "match_label": "I acknowledge the candidate privacy notice", "category": "legal", "widget": "checkbox", "expected": ["Yes"], "abstain": false, "personal": false, "held_out": false, "expected_stage": "deterministic" },
+    { "step": 2, "match_name": "whyNorthstar", "match_label": "Why Northstar?", "category": "abstain", "expected": [], "abstain": true, "personal": false, "held_out": false, "expected_stage": "abstain" }
+  ]
+}

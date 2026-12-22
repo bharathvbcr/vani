@@ -263,8 +263,18 @@ func TestURLThatIsAmbiguousOrNotAPostingIsNotIdentity(t *testing.T) {
 	t.Run("claimed by two records", func(t *testing.T) {
 		l := openLedger(t)
 		a := ghJob(t, "1", "Staff Engineer", "Remote", shared)
-		b := ghJob(t, "2", "Staff Designer", "Remote", shared) // same listing: neither sees the other
-		reconcileOne(t, l, board, t0, a, b)
+		b := ghJob(t, "2", "Staff Designer", "Remote", shared)
+		// Seed two open records claiming the same URL directly (e.g. from prior
+		// runs or manual state); within a single board listing, same-board URL
+		// twins now fold immediately.
+		for _, p := range []posting.Posting{a, b} {
+			if err := l.Append(ctx, ledger.Event{
+				V: ledger.SchemaVersion, At: t0, SeenAt: t0, Key: p.Key, Status: posting.Live,
+				Posting: &p, Annotations: map[string]string{DescHashKey: p.DescriptionHash()}, Reason: "new",
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
 		c := lvJob(t, "a1", "Platform Lead", "Berlin", shared+"?utm_source=x")
 		s := reconcileOne(t, l, lvBoard, t0.Add(time.Hour), c)
 		if s.Duplicate != 0 {
@@ -556,10 +566,10 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 			})
 		}
 	})
-	// From PR #362: a job-board posting that arrives after a weakly keyed
-	// employer page with the same tuple and link does not demote that page
-	// (markWeakTwins); wrong-way repair would only reopen it.
-	t.Run("live_job_board_arriving_after_weak_employer_page_does_not_demote_it", func(t *testing.T) {
+	// A job-board posting that arrives after an employer careers page sharing
+	// its exact identity URL folds immediately onto the employer page during
+	// Reconcile (shared three-level exact-URL rank: PageEmployer > JobBoard).
+	t.Run("live_job_board_arriving_after_employer_page_folds_onto_it", func(t *testing.T) {
 		l := openLedger(t)
 		acmePageBoard := sources.Board{ATS: posting.Page, Token: "acme", Company: "Acme"}
 		pg := posting.Posting{
@@ -570,10 +580,11 @@ func TestEmployerATSBeatsNonTerminalUnprotectedJobBoard(t *testing.T) {
 		jb := dcJob(t, "100", "Staff Engineer", "Remote", sharedURL)
 		reconcileOne(t, l, acmePageBoard, t0, pg)
 		s := reconcileOne(t, l, dcBoard, t0.Add(time.Hour), jb)
-		if s.New != 1 || s.Duplicate != 0 {
-			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		if s.New != 0 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=0 Duplicate=1", s)
 		}
-		wantLive(t, l, pg.Key, jb.Key)
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
 	})
 
 	t.Run("live_job_board_arriving_after_weak_job_board_scrape_still_demotes_it", func(t *testing.T) {
@@ -981,22 +992,23 @@ func TestWeakKeyEmployerURLTwinRespectsJobBoardPrecedence(t *testing.T) {
 		}
 	}
 
-	t.Run("pg employer does not fold onto Live unprotected job-board copy (same url and tuple)", func(t *testing.T) {
+	t.Run("pg employer demotes Live unprotected job-board copy on shared url during Reconcile", func(t *testing.T) {
 		l := openLedger(t)
 		jb := dcJob(t, "100", "Staff Engineer", "Remote")
 		reconcileOne(t, l, dcBoard, t0, jb)
 
 		pg := pgJob(t, "Staff Engineer", "Remote", words("duty", 100))
 		s := reconcileOne(t, l, pageBoard, t0.Add(time.Hour), pg)
-		if s.New != 1 || s.Duplicate != 0 {
-			t.Fatalf("summary %+v, want New=1 Duplicate=0", s)
+		if s.New != 1 || s.Duplicate != 1 {
+			t.Fatalf("summary %+v, want New=1 Duplicate=1", s)
 		}
-		wantLive(t, l, pg.Key, jb.Key)
+		wantLive(t, l, pg.Key)
+		wantDuplicate(t, l, jb.Key, pg.Key)
 
-		// NearDupStage reports zero wrong-way repairs and folds the job-board copy onto pg.
+		// NearDupStage reports zero wrong-way repairs and keeps the fold intact.
 		rep := annotate(t, l, t0.Add(2*time.Hour), NearDupOptions{})
-		if rep.WrongWayRepaired != 0 {
-			t.Fatalf("report %+v, want WrongWayRepaired=0", rep)
+		if rep.WrongWayRepaired != 0 || rep.Written != 0 {
+			t.Fatalf("report %+v, want WrongWayRepaired=0 Written=0", rep)
 		}
 		wantLive(t, l, pg.Key)
 		wantDuplicate(t, l, jb.Key, pg.Key)
@@ -1135,10 +1147,12 @@ func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
 		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
 	}
+	// Its own link: two pages at one link are one posting (urlClaim).
+	const applyURL = "https://careers.acme.com/apply/12345"
 	unmarkedPG := posting.Posting{
 		Key: posting.Key("pg:careers-acme-com:unmarked"), ATS: posting.Page,
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
-		URL: sharedURL, SourceHost: "careers.acme.com", Description: "d",
+		URL: applyURL, SourceHost: "careers.acme.com", Description: "d",
 	}
 	if _, err := NewReconciler(l).Reconcile(ctx, pageBoard, []posting.Posting{markedPG, unmarkedPG}, t0); err != nil {
 		t.Fatal(err)
@@ -1149,7 +1163,7 @@ func TestMarkWeakTwinsProtectsMarkedRecord(t *testing.T) {
 	gh := posting.Posting{
 		Key: posting.Key("gh:acme:12345"), ATS: posting.Greenhouse,
 		Company: "Acme", Title: "Platform Engineer", Location: "Remote",
-		URL: sharedURL, Description: "d",
+		URL: sharedURL, ApplyURL: applyURL, Description: "d",
 	}
 	s, err := rc.Reconcile(ctx, atsBoard, []posting.Posting{gh}, t0.Add(time.Hour))
 	if err != nil {

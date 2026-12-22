@@ -5,15 +5,20 @@ import (
 	"context"
 	"errors"
 	"math"
+	"path/filepath"
 	"reflect"
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
+	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/decide"
 )
 
@@ -317,6 +322,9 @@ func TestMaxPerRunCountsSlotsAndEscalatesThePrefix(t *testing.T) {
 	if len(a1.Shadow) != 3 || len(a2.Shadow) != 0 {
 		t.Fatalf("shadows %d then %d, want 3 then 0", len(a1.Shadow), len(a2.Shadow))
 	}
+	if !a1.Uncacheable || !a2.Uncacheable {
+		t.Fatalf("cap-exhausted answers must be Uncacheable: a1=%v a2=%v", a1.Uncacheable, a2.Uncacheable)
+	}
 	if _, ok := a1.Shadow["seniority"]; ok { // the fourth slot in fixture order
 		t.Fatalf("escalated past the limit: %+v", a1.Shadow)
 	}
@@ -425,8 +433,10 @@ func TestDropPolicyIgnoresEscalatedReadings(t *testing.T) {
 	})
 }
 
-// With decide.escalate off the triager's Decider is the plain router itself,
-// not a wrapper; with it on it is the escalator over that router.
+// Stage 1 triage always uses the plain *decide.Router (never wrapped in an
+// inline escalator). With decide.escalate off w.escalator is nil; with it on
+// w.escalator is built for Stage 2 post-screening backfill with the configured
+// thresholds.
 func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	cfg := reasonsConfig(t)
 	cfg.LLM = config.LLM{Provider: "anthropic", Model: "claude-opus-5-5", InputNanoUSDPerToken: 4000, OutputNanoUSDPerToken: 20000}
@@ -435,15 +445,34 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	r, _ := runnerFor(t, cfg, t.TempDir())
+	build := func(cfg config.Config) (*wired, *pipeline.Runner) {
+		t.Helper()
+		d, err := egress.NewLoopback(5*time.Second, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := &wired{cfg: cfg, stateDir: t.TempDir(), warn: &bytes.Buffer{}}
+		r, err := w.runner(context.Background(), d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, r
+	}
+	w, r := build(cfg)
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
 		t.Fatalf("disabled: decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
 	}
+	if w.runEscalator() != nil {
+		t.Fatal("disabled: w.escalator was built")
+	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: false}
-	r, _ = runnerFor(t, cfg, t.TempDir())
+	w, r = build(cfg)
 	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
 		t.Fatal("escalate.enabled=false installed a wrapper")
+	}
+	if w.runEscalator() != nil {
+		t.Fatal("escalate.enabled=false built w.escalator")
 	}
 
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true}
@@ -454,23 +483,26 @@ func TestEscalatorIsInstalledOnlyWhenEnabled(t *testing.T) {
 	if err := cfg.Validate(); err != nil {
 		t.Fatal(err)
 	}
-	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc, ok := r.Triager.(*jdtriage.Triager).D.(*escalator)
-	if !ok {
-		t.Fatalf("enabled: decider is %T, want *escalator", r.Triager.(*jdtriage.Triager).D)
+	w, r = build(cfg)
+	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
+		t.Fatalf("enabled: Stage 1 decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
 	}
-	if _, ok := esc.primary.(*decide.Router); !ok {
-		t.Fatalf("the escalator wraps %T, want the router", esc.primary)
+	esc := w.runEscalator()
+	if esc == nil {
+		t.Fatal("enabled: w.escalator is nil")
 	}
 	if esc.belowP != config.DefaultEscalateBelowP || esc.maxRun != config.DefaultEscalateMaxPerRun {
 		t.Fatalf("defaults: below_p %v max %d", esc.belowP, esc.maxRun)
 	}
 	below, max := 0.3, 7
 	cfg.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &below, MaxPerRun: &max}
-	r, _ = runnerFor(t, cfg, t.TempDir())
-	esc = r.Triager.(*jdtriage.Triager).D.(*escalator)
-	if esc.belowP != 0.3 || esc.maxRun != 7 {
-		t.Fatalf("configured: below_p %v max %d", esc.belowP, esc.maxRun)
+	w, r = build(cfg)
+	if _, ok := r.Triager.(*jdtriage.Triager).D.(*decide.Router); !ok {
+		t.Fatalf("configured: Stage 1 decider is %T, want the plain *decide.Router", r.Triager.(*jdtriage.Triager).D)
+	}
+	esc = w.runEscalator()
+	if esc == nil || esc.belowP != 0.3 || esc.maxRun != 7 {
+		t.Fatalf("configured: esc %+v", esc)
 	}
 }
 
@@ -501,5 +533,268 @@ func TestEscalatesDomainFitAndSkipsCategory(t *testing.T) {
 	}
 	if _, hasCat := got.Shadow["category"]; hasCat {
 		t.Fatalf("category must not be escalated: %+v", got.Shadow)
+	}
+}
+
+func TestEscalatorSignalsEscalationCapped(t *testing.T) {
+	q := triageQuestion("k-cap")
+	low := map[string]float64{"role_fit": 0.1, "sponsorship": 0.1, "work_mode": 0.1, "seniority": 0.1}
+
+	// No candidates: not capped.
+	eNone, _, _ := testEscalator(t, &primaryStub{ans: primaryFor(q, nil)}, &escFake{}, 0.5, 0)
+	gotNone, err := eNone.Decide(context.Background(), q)
+	if err != nil || gotNone.EscalationCapped {
+		t.Fatalf("no candidates: err=%v capped=%v", err, gotNone.EscalationCapped)
+	}
+
+	// All candidates fit in max_per_run: not capped.
+	eFit, _, _ := testEscalator(t, &primaryStub{ans: primaryFor(q, low)}, &escFake{}, 0.5, 4)
+	gotFit, err := eFit.Decide(context.Background(), q)
+	if err != nil || gotFit.EscalationCapped || len(gotFit.Shadow) != 4 {
+		t.Fatalf("all fit: err=%v capped=%v shadows=%d", err, gotFit.EscalationCapped, len(gotFit.Shadow))
+	}
+
+	// Partial cap (3 of 4 reserved) and full exhaustion (0 of 4 reserved): both capped.
+	eCap, _, _ := testEscalator(t, &primaryStub{ans: primaryFor(q, low)}, &escFake{}, 0.5, 3)
+	a1, err := eCap.Decide(context.Background(), q)
+	if err != nil || !a1.EscalationCapped || len(a1.Shadow) != 3 {
+		t.Fatalf("partial cap: err=%v capped=%v shadows=%d", err, a1.EscalationCapped, len(a1.Shadow))
+	}
+	a2, err := eCap.Decide(context.Background(), q)
+	if err != nil || !a2.EscalationCapped || len(a2.Shadow) != 0 {
+		t.Fatalf("exhausted cap: err=%v capped=%v shadows=%d", err, a2.EscalationCapped, len(a2.Shadow))
+	}
+}
+
+func TestEscalationConfigChangeBypassesOldReadCache(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(filepath.Join(t.TempDir(), "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	board := sources.Board{ATS: posting.Greenhouse, Token: "acme"}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	mkPost := func(id string) posting.Posting {
+		k, err := posting.GreenhouseKey("acme", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key:         k,
+			ATS:         posting.Greenhouse,
+			Company:     "Acme",
+			Title:       "ML Engineer",
+			Location:    "Remote",
+			Description: "Build low-latency inference systems in Go and Python.",
+		}
+	}
+	p1, p2, p3 := mkPost("1"), mkPost("2"), mkPost("3")
+	if _, err := pipeline.Reconcile(ctx, l, board, []posting.Posting{p1, p2, p3}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	q := triageQuestion("k")
+	// role_fit is 0.3 (< 0.5), seniority is 0.65 (between 0.5 and 0.8).
+	primaryAns := primaryFor(q, map[string]float64{"role_fit": 0.3, "seniority": 0.65})
+
+	baseCfg := config.Default()
+	baseCfg.TargetSummary = "ML systems"
+	baseCfg.LLM.Provider = "anthropic"
+	baseCfg.LLM.Model = "claude-opus-5-5"
+	baseCfg.LLM.TriageModel = "claude-haiku-5-5"
+
+	runWith := func(p posting.Posting, cfg config.Config, d decide.Decider) {
+		t.Helper()
+		triager := &jdtriage.Triager{D: d, TargetSummary: cfg.TargetSummary}
+		funnel := buildFunnel(cfg, false, nil, nil)
+		if e, ok := d.(*escalator); ok {
+			funnel.Escalate = func(ctx context.Context, post posting.Posting, ans decide.Answer) decide.Answer {
+				q, err := triager.Question(post)
+				if err != nil {
+					return ans
+				}
+				return e.escalate(ctx, q, ans)
+			}
+		}
+		r := &pipeline.Runner{
+			Ledger:      l,
+			Triager:     triager,
+			SkipScoring: true,
+			SkipExplain: true,
+			Now:         func() time.Time { return t0.Add(time.Minute) },
+			Funnel:      funnel,
+		}
+		if err := r.Advance(ctx, p.Key); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Run 1: escalation off -> unescalated reading persisted in ledger.
+	pStub1 := &primaryStub{ans: primaryAns}
+	runWith(p1, baseCfg, pStub1)
+	if pStub1.calls.Load() != 1 {
+		t.Fatalf("run 1 primary calls = %d, want 1", pStub1.calls.Load())
+	}
+
+	// Run 2: enable escalation (below_p = 0.5) -> reuses primary from ReadCache
+	// (zero primary calls) and escalates role_fit via Escalate hook.
+	cfgEsc := baseCfg
+	cfgEsc.Decide.Escalate = &config.Escalate{Enabled: true}
+	pStub2 := &primaryStub{ans: primaryAns}
+	f2 := &escFake{}
+	esc2, _, _ := testEscalator(t, pStub2, f2, cfgEsc.Decide.EscalateBelowP(), 10)
+	runWith(p2, cfgEsc, esc2)
+	if pStub2.calls.Load() != 0 || f2.calls.Load() != 1 {
+		t.Fatalf("run 2: primary=%d escalate=%d, want 0, 1 (primary must reuse ReadCache after enabling escalation)", pStub2.calls.Load(), f2.calls.Load())
+	}
+	r2, ok := l.Get(p2.Key)
+	if !ok || r2.Annotations[pipeline.AnnTriageInheritedFrom] != string(p1.Key) {
+		t.Fatalf("run 2 did not inherit primary from p1: %v", r2.Annotations)
+	}
+	if r2.Annotations["triage.role_fit.shadow_backend"] != escalateName || r2.Annotations["triage.seniority.shadow_backend"] != "" {
+		t.Fatalf("run 2 shadows unexpected: %v", r2.Annotations)
+	}
+
+	// Run 3: raise below_p to 0.8 -> reuses primary from ReadCache (zero primary
+	// calls) and escalates newly eligible slots.
+	higherP := 0.8
+	cfgHigher := baseCfg
+	cfgHigher.Decide.Escalate = &config.Escalate{Enabled: true, BelowP: &higherP}
+	pStub3 := &primaryStub{ans: primaryAns}
+	f3 := &escFake{}
+	esc3, _, _ := testEscalator(t, pStub3, f3, cfgHigher.Decide.EscalateBelowP(), 10)
+	runWith(p3, cfgHigher, esc3)
+	if pStub3.calls.Load() != 0 || f3.calls.Load() != 1 {
+		t.Fatalf("run 3: primary=%d escalate=%d, want 0, 1 (primary must reuse ReadCache after raising below_p)", pStub3.calls.Load(), f3.calls.Load())
+	}
+	r3, ok := l.Get(p3.Key)
+	if !ok || r3.Annotations["triage.seniority.shadow_backend"] != escalateName {
+		t.Fatalf("run 3 did not escalate seniority under raised below_p: %v", r3.Annotations)
+	}
+}
+
+func TestEscalationCapExhaustionNeverPoisonsReadCache(t *testing.T) {
+	ctx := context.Background()
+	l, err := ledger.Open(filepath.Join(t.TempDir(), "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	board := sources.Board{ATS: posting.Greenhouse, Token: "acme"}
+	t0 := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	mkPost := func(id string) posting.Posting {
+		k, err := posting.GreenhouseKey("acme", id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return posting.Posting{
+			Key:         k,
+			ATS:         posting.Greenhouse,
+			Company:     "Acme",
+			Title:       "ML Engineer",
+			Location:    "Remote",
+			Description: "Build low-latency inference systems in Go and Python.",
+		}
+	}
+	p1, p2, p3, p4 := mkPost("1"), mkPost("2"), mkPost("3"), mkPost("4")
+	if _, err := pipeline.Reconcile(ctx, l, board, []posting.Posting{p1, p2, p3, p4}, t0); err != nil {
+		t.Fatal(err)
+	}
+
+	q := triageQuestion("k")
+	primaryAns := primaryFor(q, map[string]float64{"role_fit": 0.3})
+
+	cfg := config.Default()
+	cfg.TargetSummary = "ML systems"
+	cfg.LLM.Provider = "anthropic"
+	cfg.LLM.Model = "claude-opus-5-5"
+	cfg.LLM.TriageModel = "claude-haiku-5-5"
+	cfg.Decide.Escalate = &config.Escalate{Enabled: true}
+	modelID := triageModelID(cfg)
+
+	// Run 1: max_per_run = 0 -> both p1 and p2 are cap-suppressed; p2 must NOT inherit p1 in-run.
+	pStub1 := &primaryStub{ans: primaryAns}
+	f1 := &escFake{}
+	esc1, _, _ := testEscalator(t, pStub1, f1, cfg.Decide.EscalateBelowP(), 0)
+	r1 := &pipeline.Runner{
+		Ledger:      l,
+		Triager:     &jdtriage.Triager{D: esc1, TargetSummary: cfg.TargetSummary},
+		SkipScoring: true,
+		SkipExplain: true,
+		Now:         func() time.Time { return t0.Add(time.Minute) },
+		Funnel:      pipeline.Funnel{Cache: pipeline.NewReadCache(), ModelID: modelID},
+	}
+	for _, k := range []posting.Key{p1.Key, p2.Key} {
+		if err := r1.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if pStub1.calls.Load() != 2 || f1.calls.Load() != 0 {
+		t.Fatalf("run 1: primary=%d escalate=%d, want 2, 0", pStub1.calls.Load(), f1.calls.Load())
+	}
+	for _, k := range []posting.Key{p1.Key, p2.Key} {
+		rec, _ := l.Get(k)
+		if rec.Annotations[ledger.AnnTriageEscalationCapped] != "true" {
+			t.Fatalf("%s missing %s annotation: %v", k, ledger.AnnTriageEscalationCapped, rec.Annotations)
+		}
+		if rec.Annotations[pipeline.AnnTriageInheritedFrom] != "" {
+			t.Fatalf("%s unexpectedly inherited: %v", k, rec.Annotations)
+		}
+	}
+
+	// Run 2: fresh ReadCache seeded from ledger, now with max_per_run = 10 ->
+	// ReadCache.seed must skip capped p1/p2 so p3 runs live escalation.
+	pStub2 := &primaryStub{ans: primaryAns}
+	f2 := &escFake{}
+	esc2, _, _ := testEscalator(t, pStub2, f2, cfg.Decide.EscalateBelowP(), 10)
+	r2 := &pipeline.Runner{
+		Ledger:      l,
+		Triager:     &jdtriage.Triager{D: esc2, TargetSummary: cfg.TargetSummary},
+		SkipScoring: true,
+		SkipExplain: true,
+		Now:         func() time.Time { return t0.Add(2 * time.Minute) },
+		Funnel:      pipeline.Funnel{Cache: pipeline.NewReadCache(), ModelID: modelID},
+	}
+	if err := r2.Advance(ctx, p3.Key); err != nil {
+		t.Fatal(err)
+	}
+	if pStub2.calls.Load() != 1 || f2.calls.Load() != 1 {
+		t.Fatalf("run 2: primary=%d escalate=%d, want 1, 1 (seed must skip capped records)", pStub2.calls.Load(), f2.calls.Load())
+	}
+	rec3, _ := l.Get(p3.Key)
+	if rec3.Annotations[ledger.AnnTriageEscalationCapped] != "" || rec3.Annotations["triage.role_fit.shadow_backend"] != escalateName {
+		t.Fatalf("run 2 record unexpected: %v", rec3.Annotations)
+	}
+
+	// Run 3: fresh ReadCache seeded from ledger -> p4 inherits the clean escalated reading from p3.
+	pStub3 := &primaryStub{ans: primaryAns}
+	f3 := &escFake{}
+	esc3, _, _ := testEscalator(t, pStub3, f3, cfg.Decide.EscalateBelowP(), 10)
+	r3 := &pipeline.Runner{
+		Ledger:      l,
+		Triager:     &jdtriage.Triager{D: esc3, TargetSummary: cfg.TargetSummary},
+		SkipScoring: true,
+		SkipExplain: true,
+		Now:         func() time.Time { return t0.Add(3 * time.Minute) },
+		Funnel: pipeline.Funnel{
+			Cache:           pipeline.NewReadCache(),
+			ModelID:         modelID,
+			EscalateEnabled: true,
+			EscalateBelowP:  cfg.Decide.EscalateBelowP(),
+			EscalateModel:   esc3.model,
+		},
+	}
+	if err := r3.Advance(ctx, p4.Key); err != nil {
+		t.Fatal(err)
+	}
+	if pStub3.calls.Load() != 0 || f3.calls.Load() != 0 {
+		t.Fatalf("run 3: primary=%d escalate=%d, want 0, 0 (should inherit from p3)", pStub3.calls.Load(), f3.calls.Load())
+	}
+	rec4, _ := l.Get(p4.Key)
+	if rec4.Annotations[pipeline.AnnTriageInheritedFrom] != string(p3.Key) || rec4.Annotations["triage.role_fit.shadow_backend"] != escalateName {
+		t.Fatalf("run 3 did not inherit escalated reading from p3: %v", rec4.Annotations)
 	}
 }

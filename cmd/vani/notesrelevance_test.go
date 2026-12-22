@@ -13,6 +13,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/marks"
+	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
@@ -42,17 +43,21 @@ func TestNotesRelevanceIsTheRankingsRelevance(t *testing.T) {
 	}
 	for _, r := range recs {
 		want := jobinsight.Score(jobinsight.InputsFor(r, in.rc))
-		got, ok := rel(r)
-		if got != want.Relevance || ok != (want.RelevanceKnown > 0) {
-			t.Errorf("%s: gate reads %v %v, ranking says %v known %v", r.Key, got, ok, want.Relevance, want.RelevanceKnown)
+		got, kind := rel(r)
+		wantKind := pipeline.RelevanceNoSignals
+		if want.RelevanceKnown > 0 {
+			wantKind = pipeline.RelevanceKnown
+		}
+		if got != want.Relevance || kind != wantKind {
+			t.Errorf("%s: gate reads %v %v, ranking says %v known %v", r.Key, got, kind, want.Relevance, want.RelevanceKnown)
 		}
 	}
-	if _, ok := rel(recs[1]); !ok {
+	if _, kind := rel(recs[1]); kind != pipeline.RelevanceKnown {
 		t.Error("coverage 0 alone made relevance unknown")
 	}
 	bare := notesRelevance(config.Default(), t.TempDir(), func() []ledger.Record { return recs }, func(string, ...any) {}) // no target summary
-	if _, ok := bare(recs[2]); ok {
-		t.Error("a posting nothing is known about has a relevance")
+	if _, kind := bare(recs[2]); kind != pipeline.RelevanceNoSignals {
+		t.Errorf("a posting nothing is known about: got kind %v, want RelevanceNoSignals", kind)
 	}
 	hi, _ := rel(recs[0])
 	lo, _ := rel(recs[1])
@@ -133,9 +138,13 @@ func TestNotesRelevanceAppliesFittedWeightsAndMarks(t *testing.T) {
 	}
 	for _, r := range []ledger.Record{covHigh, fitHigh} {
 		want := in.rc.ScoreOf(r)
-		got, ok := rel(r)
-		if got != want.Relevance || ok != (want.RelevanceKnown > 0) {
-			t.Errorf("%s: notesRelevance=%v (%v), want RankContext.ScoreOf=%v (known=%v)", r.Key, got, ok, want.Relevance, want.RelevanceKnown)
+		got, kind := rel(r)
+		wantKind := pipeline.RelevanceNoSignals
+		if want.RelevanceKnown > 0 {
+			wantKind = pipeline.RelevanceKnown
+		}
+		if got != want.Relevance || kind != wantKind {
+			t.Errorf("%s: notesRelevance=%v (%v), want RankContext.ScoreOf=%v (known=%v)", r.Key, got, kind, want.Relevance, want.RelevanceKnown)
 		}
 	}
 	// Verify fitted weights + marks actually moved relevance away from DefaultWeights/nil marks.
@@ -166,9 +175,9 @@ func TestNotesRelevanceUnreadableMarksFailsOpenWithWarning(t *testing.T) {
 	rel := notesRelevance(cfg, stateDir, func() []ledger.Record { return []ledger.Record{r} }, func(f string, a ...any) {
 		warns = append(warns, fmt.Sprintf(f, a...))
 	})
-	got, ok := rel(r)
-	if !ok || got <= 0 {
-		t.Fatalf("unreadable marks should fail open with valid relevance, got %.1f (%v)", got, ok)
+	got, kind := rel(r)
+	if kind != pipeline.RelevanceKnown || got <= 0 {
+		t.Fatalf("unreadable marks should fail open with valid relevance, got %.1f (%v)", got, kind)
 	}
 	if len(warns) == 0 || !strings.Contains(warns[0], "marks unreadable") {
 		t.Errorf("expected marks unreadable warning, got %v", warns)

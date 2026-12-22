@@ -1,7 +1,8 @@
-// Guardrail preventing .github/workflows/extension-ci.yml trigger drift:
+// Guardrail preventing extension-ci trigger drift (.github/workflows/extension-ci.yml, and the pull_request
+// paths ci-gate calls it for, .github/ci-paths.json "extension_ci"):
 // 1. main pushes must run unfiltered, nightly schedule must exist, and cancel-in-progress must apply only to PRs.
-// 2. Every non-extension/ repository file read or imported by extension/test/*.test.ts must match on.pull_request.paths.
-// 3. Every local Go package returned by `go list` for ./cmd/autofill-eval must match on.pull_request.paths.
+// 2. Every non-extension/ repository file read or imported by extension/test/*.test.ts must match those paths.
+// 3. Every local Go package returned by `go list` for ./cmd/autofill-eval must match those paths.
 import { describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -15,7 +16,7 @@ const WORKFLOW_PATH = join(REPO_ROOT, WORKFLOW_REL);
 interface ParsedWorkflow {
   pushHasPaths: boolean;
   pushBranches: string[];
-  prPaths: string[];
+  hasPullRequestTrigger: boolean;
   scheduleCrons: string[];
   cancelInProgress: string;
 }
@@ -36,7 +37,7 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
   let onSubKey = "";
   let pushHasPaths = false;
   const pushBranches: string[] = [];
-  const prPaths: string[] = [];
+  let hasPullRequestTrigger = false;
   const scheduleCrons: string[] = [];
   let cancelInProgress = "";
 
@@ -63,6 +64,7 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
     if (indent === 2) {
       onEvent = trimmed.split(":")[0] ?? "";
       onSubKey = "";
+      if (onEvent === "pull_request") hasPullRequestTrigger = true;
       continue;
     }
 
@@ -91,11 +93,10 @@ function parseWorkflow(yaml: string): ParsedWorkflow {
       const val = unquoteYamlScalar(trimmed.slice(2));
       if (!val) continue;
       if (onEvent === "push" && onSubKey === "branches") pushBranches.push(val);
-      if (onEvent === "pull_request" && onSubKey === "paths") prPaths.push(val);
     }
   }
 
-  return { pushHasPaths, pushBranches, prPaths, scheduleCrons, cancelInProgress };
+  return { pushHasPaths, pushBranches, hasPullRequestTrigger, scheduleCrons, cancelInProgress };
 }
 
 /** Compile a GitHub Actions `paths` glob pattern to a RegExp. */
@@ -232,7 +233,7 @@ function discoverAutofillEvalLocalGoPackages(): string[] {
       cwd: REPO_ROOT,
       encoding: "utf8",
       timeout: 30_000,
-      env: { ...process.env, GOPROXY: "off" },
+      env: { ...process.env, GOPROXY: "off", GOWORK: "off" },
     },
   );
   if (listed.error) throw listed.error;
@@ -264,13 +265,16 @@ function discoverAutofillEvalLocalGoPackages(): string[] {
 
 describe("extension-ci.yml trigger and path drift guardrails", () => {
   const workflow = parseWorkflow(readFileSync(WORKFLOW_PATH, "utf8"));
+  const table = JSON.parse(readFileSync(join(REPO_ROOT, ".github/ci-paths.json"), "utf8")) as { extension_ci: string[] };
+  const prPaths = table.extension_ci;
 
   test("main pushes are unfiltered, nightly schedule exists, and concurrency cancels only pull requests", () => {
     expect(workflow.pushBranches).toContain("main");
     expect(workflow.pushHasPaths).toBe(false);
     expect(workflow.scheduleCrons.length).toBeGreaterThanOrEqual(1);
     expect(workflow.cancelInProgress).toBe("${{ github.event_name == 'pull_request' }}");
-    expect(workflow.prPaths.length).toBeGreaterThan(0);
+    expect(workflow.hasPullRequestTrigger).toBe(false);
+    expect(prPaths.length).toBeGreaterThan(0);
 
     for (const required of [
       "go.mod",
@@ -281,11 +285,11 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
       "scripts/deps.lock",
       WORKFLOW_REL,
     ]) {
-      expect(matchesWorkflowPaths(required, workflow.prPaths), `missing PR path coverage for ${required}`).toBe(true);
+      expect(matchesWorkflowPaths(required, prPaths), `missing PR path coverage for ${required}`).toBe(true);
     }
   });
 
-  test("every non-extension/ repository file read by extension/test/*.test.ts matches on.pull_request.paths", () => {
+  test("every non-extension/ repository file read by extension/test/*.test.ts matches the pull request paths", () => {
     const reads = discoverExternalTestReads();
     // Sanity sentinels so a broken extractor cannot silently pass.
     for (const sentinel of [
@@ -301,14 +305,14 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
 
     const unguarded: Array<{ file: string; tests: string[] }> = [];
     for (const [file, tests] of reads.entries()) {
-      if (!matchesWorkflowPaths(file, workflow.prPaths)) {
+      if (!matchesWorkflowPaths(file, prPaths)) {
         unguarded.push({ file, tests });
       }
     }
     expect(unguarded).toEqual([]);
   });
 
-  test("every local Go package returned by go list for ./cmd/autofill-eval matches on.pull_request.paths", () => {
+  test("every local Go package returned by go list for ./cmd/autofill-eval matches the pull request paths", () => {
     const localPkgs = discoverAutofillEvalLocalGoPackages();
     expect(localPkgs.length).toBeGreaterThanOrEqual(30);
     expect(localPkgs).toContain("cmd/autofill-eval");
@@ -317,7 +321,7 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
     const unguarded: string[] = [];
     for (const pkgDir of localPkgs) {
       const sampleFile = pkgDir === "." ? "main.go" : `${pkgDir}/pkg.go`;
-      if (!matchesWorkflowPaths(sampleFile, workflow.prPaths)) {
+      if (!matchesWorkflowPaths(sampleFile, prPaths)) {
         unguarded.push(pkgDir);
       }
     }
@@ -325,10 +329,10 @@ describe("extension-ci.yml trigger and path drift guardrails", () => {
   });
 
   test("glob matcher detects missing watched paths when an entry is removed", () => {
-    const withoutBundle = workflow.prPaths.filter(p => p !== "macos/scripts/bundle.sh");
+    const withoutBundle = prPaths.filter(p => p !== "macos/scripts/bundle.sh");
     expect(matchesWorkflowPaths("macos/scripts/bundle.sh", withoutBundle)).toBe(false);
 
-    const withoutInternal = workflow.prPaths.filter(p => p !== "internal/**");
+    const withoutInternal = prPaths.filter(p => p !== "internal/**");
     expect(matchesWorkflowPaths("internal/decide/llmbackend/scrub.go", withoutInternal)).toBe(false);
 
     expect(matchesWorkflowPaths("internal/a/b/c.go", ["internal/**"])).toBe(true);

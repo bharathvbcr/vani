@@ -17,6 +17,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/contacts"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
+	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/kbmatch"
 	"github.com/bharathvbcr/Vani/internal/jobcategory"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
@@ -224,24 +225,52 @@ func TestEveryQuestionFitsEachProvidersLimits(t *testing.T) {
 	}
 }
 
-// The Mac app reads each provider's key from the same Keychain item and hands
-// it over in the same variable vani reads first (Drafting.swift's
-// Keychain/ModelKeyRoute); a rename on one side alone would launch every vani
-// keyless.
+// The Mac app reads each provider's key from the same Keychain item
+// (Drafting.swift's Keychain) and routes its environment variable through
+// `vani config models` (ModelSwitch.swift's decisionKeyRoute); a rename on
+// either side alone would launch every vani keyless.
 func TestSwiftKeyRoutesMatchTheProviderTable(t *testing.T) {
-	src, err := os.ReadFile("../../macos/Sources/VaniApplyKit/Drafting.swift")
+	draftingSrc, err := os.ReadFile("../../macos/Sources/VaniApplyKit/Drafting.swift")
 	if err != nil {
 		t.Fatalf("the Swift launcher could not be read, so the routes were not compared: %v", err)
 	}
-	for _, p := range config.DecisionProviders() {
-		env := "OPENROUTER_API_KEY"
-		if len(p.KeyEnvs) > 0 {
-			env = p.KeyEnvs[0]
+	modelSwitchSrc, err := os.ReadFile("../../macos/Sources/VaniApplyKit/ModelSwitch.swift")
+	if err != nil {
+		t.Fatalf("ModelSwitch.swift could not be read, so the routes were not compared: %v", err)
+	}
+	for _, want := range []string{`"keychain_service"`, `"key_envs"`, "decisionKeyRoute", `"OPENROUTER_API_KEY"`} {
+		if !strings.Contains(string(modelSwitchSrc), want) {
+			t.Errorf("ModelSwitch.swift does not name %s", want)
 		}
-		for _, want := range []string{`"` + p.KeychainService + `"`, `"` + env + `"`} {
-			if !strings.Contains(string(src), want) {
-				t.Errorf("%s: Drafting.swift does not name %s", p.ID, want)
-			}
+	}
+	if !strings.Contains(string(draftingSrc), "decisionKeyRoute") {
+		t.Errorf("Drafting.swift does not route decision keys via decisionKeyRoute")
+	}
+
+	reply := modelsOf(config.Default())
+	byID := make(map[string]decisionChoice, len(reply.Decision.Choices))
+	for _, c := range reply.Decision.Choices {
+		byID[c.ID] = c
+	}
+	for _, p := range config.DecisionProviders() {
+		service := `"` + p.KeychainService + `"`
+		if !strings.Contains(string(draftingSrc), service) {
+			t.Errorf("%s: Drafting.swift does not name %s", p.ID, service)
+		}
+		choice, ok := byID[p.ID]
+		if !ok {
+			t.Errorf("%s: missing from modelsOf decision choices", p.ID)
+			continue
+		}
+		if choice.KeychainService != p.KeychainService {
+			t.Errorf("%s: modelsOf keychain_service = %q, want %q", p.ID, choice.KeychainService, p.KeychainService)
+		}
+		wantEnv := "OPENROUTER_API_KEY"
+		if len(p.KeyEnvs) > 0 {
+			wantEnv = p.KeyEnvs[0]
+		}
+		if len(choice.KeyEnvs) == 0 || choice.KeyEnvs[0] != wantEnv {
+			t.Errorf("%s: modelsOf key_envs = %v, want first %q", p.ID, choice.KeyEnvs, wantEnv)
 		}
 	}
 }
@@ -304,5 +333,34 @@ func TestTriageInstructionsPerProvider(t *testing.T) {
 			t.Errorf("slot %s sent %q", name, qq.Instructions)
 		}
 		asked[qq.Instructions] = true
+	}
+}
+
+func TestTriageInstructionsDrivenByCapabilityFlag(t *testing.T) {
+	if got := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: true}, false); got != nil {
+		t.Errorf("CombinedTriagePrompt=true: got %v, want nil", got)
+	}
+	if got := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: true}, true); got != nil {
+		t.Errorf("CombinedTriagePrompt=true with DomainFit: got %v, want nil", got)
+	}
+	perSlot := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: false}, false)
+	if len(perSlot) == 0 {
+		t.Fatal("CombinedTriagePrompt=false: expected per-slot instructions")
+	}
+	if _, hasDF := perSlot[jdtriage.SlotDomainFit]; hasDF {
+		t.Errorf("DomainFit=false unexpectedly included %q", jdtriage.SlotDomainFit)
+	}
+	perSlotDF := triageInstructionsFor(config.DecisionProvider{ID: "custom", CombinedTriagePrompt: false}, true)
+	if perSlotDF[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
+		t.Errorf("DomainFit=true missing domain_fit prompt: %v", perSlotDF)
+	}
+	// Verify OpenRouter's table row has CombinedTriagePrompt set and SubQ/Gemini do not.
+	if p, ok := config.LookupDecisionProvider(config.DecisionOpenRouter); !ok || !p.CombinedTriagePrompt {
+		t.Errorf("OpenRouter CombinedTriagePrompt = %v (ok=%v), want true", p.CombinedTriagePrompt, ok)
+	}
+	for _, id := range []string{config.DecisionSubQ, config.DecisionGemini} {
+		if p, ok := config.LookupDecisionProvider(id); !ok || p.CombinedTriagePrompt {
+			t.Errorf("%s CombinedTriagePrompt = %v (ok=%v), want false", id, p.CombinedTriagePrompt, ok)
+		}
 	}
 }

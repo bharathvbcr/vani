@@ -1,0 +1,95 @@
+# Unified required status check (`ci-gate`) for pull requests.
+# Evaluates changed paths once on ubuntu-latest, invokes only affected reusable workflows
+# (skipping macos-swift-ci when no macos/** or bootstrap/test files change), and publishes
+# one final `ci-gate` summary job for branch protection / repository rulesets.
+name: ci-gate
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      extension_ci: ${{ steps.filter.outputs.extension_ci }}
+      fresh_install: ${{ steps.filter.outputs.fresh_install }}
+      go_quality: ${{ steps.filter.outputs.go_quality }}
+      macos_swift_ci: ${{ steps.filter.outputs.macos_swift_ci }}
+      security: ${{ steps.filter.outputs.security }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify path filter self-tests
+        run: node --test scripts/ci-gate-paths.test.mjs
+
+      - name: Evaluate changed paths
+        id: filter
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            echo "Could not determine the pull request base SHA" >&2
+            exit 1
+          fi
+          node scripts/ci-gate-paths.mjs --base "$BASE_SHA" --github-output "$GITHUB_OUTPUT"
+
+  # Caller ids carry a call- prefix: a skipped caller reports success under its own id, which must never
+  # match the name of a check that used to be required (fresh-install, macos-swift-ci, ...).
+  call-extension-ci:
+    needs: changes
+    if: needs.changes.outputs.extension_ci == 'true'
+    uses: ./.github/workflows/extension-ci.yml
+
+  call-fresh-install:
+    needs: changes
+    if: needs.changes.outputs.fresh_install == 'true'
+    uses: ./.github/workflows/fresh-install.yml
+
+  call-go-quality:
+    needs: changes
+    if: needs.changes.outputs.go_quality == 'true'
+    uses: ./.github/workflows/go-quality.yml
+
+  call-macos-swift-ci:
+    needs: changes
+    if: needs.changes.outputs.macos_swift_ci == 'true'
+    uses: ./.github/workflows/macos-swift-ci.yml
+
+  call-security:
+    needs: changes
+    if: needs.changes.outputs.security == 'true'
+    uses: ./.github/workflows/security.yml
+
+  ci-gate:
+    name: ci-gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - changes
+      - call-extension-ci
+      - call-fresh-install
+      - call-go-quality
+      - call-macos-swift-ci
+      - call-security
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Evaluate CI gate results
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: node scripts/ci-gate-verdict.mjs

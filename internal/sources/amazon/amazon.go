@@ -102,12 +102,14 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 	seen := s.now()
 	var out []posting.Posting
 	keys := map[posting.Key]bool{}
+	short := 0
 	rows := srcutil.NewRows(ctx, b, 0)
 	for _, term := range terms {
-		jobs, err := s.search(ctx, term, b.Filters)
+		jobs, missed, err := s.search(ctx, term, b.Filters)
 		if err != nil {
 			return nil, fmt.Errorf("amazon %q: search %q: %w", b.Token, term, err)
 		}
+		short += missed
 		rows.Add(len(jobs))
 		for _, r := range jobs {
 			if r.Err != nil {
@@ -134,11 +136,18 @@ func (s *source) List(ctx context.Context, b sources.Board) ([]posting.Posting, 
 				b.Token, srcutil.ErrTooManyPostings, MaxPostings)
 		}
 	}
+	if short > 0 {
+		rows.Hold(short, shortfallWhy)
+	}
 	if err := rows.Done(); err != nil {
 		return nil, fmt.Errorf("amazon %q: %w", b.Token, err)
 	}
 	return out, nil
 }
+
+// shortfallWhy is the shortfall's reason when pagination ends within
+// ApproxShortfall or drops shifted cross-page repeats.
+const shortfallWhy = "the listing shifted or ended short within the approximate-count allowance; stored postings are held"
 
 func pageURL(term string, filters map[string][]string, offset int) string {
 	q := url.Values{}
@@ -153,37 +162,38 @@ func pageURL(term string, filters map[string][]string, offset int) string {
 	return searchURL + "?" + q.Encode()
 }
 
-// search pages one term to its hit count. hits over the cap fails before any
-// paging; a page that adds nothing before the count is reached is ErrShape.
-func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], error) {
+// search pages one term to its hit count using srcutil.ApproxPager. hits over
+// the cap fails before any paging; empty or zero-growth final pages within
+// ApproxShortfall finish cleanly and return the tolerated shortfall count.
+func (s *source) search(ctx context.Context, term string, filters map[string][]string) ([]srcutil.DecodedRow[job], int, error) {
 	var out []srcutil.DecodedRow[job]
 	ids := map[string]bool{}
-	hits := -1
-	for page := 0; page < maxPages; page++ {
+	pager := srcutil.ApproxPager{Limit: MaxPostings}
+	repeats := 0
+	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		var resp response
 		if err := srcutil.GetJSON(ctx, s.d, pageURL(term, filters, len(out)), &resp); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if resp.Error != nil && strings.TrimSpace(*resp.Error) != "" {
-			return nil, fmt.Errorf("%w: error %q", ErrShape, *resp.Error)
+			return nil, 0, fmt.Errorf("%w: error %q", ErrShape, *resp.Error)
 		}
 		if resp.Hits == nil || *resp.Hits < 0 || resp.Jobs == nil && *resp.Hits > 0 {
-			return nil, fmt.Errorf("%w: no hits count or jobs list", ErrShape)
+			return nil, 0, fmt.Errorf("%w: no hits count or jobs list", ErrShape)
 		}
-		if hits < 0 {
-			hits = *resp.Hits
-			if hits > MaxPostings {
-				return nil, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the normalized_country_code[]/category[] filters",
-					srcutil.ErrTooManyPostings, hits, MaxPostings)
-			}
+		hits := *resp.Hits
+		if hits > MaxPostings {
+			return nil, 0, fmt.Errorf("%w: search matches %d postings, over the %d limit; use a narrower term or the normalized_country_code[]/category[] filters",
+				srcutil.ErrTooManyPostings, hits, MaxPostings)
 		}
 		added := 0
 		for _, j := range resp.Jobs {
 			if j.Err == nil {
 				if ids[j.Value.IDIcims] {
+					repeats++
 					continue // paging shifted under a changing listing
 				}
 				ids[j.Value.IDIcims] = true
@@ -191,20 +201,23 @@ func (s *source) search(ctx context.Context, term string, filters map[string][]s
 			out = append(out, j)
 			added++
 		}
-		if page == 0 {
-			// A page cannot list more jobs than the search matches.
-			if err := srcutil.TotalCoversRows(hits, len(out)); err != nil {
-				return nil, fmt.Errorf("%w: %w", ErrShape, err)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   hits,
+			RawRows: len(resp.Jobs),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return nil, 0, fmt.Errorf("%w; use a narrower term or the normalized_country_code[]/category[] filters", err)
 			}
+			return nil, 0, fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		if len(out) >= hits {
-			return out, nil
-		}
-		if added == 0 {
-			return nil, fmt.Errorf("%w: page at offset %d added nothing with %d of %d read", ErrShape, len(out), len(out), hits)
+		if dec == srcutil.PageDone {
+			return out, max(repeats, pager.Tolerated()), nil
 		}
 	}
-	return nil, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
+	return nil, 0, fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)
 }
 
 func (j job) posting(b sources.Board, seen time.Time) (posting.Posting, error) {

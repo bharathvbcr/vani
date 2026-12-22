@@ -40,6 +40,7 @@ func badRowCases() []badRowCase {
 	av := avatureFake()
 	rp := ripplingFake()
 	tb := talentbrewFake()
+	sf := successfactorsFake()
 	ic := icimsFake()
 	jh := jazzhrFake()
 
@@ -295,6 +296,13 @@ func badRowCases() []badRowCase {
 				loc := fmt.Sprintf("https://jobs.intuit.com/job/mountain-view/role-%d/27595/%d", i, 102000000000+i)
 				return ok(fmt.Sprintf(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"not-a-date","description":"<p>d</p>","url":%q}</script></head></html>`, loc))
 			}),
+		},
+		{
+			name: "successfactors", ats: posting.SuccessFactors,
+			build: fromFake(sf, func(i int) srctest.Reply {
+				return ok(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"","datePosted":"not-a-date","description":"<p>d</p>"}</script></head></html>`)
+			}),
+			transportFail: transportFromFake(sf),
 		},
 		{
 			name: "icims", ats: posting.ICIMS,

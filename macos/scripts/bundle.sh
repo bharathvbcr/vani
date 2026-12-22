@@ -88,6 +88,7 @@ render_team() {
   sed "s/HAUHVD8M37/$TEAM_ID/g" "$1" > "$2"
 }
 render_team "$MACOS/Support/Extension.entitlements" "$ENT/Extension.entitlements"
+render_team "$MACOS/Support/Extension-MAS.entitlements" "$ENT/Extension-MAS.entitlements"
 render_team "$MACOS/Support/Group.entitlements" "$ENT/Group.entitlements"
 render_team "$MACOS/Support/Group-MAS.entitlements" "$ENT/Group-MAS.entitlements"
 cp "$MACOS/Support/Helper-Inherit.entitlements" "$ENT/Helper-Inherit.entitlements"
@@ -178,7 +179,7 @@ fi
 sign() { codesign --force --options runtime "$TIMESTAMP_FLAG" --sign "$IDENTITY" "$@"; }
 
 if [ "$DISTRIBUTION" = "mas" ]; then
-  sign --entitlements "$ENT/Extension.entitlements" "$APPEX"
+  sign --entitlements "$ENT/Extension-MAS.entitlements" "$APPEX"
   sign --entitlements "$ENT/Group-MAS.entitlements" --identifier dev.vbcr.vani.apply.agent "$APP/Contents/Helpers/vani-apply-agent"
   sign --entitlements "$ENT/Group-MAS.entitlements" --identifier dev.vbcr.vani.schedule.agent "$APP/Contents/Helpers/vani-schedule-agent"
   sign --entitlements "$ENT/Helper-Inherit.entitlements" --identifier dev.vbcr.vani.cli "$APP/Contents/Helpers/vani"
@@ -195,6 +196,38 @@ else
 fi
 
 codesign --verify --deep --strict "$APP"
+
+# keychain-access-groups is a restricted entitlement: without a provisioning profile that grants it, macOS
+# kills the program at launch although codesign --verify passes. Only mas embeds profiles.
+if [ "$DISTRIBUTION" = "mas" ]; then
+  for target in "$APP" "$APPEX"; do
+    ent_out="$(codesign -d --entitlements :- "$target" 2>/dev/null || true)"
+    if ! printf '%s\n' "$ent_out" | grep -q 'keychain-access-groups'; then
+      echo "bundle.sh: missing keychain-access-groups entitlement on $target" >&2
+      exit 1
+    fi
+  done
+else
+  for target in "$APP" "$APPEX" "$APP"/Contents/Helpers/* "$APP/Contents/MacOS/vani-fm"; do
+    ent_out="$(codesign -d --entitlements :- "$target" 2>/dev/null || true)"
+    if printf '%s\n' "$ent_out" | grep -q 'keychain-access-groups'; then
+      echo "bundle.sh: $target carries keychain-access-groups with no provisioning profile: macOS would refuse to launch it" >&2
+      exit 1
+    fi
+  done
+  # Prove macOS launches a program signed as the app is: a copy of the one-shot helper with the app's
+  # entitlements. Its own exit status is not judged, only a kill by signal (128 and up).
+  PROBE="$STAGE/launch-probe"
+  cp "$BIN/vani-fm" "$PROBE"
+  sign --entitlements "$ENT/Group.entitlements" --identifier dev.vbcr.vani.launchprobe "$PROBE"
+  probe_rc=0
+  "$PROBE" < /dev/null > /dev/null 2>&1 || probe_rc=$?
+  rm -f "$PROBE"
+  if [ "$probe_rc" -ge 126 ]; then
+    echo "bundle.sh: macOS did not launch a program signed with the app's entitlements (status $probe_rc)" >&2
+    exit 1
+  fi
+fi
 
 if [ "$DISTRIBUTION" = "mas" ]; then
   for target in \

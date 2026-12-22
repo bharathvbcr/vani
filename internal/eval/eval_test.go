@@ -79,15 +79,25 @@ func TestStoreRefusesInvalidLabels(t *testing.T) {
 func TestStoreSkipsTornAndCorruptLines(t *testing.T) {
 	s, labelDir, _ := newStore(t)
 	path := filepath.Join(labelDir, LabelsFile)
-	if err := os.WriteFile(path, []byte(`{"v":1,"key":"gh:a:0","labels":{"work_mode":"rem`), 0o644); err != nil {
+	torn := `{"v":1,"key":"gh:a:0","labels":{"work_mode":"rem`
+	if err := os.WriteFile(path, []byte(torn), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put(Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "remote"}}); err != nil {
+	// Fail closed on write when any malformed line exists in labels.jsonl.
+	if err := s.Put(Entry{Key: "gh:a:1", Labels: map[string]string{"work_mode": "remote"}}); err == nil {
+		t.Fatal("Put succeeded on a labels.jsonl with a malformed line")
+	}
+	if raw, err := os.ReadFile(path); err != nil || string(raw) != torn {
+		t.Fatalf("failed Put modified labels.jsonl: err=%v raw=%q", err, raw)
+	}
+	// Labels() still skips and counts malformed lines when reading.
+	validLine := "\n" + `{"v":1,"key":"gh:a:1","labels":{"work_mode":"remote"},"labeled_at":"2026-10-01T00:00:00Z"}` + "\n"
+	if err := os.WriteFile(path, []byte(torn+validLine), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	got, bad, err := s.Labels()
 	if err != nil || bad != 1 || len(got) != 1 || got["gh:a:1"].Labels["work_mode"] != "remote" {
-		t.Fatalf("torn tail glued onto next line: err=%v bad=%d got=%+v", err, bad, got)
+		t.Fatalf("read with malformed line: err=%v bad=%d got=%+v", err, bad, got)
 	}
 	// An oversized line is counted, not parsed.
 	f, _ := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0o644)
@@ -564,12 +574,16 @@ func TestReportPromotion(t *testing.T) {
 		p.PrimaryAnswered != 32 || p.PrimaryCorrect != 30 {
 		t.Fatalf("promotion row: %+v", p)
 	}
-	// Shadow precision 100% beats 93.75%, but it answered 31 of 32 and the
-	// primary 32: no worse coverage fails.
-	if v := p.Verdict(); !strings.HasPrefix(v, "not promotable: coverage") {
+	// Shadow precision 100% beats 93.75% with 1 calibrated abstention (96.9%
+	// coverage >= MinSelectiveCoverage), so it clears coverage and reaches the
+	// disagreement check instead of being disqualified on coverage.
+	if p.ShadowAbstained != 1 {
+		t.Fatalf("expected ShadowAbstained=1, got %+v", p)
+	}
+	if v := p.Verdict(); v != "insufficient disagreements (2/10)" {
 		t.Fatalf("verdict %q", v)
 	}
-	if md := rep.Markdown(); !strings.Contains(md, "| work_mode | lappi | jev | 32 | 100.0% (31/31) | 96.9% (31/32) | 93.8% (30/32) | 100.0% (32/32) | 0 | 31 | 0 | 2 | not promotable: coverage 31/32 < primary 32/32 |") {
+	if md := rep.Markdown(); !strings.Contains(md, "| work_mode | lappi | jev | 32 | 100.0% (31/31) | 96.9% (31/32) | 93.8% (30/32) | 100.0% (32/32) | 0 | 31 | 0 | 2 | insufficient disagreements (2/10) |") {
 		t.Fatalf("markdown lacks the promotion row:\n%s", md)
 	}
 }

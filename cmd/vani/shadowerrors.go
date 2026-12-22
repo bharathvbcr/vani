@@ -25,6 +25,12 @@ func shadowErrorsNote(r *pipeline.Runner) string {
 	if r == nil {
 		return ""
 	}
+	if sq := shadowQueueOf(r); sq != nil {
+		if n := sq.errors.Load(); n > 0 {
+			return fmt.Sprintf("shadow %q: %d call(s) or slot(s) failed, timed out or came back unusable this run", sq.shadow.Name(), n)
+		}
+		return ""
+	}
 	t, ok := r.Triager.(*jdtriage.Triager)
 	if !ok || t == nil {
 		return ""
@@ -72,18 +78,18 @@ func routerUnder(d decide.Decider) *decide.Router {
 }
 
 // shadowMissCounts is how many shadow calls failed and how many sampled
-// postings were skipped while the shadow was busy. Both are zero when this
-// run has no shadow.
+// postings were dropped or timed out at shutdown. Both are zero when this run
+// has no shadow.
 func shadowMissCounts(r *pipeline.Runner) (int, int) {
+	if sq := shadowQueueOf(r); sq != nil {
+		missed := sq.dropped.Load() + sq.timedOut.Load()
+		return boundedCount(sq.errors.Load()), boundedCount(missed)
+	}
 	rt := routerOf(r)
 	if rt == nil || rt.Shadow == nil {
 		return 0, 0
 	}
-	var busy int64
-	if gs, ok := rt.Shadow.(gatedShadow); ok && gs.gate != nil {
-		busy = gs.gate.busy.Load()
-	}
-	return boundedCount(rt.ShadowErrors()), boundedCount(busy)
+	return boundedCount(rt.ShadowErrors()), 0
 }
 
 func boundedCount(n int64) int {

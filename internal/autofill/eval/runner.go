@@ -313,12 +313,25 @@ func EvaluateAll(ctx context.Context, opts Options) (Scorecard, error) {
 	}
 
 	slices.SortFunc(portals, func(a, b PortalScorecard) int { return cmp.Compare(a.Portal, b.Portal) })
+	agg := Aggregate(portals)
 	sc := Scorecard{
 		Version:   1,
 		Mode:      opts.Mode,
 		Portals:   portals,
-		Aggregate: Aggregate(portals),
+		Aggregate: agg,
 	}
+	if index.ScenariosFile != "" {
+		rep, err := readJSON[ScenarioReport](filepath.Join(opts.PayloadsDir, index.ScenariosFile))
+		if err != nil {
+			return Scorecard{}, fmt.Errorf("eval: read scenarios report: %w", err)
+		}
+		sc.Scenarios = &rep
+	}
+	var scenarioWidgets map[string]WidgetMetrics
+	if sc.Scenarios != nil {
+		scenarioWidgets = sc.Scenarios.WidgetBreakdown
+	}
+	sc.WidgetBreakdown = MergeWidgetBreakdowns(agg.Rework.WidgetBreakdown, scenarioWidgets)
 	sc.Gate = EvaluateGate(sc, opts.Gate)
 	return sc, nil
 }

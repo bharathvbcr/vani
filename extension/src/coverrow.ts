@@ -6,6 +6,7 @@ import { postingKey } from "./applied";
 import { isRecord } from "./guards";
 import type { ExtensionToBackground } from "./messages";
 import { checkResumeName, MAX_RESUME_BYTES, parseResumeOpen } from "./resume";
+import { announce } from "./announce";
 
 export type CoverInfo =
   | { found: false }
@@ -60,6 +61,8 @@ export interface CoverRowEls {
 export interface CoverRowOptions {
   /** Returns false once a newer rescan started or the popup closed; stale async replies are dropped. */
   isCurrent?: () => boolean;
+  /** Announces polite status updates through the shared live region. Defaults to announce(). */
+  announce?: (msg: string) => void;
 }
 
 type Send = <T>(msg: ExtensionToBackground) => Promise<T>;
@@ -87,6 +90,8 @@ export async function coverRow(
   }
   els.row.hidden = false;
   let pageURL = tabUrl;
+  const announceMsg = opts?.announce ?? ((s: string) => announce(s));
+  const note = (s: string): void => { els.status.hidden = false; els.status.textContent = s; announceMsg(s); };
 
   /** The live tab must still be the posting this row was drawn for. A navigation or failed read does not open Preview. */
   async function stillThisPage(): Promise<boolean> {
@@ -95,8 +100,7 @@ export async function coverRow(
     try { now = asLive(await liveURL()); } catch { now = {}; }
     if (stale()) return false;
     if (now.url === undefined) {
-      els.status.hidden = false;
-      els.status.textContent = "Could not check which page is open, so the cover letter was not opened.";
+      note("Could not check which page is open, so the cover letter was not opened.");
       return false;
     }
     if (postingKey(now.url) !== postingKey(pageURL)) {
@@ -107,8 +111,7 @@ export async function coverRow(
         els.view.hidden = true;
       }
       if (stale()) return false;
-      els.status.hidden = false;
-      els.status.textContent = "This page changed, so that cover letter was not opened.";
+      note("This page changed, so that cover letter was not opened.");
       return false;
     }
     return true;
@@ -147,23 +150,22 @@ export async function coverRow(
   els.view.onclick = async () => {
     if (stale()) return;
     els.view.disabled = true;
-    els.status.hidden = false;
     try {
       if (!await stillThisPage()) return;
-      els.status.textContent = "Opening in Preview...";
+      note("Opening in Preview...");
       const r = parseCoverOpen(await send<unknown>({ type: "coverOpen", url: pageURL }));
       if (stale()) return;
       if ("ok" in r) {
-        els.status.textContent = `Opened ${r.name} in Preview`;
+        note(`Opened ${r.name} in Preview`);
       } else if ("found" in r) {
         els.name.textContent = "none chosen; Fill leaves cover letter fields empty";
-        els.status.textContent = "No cover letter is saved for this page";
+        note("No cover letter is saved for this page");
         els.view.hidden = true;
       } else {
-        els.status.textContent = `Could not open it: ${r.error}`;
+        note(`Could not open it: ${r.error}`);
       }
     } catch (e) {
-      if (!stale()) els.status.textContent = `Could not open it: ${e instanceof Error ? e.message : String(e)}`;
+      if (!stale()) note(`Could not open it: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       if (!stale()) els.view.disabled = false;
     }

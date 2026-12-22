@@ -768,3 +768,57 @@ func TestGateFailsOnFileAttachRecallAndComplexWidgetAccuracyDrops(t *testing.T) 
 		}
 	}
 }
+
+func TestScoreStageAndAggregateComplexWidgetsByKind(t *testing.T) {
+	truthA := eval.GroundTruthFile{
+		Version: 1,
+		Portal:  "portal-a",
+		Fields: []eval.FieldLabel{
+			{MatchName: "country", MatchLabel: "Country", Category: eval.CategoryPersonal, Widget: "combobox", Expected: []string{"United States"}, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "skills", MatchLabel: "Skills", Category: eval.CategoryStandard, Widget: "multi-select", Expected: []string{"Go", "TypeScript"}, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "jobTitle", MatchLabel: "Job Title", Category: eval.CategoryStandard, Widget: "repeater", Expected: []string{"Senior Software Engineer"}, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "", MatchLabel: "From", Category: eval.CategoryStandard, Widget: "split-date", Expected: []string{"2021-03"}, ExpectedStage: eval.StageDeterministic},
+		},
+	}
+	obsA := []eval.ObservedField{
+		{Name: "country", Label: "Country", Kind: "select", Value: []string{"United States"}, Filled: true},
+		{Name: "skills", Label: "Skills", Kind: "select", Value: []string{"Go", "TypeScript"}, Filled: true},
+		{Name: "jobTitle", Label: "Job Title", Kind: "text", Value: []string{"Senior Software Engineer"}, Filled: true},
+		// split-date missing to verify missing_field still increments fillable denominator
+	}
+	mA, _ := eval.ScoreStage("portal-a", eval.StageRework, obsA, truthA)
+	if got := mA.ComplexWidgetsByKind["combobox"]; got.Fillable != 1 || got.Correct != 1 || got.Accuracy != 1.0 {
+		t.Fatalf("unexpected combobox metrics: %+v", got)
+	}
+	if got := mA.ComplexWidgetsByKind["split-date"]; got.Fillable != 1 || got.Correct != 0 || got.Accuracy != 0.0 {
+		t.Fatalf("unexpected split-date metrics: %+v", got)
+	}
+
+	truthB := eval.GroundTruthFile{
+		Version: 1,
+		Portal:  "portal-b",
+		Fields: []eval.FieldLabel{
+			{MatchName: "country", MatchLabel: "Country", Category: eval.CategoryPersonal, Widget: "listbox", Expected: []string{"United States"}, ExpectedStage: eval.StageDeterministic},
+			{MatchName: "", MatchLabel: "From", Category: eval.CategoryStandard, Widget: "split-date", Expected: []string{"2021-03"}, ExpectedStage: eval.StageDeterministic},
+		},
+	}
+	obsB := []eval.ObservedField{
+		{Name: "country", Label: "Country", Kind: "select", Value: []string{"United States"}, Filled: true},
+		{Name: "", Label: "From", Kind: "date", Value: []string{"2021-03"}, Filled: true},
+	}
+	mB, _ := eval.ScoreStage("portal-b", eval.StageRework, obsB, truthB)
+
+	agg := eval.Aggregate([]eval.PortalScorecard{
+		{Portal: "portal-a", Rework: mA},
+		{Portal: "portal-b", Rework: mB},
+	})
+	if got := agg.Rework.ComplexWidgetsByKind["split-date"]; got.Fillable != 2 || got.Correct != 1 || got.Accuracy != 0.5 {
+		t.Fatalf("unexpected aggregate split-date metrics: %+v", got)
+	}
+	if got := agg.Rework.ComplexWidgetsByKind["repeater"]; got.Fillable != 1 || got.Correct != 1 || got.Accuracy != 1.0 {
+		t.Fatalf("unexpected aggregate repeater metrics: %+v", got)
+	}
+	if got := agg.Rework.ComplexWidgetsByKind["listbox"]; got.Fillable != 1 || got.Correct != 1 || got.Accuracy != 1.0 {
+		t.Fatalf("unexpected aggregate listbox metrics: %+v", got)
+	}
+}

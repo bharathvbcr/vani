@@ -46,31 +46,69 @@ export function frameRectInWindow(target: Element, hostWindow: Window): Viewport
   return out;
 }
 
-/** Collect all candidate submit controls across every scanned root without duplicates. */
+const MAX_ANCESTOR_DEPTH = 64;
+
+/**
+ * Realm-safe check that a control is enabled and visible (not disabled, not
+ * aria-disabled="true", and neither the control nor any ancestor or enclosing
+ * frame is hidden via isHiddenLive using the element's own defaultView).
+ */
+export function isControlInteractive(
+  el: Element | null | undefined,
+  styleCache?: WeakMap<Element, CSSStyleDeclaration | null>,
+): boolean {
+  if (!el) return false;
+  if ((el as { disabled?: unknown }).disabled === true) return false;
+  if (typeof el.getAttribute === "function") {
+    if (el.getAttribute("disabled") !== null) return false;
+    if ((el.getAttribute("aria-disabled") ?? "").trim().toLowerCase() === "true") return false;
+  }
+  const view = (el as { ownerDocument?: Document | null }).ownerDocument?.defaultView ?? null;
+  let cur: Element | null | undefined = el;
+  let depth = 0;
+  while (cur && depth < MAX_ANCESTOR_DEPTH) {
+    if (isHiddenLive(cur, view, styleCache)) return false;
+    cur = cur.parentElement ?? ((cur.parentNode as { host?: Element } | null)?.host ?? null);
+    depth++;
+  }
+  if (view) {
+    let frameEl: Element | null = null;
+    try {
+      frameEl = view.frameElement;
+    } catch {
+      frameEl = null;
+    }
+    if (frameEl && frameEl.nodeType === 1 && isFrameHidden(frameEl)) return false;
+  }
+  return true;
+}
+
+/** Collect all visible, enabled candidate submit controls across every scanned root without duplicates. */
 export function collectSubmitControls(roots: readonly ParentNode[]): Element[] {
   const out: Element[] = [];
   const seen = new Set<Element>();
+  const styleCache = new WeakMap<Element, CSSStyleDeclaration | null>();
   for (const root of roots) {
     root.querySelectorAll(SUBMIT_CONTROL_SELECTOR).forEach(el => {
       if (!seen.has(el)) {
         seen.add(el);
-        out.push(el);
+        if (isControlInteractive(el, styleCache)) out.push(el);
       }
     });
   }
   return out;
 }
 
-/** Find a clickable final-submit control matching `label` across all scanned roots (realm-safe). */
+/** Find a clickable, visible, enabled final-submit control matching `label` across all scanned roots (realm-safe). */
 export function findSubmitTarget(
   roots: readonly ParentNode[],
   label: string,
-  isFinal: (text: string) => boolean,
+  isFinal: (text: string, el: Element) => boolean,
   textOf: (el: Element) => string,
 ): HTMLElement | null {
   for (const el of collectSubmitControls(roots)) {
     const text = textOf(el);
-    if (isFinal(text) && text === label && typeof (el as HTMLElement).click === "function") {
+    if (isFinal(text, el) && text === label && typeof (el as HTMLElement).click === "function") {
       return el as HTMLElement;
     }
   }

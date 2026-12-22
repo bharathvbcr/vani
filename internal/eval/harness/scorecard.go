@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/bharathvbcr/Vani/internal/eval"
 )
 
 // ScorecardSchemaVersion is the version of the emitted JSON scorecard.
-const ScorecardSchemaVersion = 1
+const ScorecardSchemaVersion = 2
 
 // MetricOp indicates whether a metric must be >= a floor or <= a ceiling.
 type MetricOp string
@@ -26,11 +28,35 @@ type MetricResult struct {
 	Stage     string   `json:"stage"`
 	Name      string   `json:"name"`
 	Value     float64  `json:"value"`
+	CILo      *float64 `json:"ci_lo,omitempty"`
+	CIHi      *float64 `json:"ci_hi,omitempty"`
+	SampleN   int      `json:"sample_n,omitempty"`
+	CIMethod  string   `json:"ci_method,omitempty"`
 	Threshold float64  `json:"threshold"`
 	Op        MetricOp `json:"op"`
 	Delta     float64  `json:"delta"`
 	Passed    bool     `json:"passed"`
 	Detail    string   `json:"detail,omitempty"`
+}
+
+// WithCI attaches an informational 95% confidence interval to m without
+// changing scalar Value-vs-Threshold pass/fail gating.
+func (m MetricResult) WithCI(lo, hi float64, sampleN int, method string) MetricResult {
+	loCopy, hiCopy := lo, hi
+	m.CILo = &loCopy
+	m.CIHi = &hiCopy
+	m.SampleN = sampleN
+	m.CIMethod = method
+	return m
+}
+
+// WithWilsonCI attaches a 95% Wilson score interval for k successes in n trials.
+func (m MetricResult) WithWilsonCI(k, n int) MetricResult {
+	lo, hi, ok := eval.Wilson(k, n)
+	if !ok {
+		return m
+	}
+	return m.WithCI(lo, hi, n, "wilson")
 }
 
 // NewFloorMetric constructs a >= floor MetricResult.
@@ -99,6 +125,7 @@ type Scorecard struct {
 	Wire          WireStats           `json:"wire"`
 	Stages        []StageResult       `json:"stages"`
 	Sensitivity   []SensitivityResult `json:"sensitivity,omitempty"`
+	Baseline      *BaselineDiff       `json:"baseline,omitempty"`
 }
 
 // Finalize computes aggregate counts and overall pass status deterministically.
@@ -162,16 +189,24 @@ func (sc Scorecard) Markdown() string {
 	fmt.Fprintf(&b, "- **Mock HTTP Transport**: loopback `%s` via `egress.Doer` (%d total requests: %d OpenRouter Decisions, %d Manvi LLM SSE, %d external)\n\n",
 		sc.Wire.ListenAddr, sc.Wire.DoerRequests, sc.Wire.OpenRouterRequests, sc.Wire.ManviLLMRequests, sc.Wire.ExternalRequests)
 
-	b.WriteString("| Stage | Metric | Value | Threshold | Delta | Status |\n")
-	b.WriteString("|---|---|---:|---:|---:|---|\n")
+	b.WriteString("| Stage | Metric | Value | 95% CI | SampleN | Threshold | Delta | Status |\n")
+	b.WriteString("|---|---|---:|---|---:|---:|---:|---|\n")
 	for _, st := range sc.Stages {
 		for _, m := range st.Metrics {
 			stLabel := "PASS"
 			if !m.Passed {
 				stLabel = "FAIL"
 			}
-			fmt.Fprintf(&b, "| `%s` | `%s` | %.4f | %s %.4f | %+.4f | **%s** |\n",
-				st.Name, m.Name, m.Value, m.Op, m.Threshold, m.Delta, stLabel)
+			ciStr := "—"
+			if m.CILo != nil && m.CIHi != nil {
+				ciStr = fmt.Sprintf("[%.4f, %.4f]", *m.CILo, *m.CIHi)
+			}
+			nStr := "—"
+			if m.SampleN > 0 {
+				nStr = fmt.Sprintf("%d", m.SampleN)
+			}
+			fmt.Fprintf(&b, "| `%s` | `%s` | %.4f | %s | %s | %s %.4f | %+.4f | **%s** |\n",
+				st.Name, m.Name, m.Value, ciStr, nStr, m.Op, m.Threshold, m.Delta, stLabel)
 		}
 	}
 

@@ -286,7 +286,8 @@ func (cfg Config) resolve() (Config, error) {
 		return Config{}, fmt.Errorf("jev: name %q must be 1..%d bytes of [a-z0-9_-]", cfg.Name, MaxNameBytes)
 	}
 
-	if cfg.KeyEnv == "" {
+	isOpenRouter := strings.EqualFold(u.Hostname(), openRouterHost)
+	if cfg.KeyEnv == "" && isOpenRouter {
 		cfg.KeyEnv = DefaultKeyEnv
 	}
 	if cfg.Getenv == nil {
@@ -299,8 +300,8 @@ func (cfg Config) resolve() (Config, error) {
 	if cfg.Key != "" {
 		return cfg, nil
 	}
-	if !strings.EqualFold(u.Hostname(), openRouterHost) {
-		return cfg, nil // the env key stays home; send no Authorization header
+	if cfg.KeyEnv == "" {
+		return cfg, nil // no KeyEnv configured for a non-OpenRouter endpoint; send no Authorization header
 	}
 	key := cfg.Getenv(cfg.KeyEnv)
 	if strings.ContainsAny(key, "\r\n") {
@@ -533,16 +534,16 @@ func (b *Backend) Decide(ctx context.Context, q decide.Question) (decide.Answer,
 	if b.disabled.Load() {
 		return b.all(q, decide.SlotReading{Reading: decide.Unavailable, Detail: "auth"}, 0), ErrAuth
 	}
-	if b.spend != nil {
-		if err := b.spend.Allow(ctx, b.spendKey); err != nil {
-			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonBudget, Detail: string(decide.ReasonBudget)}, 0), nil
-		}
-	}
 	if b.wire == WireGemini {
 		// Checked before the budget is asked: a question this provider cannot
 		// take is not a spend.
 		if err := checkGeminiKeys(q); err != nil {
-			return b.all(q, decide.SlotReading{Reading: decide.Refused, Detail: "unsupported_question"}, 0), err
+			return b.all(q, decide.SlotReading{Reading: decide.Refused, Detail: "unsupported_question"}, 0), nil
+		}
+	}
+	if b.spend != nil {
+		if err := b.spend.Allow(ctx, b.spendKey); err != nil {
+			return b.all(q, decide.SlotReading{Reading: decide.NotAsked, NotAskedReason: decide.ReasonBudget, Detail: string(decide.ReasonBudget)}, 0), nil
 		}
 	}
 	reqBody, err := b.body(q)
@@ -602,9 +603,15 @@ func readSlot(s decide.Slot, a slotAnswer) decide.SlotReading {
 	if decide.CheckValue(s, a.Choice) != nil {
 		return decide.SlotReading{Reading: decide.Failed, Detail: "unknown_choice"}
 	}
-	p := a.Probabilities[a.Choice]
+	var p float64
 	if a.Confidence != nil {
 		p = *a.Confidence
+	} else {
+		var ok bool
+		p, ok = a.Probabilities[a.Choice]
+		if !ok {
+			return decide.SlotReading{Reading: decide.Failed, Detail: "missing_probability"}
+		}
 	}
 	if math.IsNaN(p) || p < 0 || p > 1 {
 		return decide.SlotReading{Reading: decide.Failed, Detail: "bad_probability"}

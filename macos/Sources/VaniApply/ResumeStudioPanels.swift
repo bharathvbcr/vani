@@ -53,11 +53,8 @@ struct ResumeCoveragePanel: View {
         VStack(alignment: .leading, spacing: 12) {
             switch editor.coverage {
             case .idle, .loading:
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text("Measuring which keywords this version covers…").font(.callout).foregroundStyle(.secondary)
-                }
-                .accessibilityIdentifier("studio.coverage.loading")
+                InlineLoadingStatus("Measuring which keywords this version covers…", font: .callout)
+                    .accessibilityIdentifier("studio.coverage.loading")
             case let .failed(f):
                 failure(f)
             case .loaded:
@@ -73,7 +70,7 @@ struct ResumeCoveragePanel: View {
         if let text = ResumeWords.failure(f) {
             VStack(alignment: .leading, spacing: 6) {
                 Label { Text(verbatim: text.message).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 Text("No coverage is shown: a measurement that did not run is not a pass.").font(.caption).foregroundStyle(.secondary)
                 Button("Try again") { Task { await editor.loadCoverage(force: true) } }
@@ -85,48 +82,50 @@ struct ResumeCoveragePanel: View {
     @ViewBuilder
     private func loaded(_ v: ResumeCoverageView) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Text(verbatim: v.headline).font(.headline).fixedSize(horizontal: false, vertical: true)
+            HStack(alignment: .top, spacing: 8) {
+                Text(verbatim: v.headline)
+                    .font(.headline)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .accessibleHeading(.h2)
-                Spacer()
                 AccessibleIconButton("Refresh coverage", systemImage: "arrow.clockwise", help: "Measure again.") {
                     Task { await editor.loadCoverage(force: true) }
                 }
-                .buttonStyle(.borderless)
+                .fixedSize()
                 .accessibilityIdentifier("studio.coverage.refresh")
             }
             Text(verbatim: v.scopeLine).font(.caption).foregroundStyle(.secondary)
             Text(verbatim: v.sourceLine).font(.caption).foregroundStyle(.secondary)
             ForEach(v.notes, id: \.self) { n in
                 Label { Text(verbatim: n).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "info.circle") }
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.warning)
             }
         }
         if !v.hits.isEmpty {
-            group("Covered", systemImage: "checkmark.circle.fill", tint: .green) {
+            group("Covered", systemImage: "checkmark.circle.fill", tint: .healthy) {
                 ForEach(v.hits) { hit in hitRow(hit) }
             }
         }
         if !v.swappable.isEmpty {
-            group("Missed, and a swap could fix it", systemImage: "arrow.left.arrow.right.circle", tint: .orange,
+            group("Missed, and a swap could fix it", systemImage: "arrow.left.arrow.right.circle", tint: .warning,
                   note: "Your knowledge base has an eligible bullet that says these. Swap one in from the outline.") {
                 terms(v.swappable)
             }
         }
         if !v.uncovered.isEmpty {
-            group("Missed, and no eligible bullet says it", systemImage: "xmark.circle.fill", tint: .red,
+            group("Missed, and no eligible bullet says it", systemImage: "xmark.circle.fill", tint: .problem,
                   note: "Your knowledge base lacks these, so no swap can fix them.") {
                 terms(v.uncovered)
             }
         }
         if !v.unjudged.isEmpty {
-            group("Could not be matched", systemImage: "questionmark.circle", tint: .gray,
+            group("Could not be matched", systemImage: "questionmark.circle", tint: .secondary,
                   note: "Phrases the matcher cannot hold. They are not counted as hits or misses.") {
                 terms(v.unjudged)
             }
         }
         if !v.unresolved.isEmpty {
-            group("Chosen bullets no longer offered", systemImage: "exclamationmark.triangle.fill", tint: .orange,
+            group("Chosen bullets no longer offered", systemImage: "exclamationmark.triangle.fill", tint: .warning,
                   note: "These cover nothing here (the knowledge base changed). Revalidate the version.") {
                 terms(v.unresolved)
             }
@@ -154,7 +153,7 @@ struct ResumeCoveragePanel: View {
 
     private func terms(_ list: [String]) -> some View {
         WrapLayout(spacing: 6) {
-            ForEach(list, id: \.self) { Chip(text: $0, tint: .secondary) }
+            ForEach(list, id: \.self) { Chip(text: $0, tone: .neutral) }
         }
     }
 
@@ -201,7 +200,7 @@ private struct HandOffBlock: View {
                 Text("The terms your knowledge base has no bullet for, so your career session can work them into the bank.")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             case .asking:
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Asking Vani which terms…").font(.callout) }
+                InlineLoadingStatus("Asking Vani which terms…", font: .callout, secondary: false)
             case let .confirming(g):
                 if g.terms.isEmpty {
                     Text(verbatim: ResumeWords.handOff(g)).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -209,9 +208,9 @@ private struct HandOffBlock: View {
                     Button("Close") { editor.dismissHandOff() }
                 } else {
                     Text("These \(g.terms.count) terms would be written for your career session to read:").font(.callout.weight(.semibold))
-                    WrapLayout(spacing: 6) { ForEach(g.terms, id: \.self) { Chip(text: $0, tint: .secondary) } }
-                    if let note = editor.handOffNote { Text(verbatim: note).font(.caption).foregroundStyle(.orange) }
-                    if g.termsTruncated { Text("Only the first terms fit one hand-off line; the rest are left out.").font(.caption).foregroundStyle(.orange) }
+                    WrapLayout(spacing: 6) { ForEach(g.terms, id: \.self) { Chip(text: $0, tone: .neutral) } }
+                    if let note = editor.handOffNote { Text(verbatim: note).font(.caption).foregroundStyle(.warning) }
+                    if g.termsTruncated { Text("Only the first terms fit one hand-off line; the rest are left out.").font(.caption).foregroundStyle(.warning) }
                     Text("Nothing has been written yet.").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Button("Cancel") { editor.dismissHandOff() }.accessibilityIdentifier("studio.handoff.cancel")
@@ -221,17 +220,17 @@ private struct HandOffBlock: View {
                     }
                 }
             case .sending:
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Writing the hand-off…").font(.callout) }
+                InlineLoadingStatus("Writing the hand-off…", font: .callout, secondary: false)
             case let .done(g):
                 Label { Text(verbatim: ResumeWords.handOff(g)).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: g.written ? "paperplane.fill" : "info.circle").foregroundStyle(g.written ? Color.green : Color.orange)
+                    Image(systemName: g.written ? "paperplane.fill" : "info.circle").foregroundStyle(g.written ? Color.healthy : Color.warning)
                 }
                 .accessibilityIdentifier("studio.handoff.done")
                 Button("Done") { editor.dismissHandOff() }
             case let .failed(f):
                 if let text = ResumeWords.failure(f) {
                     Label { Text(verbatim: text.message).fixedSize(horizontal: false, vertical: true) } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     Text("Nothing was written.").font(.caption).foregroundStyle(.secondary)
                     Button("Dismiss") { editor.dismissHandOff() }
@@ -268,7 +267,7 @@ struct ResumeVersionsPanel: View {
             if let f = editor.versionsFailure, let text = ResumeWords.failure(f) {
                 HStack(alignment: .firstTextBaseline) {
                     Label { Text(verbatim: text.message).fixedSize(horizontal: false, vertical: true) } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     Spacer()
                     Button("Dismiss") { editor.dismissVersionsMessage() }.buttonStyle(.borderless)
@@ -294,12 +293,12 @@ struct ResumeVersionsPanel: View {
         case nil:
             EmptyView()
         case let .loading(from, to):
-            HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Comparing v\(from) with v\(to)…").font(.callout) }
+            InlineLoadingStatus("Comparing v\(from) with v\(to)…", font: .callout, secondary: false)
         case let .failed(from, to, f):
             if let text = ResumeWords.failure(f) {
                 VStack(alignment: .leading, spacing: 4) {
                     Label { Text(verbatim: "v\(from) and v\(to) could not be compared: \(text.message)").fixedSize(horizontal: false, vertical: true) } icon: {
-                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                     }
                     Button("Close") { editor.clearComparison() }
                 }
@@ -319,8 +318,8 @@ private struct VersionRowView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(verbatim: row.title).font(.subheadline.weight(.semibold))
-                ForEach(row.badges, id: \.self) { Chip(text: $0, tint: $0 == "current" ? .blue : .green) }
-                if editor.shownVersion == row.version { Chip(text: "shown", tint: .secondary) }
+                ForEach(row.badges, id: \.self) { Chip(text: $0, tone: $0 == "current" ? .info : .healthy) }
+                if editor.shownVersion == row.version { Chip(text: "shown", tone: .neutral) }
                 Spacer()
                 Text(row.created, format: .dateTime.month(.abbreviated).day().hour().minute()).font(.caption).foregroundStyle(.secondary)
             }
@@ -388,11 +387,11 @@ private struct DiffCard: View {
             Text(verbatim: view.headline).font(.callout).fixedSize(horizontal: false, vertical: true)
             Text(verbatim: "From: " + view.fromLine).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Text(verbatim: "To: " + view.toLine).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if !view.added.isEmpty { bullets("Added", view.added, tint: .green, symbol: "plus.circle.fill") }
-            if !view.removed.isEmpty { bullets("Removed", view.removed, tint: .red, symbol: "minus.circle.fill") }
+            if !view.added.isEmpty { bullets("Added", view.added, tint: .healthy, symbol: "plus.circle.fill") }
+            if !view.removed.isEmpty { bullets("Removed", view.removed, tint: .problem, symbol: "minus.circle.fill") }
             if !view.moved.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Label("Moved", systemImage: "arrow.up.arrow.down.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
+                    Label("Moved", systemImage: "arrow.up.arrow.down.circle.fill").font(.subheadline.weight(.semibold)).foregroundStyle(.warning)
                         .accessibleHeading(.h3)
                     ForEach(view.moved) { m in
                         VStack(alignment: .leading, spacing: 1) {
@@ -421,8 +420,8 @@ private struct DiffCard: View {
                     Label("Keywords", systemImage: "tag").font(.subheadline.weight(.semibold))
                         .accessibleHeading(.h3)
                     WrapLayout(spacing: 6) {
-                        ForEach(view.keywordsAdded, id: \.self) { Chip(text: "+ \($0)", tint: .green) }
-                        ForEach(view.keywordsRemoved, id: \.self) { Chip(text: "− \($0)", tint: .red) }
+                        ForEach(view.keywordsAdded, id: \.self) { Chip(text: "+ \($0)", tone: .healthy) }
+                        ForEach(view.keywordsRemoved, id: \.self) { Chip(text: "− \($0)", tone: .problem) }
                     }
                 }
             }
@@ -478,7 +477,7 @@ struct RedraftFormView: View {
             minHeight: 340,
             idealHeight: 480
         ) {
-            Text("\(ResumeWords.modelName) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
+            Text("\(ResumeWords.sentenceModel()) picks the bullets again, starting from this version as saved. The cost is shown next; nothing is spent until you confirm it.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         } content: {
             if let targets = editor.redraftTargets {
@@ -488,14 +487,13 @@ struct RedraftFormView: View {
             instruction
             refusal
             ForEach(editor.redraftProblems, id: \.self) { p in
-                Label(p, systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.red)
+                Label(p, systemImage: "exclamationmark.circle.fill").font(.caption).foregroundStyle(.problem)
                     .accessibilityIdentifier("redraft.problem")
             }
         } footer: {
             HStack {
                 if case .estimating = phase {
-                    ProgressView().controlSize(.small)
-                    Text("Asking Vani what this would cost…").font(.caption).foregroundStyle(.secondary)
+                    InlineLoadingStatus("Asking Vani what this would cost…", font: .caption)
                 }
                 Spacer()
                 Button("Cancel", role: .cancel) { editor.closeRedraft() }
@@ -573,11 +571,11 @@ struct RedraftFormView: View {
             ) {
                 Text(ResumeRedraftRules.counter(editor.redraftForm.instruction))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(ResumeRedraftRules.instructionCount(editor.redraftForm.instruction) > ResumeRedraftRules.maxInstruction ? Color.red : Color.secondary)
+                    .foregroundStyle(ResumeRedraftRules.instructionCount(editor.redraftForm.instruction) > ResumeRedraftRules.maxInstruction ? Color.problem : Color.secondary)
                     .accessibilityIdentifier("redraft.counter")
             }
             if let p = ResumeRedraftRules.instructionProblem(editor.redraftForm.instruction) {
-                Text(verbatim: p).font(.caption).foregroundStyle(.red)
+                Text(verbatim: p).font(.caption).foregroundStyle(.problem)
             }
             Text("Sent to \(ResumeWords.modelName) with the posting and saved with the version, never printed on the page. Leave out your name, email address, phone number and address: Vani refuses an email address or a phone number.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -590,7 +588,7 @@ struct RedraftFormView: View {
         if case let .failed(_, f) = phase, let text = ResumeWords.failure(f) {
             VStack(alignment: .leading, spacing: 4) {
                 Label { Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 if let cost = text.costNote { Text(verbatim: cost).font(.caption).fixedSize(horizontal: false, vertical: true) }
                 Button("Dismiss") { jobs.resume.dismiss() }.buttonStyle(.borderless)

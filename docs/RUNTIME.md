@@ -667,7 +667,7 @@ code `render` and keeps the text.
 | `kb.bank`, `kb.rkb`, `kb.code_root` | as above; `code_root` is rkb's `RKB_CODE_ROOT` |
 | `kb.selections`, `kb.base_selection` | eligibility (above), and the selection tailored: its header, meta, layout, `lines` sections and per-entry overrides are kept as written; it must be one of `kb.selections`, 1 to 2 pages, every entry listing its bullets |
 | `kb.vm_report` | the rkb validator report the claims export reads (which figures count as verified). Validated via `rkbresume.CheckVMReport` (rejects empty, crashed, truncated and quiet/problems-only reports lacking `PRIMARY`/`LEDGER` verdict lines). Set but missing or unusable is code `config` (never a fallback); unset, `vm_report_full.txt` else `vm_report.txt` under `<code_root>/career/CurriculumVitae` and then `filepath.Dir(kb.bank)` is checked for a usable report, naming the chosen file (and any skipped unusable file) in `notes`, or failing with `config` if only unusable reports exist |
-| `llm.provider` | must be `anthropic`: the tailoring turn runs on `rkbresume.Model` (Opus 5.5), not on `llm.model`, at high effort (`llmbackend.ShapeHigh`), and the provider must serve and price it (Resume Studio, below); spends from the same daily `decide.daily_usd.llm` ledger as `vani draft`. Two live runs on 2026-10-24 (before the pin) cost $0.22 and $0.13 (each one retry) |
+| `llm.provider` | must be `anthropic` unless `workflows.resume` names another provider and model: by default the tailoring turn runs on `config.ResumeModel` (Opus 5.5), not on `llm.model`, at high effort (`llmbackend.ShapeHigh`), and the provider must serve and price it (Resume Studio, below); spends from the same daily `decide.daily_usd.llm` ledger as `vani draft`. Two live runs on 2026-10-24 (before the pin) cost $0.22 and $0.13 (each one retry) |
 
 Steps: claims export, `kbsync.Eligible`, one `claims export --used-in` of the base (proves rkb runs
 and names figures rkb has not double-verified), one tool-less model turn, then in a 0700 temp dir
@@ -728,8 +728,9 @@ a page Vani does not track (it keeps nothing); both build through one config own
 work and lock folders and the Opus pin are the same. The Studio window, the Resume card and the
 extension's keyed path are the app's and the extension's (FOLLOWUPS, "Resume Studio").
 
-Owner decisions (2026-10-25): **Opus only** (`rkbresume.Model`, `claude-opus-5-5`, whatever
-`llm.model` says; `llm.provider` must be `anthropic` and the provider must serve and price it); the
+Owner decisions (2026-10-25): **Opus only** (`config.ResumeModel`, `claude-opus-5-5`, whatever
+`llm.model` says; `llm.provider` must be `anthropic` and the provider must serve and price it), unless
+an explicit `workflows.resume` in the config names another; the
 Studio swaps **bank bullets and rkb entry overrides only** (title, org, stack, dates, lead), never
 new wording; an **owner's edit obeys the page-safety rules only** (eligible, in the right entry,
 continuations kept directly after their lead, one entry per family, plain one-line overrides, rkb

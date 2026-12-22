@@ -15,12 +15,12 @@ import (
 // The advance plans of the callers differ in exactly the named fields below;
 // this pins each difference, so a change to one is a decision, not an accident.
 // The owner decided these inbox differences are deliberate, because a
-// user-submitted posting runs in arrival order and the poll is a small
-// between-runs pass: (1) Limit reads advance_per_run, never the run's tuned cap;
-// (2) Skip is never set, so --list-only does not hold the inbox back; (4) Order
-// is the title rank only, with no semantic knowledge-base order; (5) there is no
-// warm before the advance. The one difference that was an accident, the missing
-// funnel report (3), is fixed and pinned below.
+// user-submitted posting runs in a small between-runs pass: (1) Limit reads
+// advance_per_run, never the run's tuned cap; (2) Skip is never set, so
+// --list-only does not hold the inbox back; (4) there is no warm before the
+// advance, while Order shares the same RankContext score order as kindRun. The
+// one difference that was an accident, the missing funnel report (3), is fixed
+// and pinned below.
 func TestAdvancePlanDifferencesBetweenCallers(t *testing.T) {
 	cfg := config.Config{AdvancePerRun: 40, TitleSignals: config.TitleSignals{Include: []string{"Inference"}}}
 	w := &wired{cfg: cfg}
@@ -143,8 +143,8 @@ func TestAdvancePlanTitleDropRespectsProtect(t *testing.T) {
 		if !p.TitleDrop(unmarked) {
 			t.Errorf("kind %d: unmarked excluded posting must be dropped", k)
 		}
-		if !p.TitleDrop(markedTitle) {
-			t.Errorf("kind %d: marked posting matching title rule must still be dropped", k)
+		if p.TitleDrop(markedTitle) {
+			t.Errorf("kind %d: marked posting matching title rule must not be dropped", k)
 		}
 	}
 }

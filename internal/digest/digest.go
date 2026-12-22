@@ -117,44 +117,12 @@ func Select(recs []ledger.Record, m map[posting.Key]marks.Mark) []ledger.Record 
 
 // Options carry what the digest cannot compute itself.
 type Options struct {
-	// Semantic returns a role's calibrated 0-1 similarity to the knowledge
-	// base, or false when none is cached for it (the ranker then takes its
-	// prior: unknown is never scored as 0). Nil means no embeddings.
-	Semantic func(r ledger.Record) (float64, bool)
-	// Rules demote a kept role whose triage reading matches one (drop rules
-	// it passed under their threshold, and rank penalties); TitleRank is the
-	// title signals' Rank, nil for none. The same as `vani jobs` applies.
-	Rules     []jobinsight.DropRule
-	TitleRank func(title string) int
-	// Target and Hits are jobinsight.RankContext.Target and Hits: whether a
-	// target summary is configured and the distinct boilerplate-stripped target
-	// terms a posting's title and further body name. Zero values leave the
-	// keyword part unknown (its prior).
-	Target bool
-	Hits   func(r ledger.Record) (title, body int)
-	// AgeNeutral is jobinsight.RankContext.AgeNeutral: employers whose undated
-	// postings are not aged.
-	AgeNeutral map[string]bool
-	// KBMatch is jobinsight.RankContext.KBMatch: the language model's read of a
-	// role's work, where it was asked.
-	KBMatch func(r ledger.Record) (jobinsight.Slot, bool)
-
-	// Manual is jobinsight.RankContext.Manual: the owner's current manual
-	// readings, which outrank the primary's and the escalation's.
-	Manual func(r ledger.Record, slot string) (string, bool)
-
-	// EscalateBelowP is jobinsight.RankContext.EscalateBelowP: the escalation
-	// threshold under which a slot is ranked on the escalation tier's reading; 0
-	// ranks on the primary's alone.
-	EscalateBelowP float64
-
-	// HalfLifeDays is jobinsight.RankContext.HalfLifeDays: the age that halves
-	// the freshness bonus, as `vani jobs --half-life`. Outside (0, MaxHalfLifeDays]
-	// means the default.
-	HalfLifeDays float64
-	// Weights is jobinsight.RankContext.Weights: the fitted rank weights, nil
-	// for the hand weights.
-	Weights *jobinsight.Weights
+	// RankContext carries the shared ranking context (Semantic, DropRules,
+	// TitleRank, Target, Hits, AgeNeutral, KBMatch, Manual, BelowStaff,
+	// EscalateBelowP, HalfLifeDays, Weights, etc.) constructed by the caller's
+	// scoring service. When nil, newScorer builds a default RankContext from
+	// the ledger records, marks, and digest date.
+	RankContext *jobinsight.RankContext
 
 	// Quiet is the marks history the "Quiet since applied" section reads; nil
 	// leaves the section out. It is not a ranking input.
@@ -190,9 +158,13 @@ type Options struct {
 	// without a new sighting. Zero uses pipeline.DefaultPartialFreshnessTTL;
 	// negative disables.
 	PartialFreshnessTTL time.Duration
+	// AbsentDropped is the set of dropped posting keys whose board's clean full
+	// listings have omitted them across their hold window (pipeline.DroppedLiveness).
+	AbsentDropped map[posting.Key]bool
 	// TopOpenMaxAge caps how old (from PostedAt or FirstSeen) a role in
 	// "Top open", or in either "Explore" pool, may be. Zero uses
-	// DefaultTopOpenMaxAge (30 days); negative disables.
+	// DefaultTopOpenMaxAge (30 days); negative disables. Undated postings from
+	// AgeNeutral employers are exempt.
 	TopOpenMaxAge time.Duration
 	// NewRolesMaxAge caps how old (from PostedAt or FirstSeen) a new role in
 	// "Ranked roles" or "Not ranked" may be: a role older than that is likely
@@ -220,6 +192,7 @@ func (o Options) visibility(now time.Time) pipeline.VisibilityOptions {
 		StaleBoards:         o.StaleBoards,
 		WatchedBoards:       o.WatchedBoards,
 		PartialFreshnessTTL: o.PartialFreshnessTTL,
+		AbsentDropped:       o.AbsentDropped,
 	}
 }
 
@@ -267,9 +240,15 @@ type scorer struct {
 
 func newScorer(all []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) *scorer {
 	c := jobinsight.NewRankContext(all, m, now)
-	c.Semantic, c.DropRules, c.TitleRank, c.AgeNeutral, c.KBMatch = o.Semantic, o.Rules, o.TitleRank, o.AgeNeutral, o.KBMatch
-	c.Target, c.Hits = o.Target, o.Hits
-	c.HalfLifeDays, c.Weights, c.EscalateBelowP, c.Manual = o.HalfLifeDays, o.Weights, o.EscalateBelowP, o.Manual
+	if o.RankContext != nil {
+		rc := *o.RankContext
+		rc.Now = c.Now
+		rc.FirstCrawl = c.FirstCrawl
+		rc.UndatedBoard = c.UndatedBoard
+		rc.Company = c.Company
+		rc.Marks = c.Marks
+		c = rc
+	}
 	return &scorer{c: c, memo: map[posting.Key]jobinsight.Result{}}
 }
 
@@ -283,7 +262,8 @@ func (s *scorer) score(r ledger.Record) jobinsight.Result {
 }
 
 func selectAt(recs []ledger.Record, m map[posting.Key]marks.Mark, now time.Time, o Options) []ledger.Record {
-	out, _ := selectWith(recs, m, newScorer(recs, m, now, o), o.visibility(now), o.newRolesMaxAge(), o.AgeNeutral)
+	sc := newScorer(recs, m, now, o)
+	out, _ := selectWith(recs, m, sc, o.visibility(now), o.newRolesMaxAge(), sc.c.AgeNeutral)
 	return out
 }
 
@@ -316,15 +296,15 @@ func (o Options) newRolesMaxAge() time.Duration {
 	return o.TopOpenMaxAge
 }
 
-// newRoleTooOld is topOpenTooOld for a new role, except that an undated
-// posting (aged from FirstSeen) from an AgeNeutral employer is never too old.
+// newRoleTooOld reports whether r is older than maxAge at now
+// (pipeline.NewRoleTooOld), measured from the date ranking reads
+// (jobinsight.FreshAge: a plausible PostedAt, never later than FirstSeen, else
+// FirstSeen), so a placeholder PostedAt (1970) or a board's refreshed PostedAt
+// on an old repost cannot move a posting's age. An undated posting (aged from
+// FirstSeen) from an AgeNeutral employer is never too old, and a zero or future
+// reference fails safe and returns false.
 func newRoleTooOld(r ledger.Record, now time.Time, maxAge time.Duration, ageNeutral map[string]bool) bool {
-	if len(ageNeutral) > 0 {
-		if _, src := jobinsight.Fresh(r.Posting.PostedAt, r.FirstSeen, now); src == jobinsight.FromSeen && ageNeutral[strings.ToLower(strings.TrimSpace(r.Posting.Company))] {
-			return false
-		}
-	}
-	return topOpenTooOld(r, now, maxAge)
+	return pipeline.NewRoleTooOld(r, now, maxAge, ageNeutral)
 }
 
 // formatAgeCap formats a resolved new-roles age cap for the digest footer.
@@ -342,38 +322,25 @@ func formatAgeCap(d time.Duration) string {
 	return d.String()
 }
 
-// topOpenTooOld reports whether r is older than maxAge at now, measured from
-// the date ranking reads (jobinsight.FreshAge: a plausible PostedAt, never
-// later than FirstSeen, else FirstSeen), so a placeholder PostedAt (1970) or a
-// board's refreshed PostedAt on an old repost cannot move a posting's age. A
-// zero or future reference fails safe and returns false.
-func topOpenTooOld(r ledger.Record, now time.Time, maxAge time.Duration) bool {
-	if maxAge < 0 || now.IsZero() {
-		return false
-	}
-	if maxAge == 0 {
-		maxAge = DefaultTopOpenMaxAge
-	}
-	// No board first crawl is passed: only the date is read here, not whether
-	// the age is known.
-	ref, _, _ := jobinsight.FreshAge(r.Posting.PostedAt, r.FirstSeen, time.Time{}, now)
-	if ref.IsZero() || ref.After(now) {
-		return false
-	}
-	return now.Sub(ref) > maxAge
+// excludedDrop reports whether a user exclusion dropped r, by ApplyExclusions or
+// at triage (which records only the exclude backend).
+func excludedDrop(r ledger.Record) bool {
+	_, ok := eval.ExclusionDropClass(r)
+	return ok
 }
 
 // topOpen is up to n roles already digested, still listed, verified active,
-// within maxAge, and not marked (saved roles have their own section; hidden
-// and applied ones are done), by Relevance, then Score, then key
-// (jobinsight.CompareRelevance), with canonical company capping (diverse).
-func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration) []ledger.Record {
+// within maxAge (with undated postings from AgeNeutral employers exempt), and
+// not marked (saved roles have their own section; hidden and applied ones are
+// done), by Relevance, then Score, then key (jobinsight.CompareRelevance),
+// with canonical company capping (diverse).
+func topOpen(recs []ledger.Record, m map[posting.Key]marks.Mark, sc *scorer, co *samecompany.Companies, n int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []ledger.Record {
 	if n <= 0 {
 		return nil
 	}
 	var out []ledger.Record
 	for _, r := range recs {
-		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge) {
+		if r.Status == posting.Digested && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral) {
 			out = append(out, r)
 		}
 	}
@@ -401,17 +368,18 @@ func diverse(recs []ledger.Record, co *samecompany.Companies) []jobinsight.Diver
 
 // explore picks up to belowFold digested roles and up to dropped dropped roles,
 // all unmarked (a marked role is already judged, and a saved one is listed
-// under Saved), verified active, within maxAge (Top open's cap, read the same
-// way: a role older than that is likely filled, and its p_select counts only
-// the roles inside it), and none in skip, each pool ordered by a hash of the
+// under Saved), verified active, within maxAge (Top open's cap, with undated
+// postings from AgeNeutral employers exempt: a role older than that is likely
+// filled, and its p_select counts only the roles inside it), not hard-excluded
+// (excludedDrop), and none in skip, each pool ordered by a hash of the
 // date and the key: random to the ranking, the same for a given day.
-func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration) []explored {
+func explore(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.Time, skip map[posting.Key]bool, belowFold, dropped int, vis pipeline.VisibilityOptions, maxAge time.Duration, ageNeutral map[string]bool) []explored {
 	var fold, drop []ledger.Record
 	for _, r := range recs {
 		switch {
-		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
+		case r.Status == posting.Digested && m[r.Key] == marks.None && !skip[r.Key] && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			fold = append(fold, r)
-		case r.Status == posting.Dropped && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !topOpenTooOld(r, vis.Now, maxAge):
+		case r.Status == posting.Dropped && !excludedDrop(r) && m[r.Key] == marks.None && pipeline.IsActiveForSurface(r, vis) && !newRoleTooOld(r, vis.Now, maxAge, ageNeutral):
 			drop = append(drop, r)
 		}
 	}
@@ -446,47 +414,22 @@ type explored struct {
 	p      float64
 }
 
-// DropClass names why a dropped record was dropped, from its triage
-// annotations (the folded record keeps no event reason): the backend that read
-// it ("title" for a title reading) and the slot of the first drop rule its
-// readings match, as "title:role_fit". It never names the rule's value: rule
-// values can reveal the owner's work authorization (rankconfig.go), and the
-// class reaches the digest and the feedback log. "" for a record that is not
-// dropped.
+// DropClass names why a dropped record was dropped, matching eval.DropClass:
+// "exclude:<field>" for exclusion drops (both ApplyExclusions and
+// EvaluatePostingProtected), "title:<slot>" or "model:<slot>" for rule drops,
+// and "<who>:other" when no rule explains it. It never names a rule's value:
+// rule values can reveal the owner's work authorization (rankconfig.go), and
+// the class reaches the digest and the feedback log. "" for a record that is
+// not dropped.
 func DropClass(r ledger.Record, rules []jobinsight.DropRule) string {
 	if r.Status != posting.Dropped {
 		return ""
 	}
-	backend := token(r.Annotations[ledger.AnnTriagePrefix+"backend"])
-	if backend == "" {
-		backend = "unknown"
+	evalRules := make([]eval.DropRule, len(rules))
+	for i, rule := range rules {
+		evalRules[i] = eval.DropRule{Slot: rule.Slot, Values: rule.Values}
 	}
-	for _, rule := range rules {
-		v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+rule.Slot])
-		for _, want := range rule.Values {
-			if v != "" && v == want {
-				if b := token(r.Annotations[ledger.AnnTriagePrefix+rule.Slot+".backend"]); b != "" {
-					backend = b
-				}
-				return backend + ":" + token(rule.Slot)
-			}
-		}
-	}
-	return backend + ":other"
-}
-
-// token keeps the characters of s that are safe in a class name, at most 40.
-func token(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
-		if b.Len() >= 40 {
-			break
-		}
-		if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '_' || r == '-' || r == '.' || r == '/' {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return eval.DropClass(r, evalRules)
 }
 
 // savedWith returns the roles the user saved in Jobs whose posting is still
@@ -607,14 +550,14 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	sc := newScorer(recs, m, date, o)
 	vis := o.visibility(date)
 	newMaxAge := o.newRolesMaxAge()
-	sel, staleWithheld := selectWith(recs, m, sc, vis, newMaxAge, o.AgeNeutral)
+	sel, staleWithheld := selectWith(recs, m, sc, vis, newMaxAge, sc.c.AgeNeutral)
 	var shown []Shown
 	show := func(r ledger.Record, section string) {
 		// A record still without its text (a saved closed role whose body could
 		// not be read back) is listed, but its score would be one computed on an
 		// empty description, so none is recorded.
 		s := Shown{Key: r.Key, Section: section, Position: len(shown) + 1, Status: r.Status,
-			DropClass: DropClass(r, o.Rules), NotScored: r.BodyEvicted}
+			DropClass: DropClass(r, sc.c.DropRules), NotScored: r.BodyEvicted}
 		if !r.BodyEvicted {
 			s.Result = sc.score(r)
 		}
@@ -663,7 +606,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			show(r, SectionUnranked)
 		}
 	}
-	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge)
+	top := topOpen(recs, m, sc, o.Companies, min(o.TopOpen, MaxTopOpen), vis, o.TopOpenMaxAge, sc.c.AgeNeutral)
 	if len(top) > 0 {
 		fmt.Fprintf(&b, "## Top open (%d)\n\n", len(top))
 		b.WriteString("The best roles listed before and still open, by fit alone: age is left out, so a strong role does not sink because it is a few weeks old.\n\n")
@@ -677,7 +620,7 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 	for _, r := range top {
 		skip[r.Key] = true
 	}
-	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge); len(ex) > 0 {
+	if ex := explore(recs, m, date, skip, min(o.ExploreBelowFold, MaxExplore), min(o.ExploreDropped, MaxExplore), vis, o.TopOpenMaxAge, sc.c.AgeNeutral); len(ex) > 0 {
 		fmt.Fprintf(&b, "## Explore (%d)\n\n", len(ex))
 		b.WriteString("Picked at random from roles ranked lower and roles that were dropped, so Vani can learn what it misses. Judge one with `vani audit answer --key KEY --verdict yes|maybe|no --source STRATUM --p-select P`, using the stratum and p_select on its row.\n\n")
 		for _, x := range ex {
@@ -685,18 +628,18 @@ func RenderShown(recs []ledger.Record, m map[posting.Key]marks.Mark, date time.T
 			if r.BodyEvicted {
 				full, ok := o.hydrate(r)
 				if !ok {
-					writeUnscored(&b, r, DropClass(r, o.Rules))
+					writeUnscored(&b, r, DropClass(r, sc.c.DropRules))
 					fmt.Fprintf(&b, "  - Drawn: stratum `%s` · p_select %s\n", x.source, strconv.FormatFloat(x.p, 'g', 6, 64))
 					shown = append(shown, Shown{Key: r.Key, Section: SectionExplore, Position: len(shown) + 1, Status: r.Status,
-						DropClass: DropClass(r, o.Rules), Source: x.source, PSelect: x.p, NotScored: true})
+						DropClass: DropClass(r, sc.c.DropRules), Source: x.source, PSelect: x.p, NotScored: true})
 					continue
 				}
 				r = full
 			}
-			writeBrief(&b, r, sc.score(r), DropClass(r, o.Rules))
+			writeBrief(&b, r, sc.score(r), DropClass(r, sc.c.DropRules))
 			fmt.Fprintf(&b, "  - Drawn: stratum `%s` · p_select %s\n", x.source, strconv.FormatFloat(x.p, 'g', 6, 64))
 			shown = append(shown, Shown{Key: r.Key, Section: SectionExplore, Position: len(shown) + 1, Status: r.Status,
-				DropClass: DropClass(r, o.Rules), Result: sc.score(r), Source: x.source, PSelect: x.p})
+				DropClass: DropClass(r, sc.c.DropRules), Result: sc.score(r), Source: x.source, PSelect: x.p})
 		}
 		b.WriteString("\n")
 	}

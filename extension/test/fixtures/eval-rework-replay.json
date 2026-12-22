@@ -190,17 +190,94 @@
         { "id": "s1_a3", "action": "keep", "reason": "Phone already filled" },
         { "id": "s1_a4", "action": "keep", "reason": "City already filled" },
         { "id": "s1_a5", "action": "keep", "reason": "Country already filled" },
-        { "id": "s1_a6", "action": "keep", "reason": "LinkedIn already filled" },
-        { "id": "s1_a7", "action": "keep", "reason": "Primary programming language already filled" },
-        { "id": "s1_a8", "action": "keep", "reason": "Academic credential already filled" },
-        { "id": "s1_a9", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
-        { "id": "s1_a10", "action": "set", "from": ["work authorization"], "basis": "bank", "confidence": "high", "reason": "Fill work authorization from withheld saved answer" },
-        { "id": "s1_a11", "action": "keep", "reason": "Sponsorship already filled" },
-        { "id": "s1_a12", "action": "keep", "reason": "Relocation already filled" },
-        { "id": "s1_a13", "action": "keep", "reason": "Referral source already filled" },
+        { "id": "s1_a6", "action": "keep", "reason": "Work Experience Job Title already filled" },
+        { "id": "s1_a7", "action": "keep", "reason": "Work Experience Company already filled" },
+        { "id": "s1_a8", "action": "keep", "reason": "Work Experience From date already filled" },
+        { "id": "s1_a9", "action": "keep", "reason": "LinkedIn already filled" },
+        { "id": "s1_a10", "action": "keep", "reason": "Primary programming language already filled" },
+        { "id": "s1_a11", "action": "keep", "reason": "Academic credential already filled" },
+        { "id": "s1_a12", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
+        { "id": "s1_a13", "action": "set", "from": ["work authorization"], "basis": "bank", "confidence": "high", "reason": "Fill work authorization from withheld saved answer" },
+        { "id": "s1_a14", "action": "keep", "reason": "Sponsorship already filled" },
+        { "id": "s1_a15", "action": "keep", "reason": "Relocation already filled" },
+        { "id": "s1_a16", "action": "keep", "reason": "Referral source already filled" },
         { "id": "s2_a0", "action": "keep", "reason": "Notice window already filled on step 2" },
         { "id": "s2_a1", "action": "keep", "reason": "Arbitration agreement already filled on step 2" },
         { "id": "s2_a2", "action": "keep", "reason": "AI policy already filled on step 2" }
+      ]
+    },
+    "dynamic-spa": {
+      "fields": [
+        { "id": "s1_a0", "action": "keep", "reason": "First name already filled from bank" },
+        { "id": "s1_a1", "action": "keep", "reason": "Last name already filled from bank" },
+        { "id": "s1_a2", "action": "keep", "reason": "Email already filled from bank" },
+        { "id": "s1_a3", "action": "keep", "reason": "Phone reconciled after in-pass wipe" },
+        { "id": "s1_a4", "action": "keep", "reason": "City reconciled after post-pass wipe" },
+        { "id": "s1_a5", "action": "keep", "reason": "LinkedIn filled after in-pass attribute reveal" },
+        { "id": "s1_a6", "action": "keep", "reason": "Website filled after post-pass attribute reveal" },
+        { "id": "s1_a7", "action": "set", "from": ["country"], "basis": "bank", "confidence": "high", "reason": "Fill country from withheld saved answer" },
+        { "id": "s1_a8", "action": "set", "from": ["visa sponsorship"], "basis": "bank", "confidence": "high", "reason": "Fill visa sponsorship from withheld saved answer" },
+        { "id": "s2_a0", "action": "keep", "reason": "Primary programming language already filled on step 2" },
+        { "id": "s2_a1", "action": "keep", "reason": "Arbitration agreement already filled on step 2" },
+        { "id": "s2_a2", "action": "keep", "reason": "AI policy already filled on step 2" },
+        { "id": "s2_a3", "action": "keep", "reason": "Signature date already filled on step 2" },
+        { "id": "s2_a4", "action": "keep", "reason": "Privacy consent already checked on step 2" }
+      ]
+    },
+    "generic-careers": {
+      "fields": [
+        { "id": "s1_a0", "action": "keep", "reason": "First Name already filled" },
+        { "id": "s1_a1", "action": "keep", "reason": "Last Name already filled" },
+        { "id": "s1_a2", "action": "keep", "reason": "Email Address already filled" },
+        { "id": "s1_a3", "action": "keep", "reason": "Phone Number already filled" },
+        { "id": "s1_a4", "action": "keep", "reason": "City already filled" },
+        { "id": "s1_a5", "action": "keep", "reason": "Country already filled" },
+        { "id": "s1_a6", "action": "keep", "reason": "Technical skills already filled" },
+        { "id": "s1_a7", "action": "keep", "reason": "LinkedIn Profile already filled" },
+        { "id": "s1_a8", "action": "keep", "reason": "Will you now or in the future require visa sponsorship already filled" },
+        { "id": "s1_a9", "action": "keep", "reason": "Are you open to relocation already filled" },
+        { "id": "s1_a10", "action": "keep", "reason": "Where you'll work from already filled" },
+        { "id": "s2_a0", "action": "keep", "reason": "Which programming language do you primarily build systems in already filled on step 2" },
+        { "id": "s2_a1", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
+        { "id": "s2_a2", "action": "keep", "reason": "Arbitration Agreement already filled on step 2" },
+        { "id": "s2_a3", "action": "keep", "reason": "AI policy for applications already filled on step 2" },
+        { "id": "s2_a4", "action": "keep", "reason": "Signature date already filled on step 2" },
+        { "id": "s2_a5", "action": "keep", "reason": "I acknowledge the candidate privacy notice already filled on step 2" }
+      ]
+    },
+    "shadow-portal": {
+      "fields": [
+        { "id": "s1_a0", "action": "keep", "reason": "First Name already filled" },
+        { "id": "s1_a1", "action": "keep", "reason": "Last Name already filled" },
+        { "id": "s1_a2", "action": "keep", "reason": "Email Address already filled" },
+        { "id": "s1_a3", "action": "keep", "reason": "Phone Number already filled" },
+        { "id": "s1_a4", "action": "keep", "reason": "Country already filled" },
+        { "id": "s1_a5", "action": "keep", "reason": "Technical skills already filled" },
+        { "id": "s1_a6", "action": "keep", "reason": "Will you now or in the future require visa sponsorship already filled" },
+        { "id": "s1_a7", "action": "keep", "reason": "Are you open to relocation already filled" },
+        { "id": "s2_a0", "action": "keep", "reason": "Required transition notice window already filled on step 2" },
+        { "id": "s2_a1", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
+        { "id": "s2_a2", "action": "keep", "reason": "Arbitration Agreement already filled on step 2" },
+        { "id": "s2_a3", "action": "keep", "reason": "AI policy for applications already filled on step 2" },
+        { "id": "s2_a4", "action": "keep", "reason": "Signature date already filled on step 2" },
+        { "id": "s2_a5", "action": "keep", "reason": "I acknowledge the candidate privacy notice already filled on step 2" }
+      ]
+    },
+    "signin-portal": {
+      "fields": [
+        { "id": "s1_a0", "action": "keep", "reason": "Email Address already filled" },
+        { "id": "s2_a0", "action": "keep", "reason": "First Name already filled on step 2" },
+        { "id": "s2_a1", "action": "keep", "reason": "Last Name already filled on step 2" },
+        { "id": "s2_a2", "action": "keep", "reason": "Phone Number already filled on step 2" },
+        { "id": "s2_a3", "action": "keep", "reason": "Country already filled on step 2" },
+        { "id": "s2_a4", "action": "keep", "reason": "Will you now or in the future require visa sponsorship already filled on step 2" },
+        { "id": "s2_a5", "action": "keep", "reason": "From already filled on step 2" },
+        { "id": "s2_a6", "action": "keep", "reason": "Which programming language do you primarily build systems in already filled on step 2" },
+        { "id": "s2_a7", "action": "set", "text": "Two weeks", "from": ["earliest start date"], "basis": "bank", "confidence": "high", "reason": "Matches saved earliest start date" },
+        { "id": "s2_a8", "action": "keep", "reason": "Arbitration Agreement already filled on step 2" },
+        { "id": "s2_a9", "action": "keep", "reason": "AI policy for applications already filled on step 2" },
+        { "id": "s2_a10", "action": "keep", "reason": "Signature date already filled on step 2" },
+        { "id": "s2_a11", "action": "keep", "reason": "I acknowledge the candidate privacy notice already filled on step 2" }
       ]
     }
   }

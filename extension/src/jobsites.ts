@@ -19,6 +19,7 @@
 
 import { AGGREGATOR_JOB_SITE_DOMAINS, INDEED_DOMAINS, UNSUPPORTED_SAVE_DOMAINS } from "./aggregator_hosts_gen";
 import { isWorkdaySharedHost } from "./applied";
+import { ATS_HOST_DOMAINS, type AtsHostKind } from "./hostregistry";
 import { DEFAULT_PROFILE, type UserTargetProfile } from "./relevance";
 
 export { INDEED_DOMAINS };
@@ -51,33 +52,27 @@ const MAX_SLUG_CHARS = 100;
 const SITE_DOMAINS: Record<JobSite, readonly string[]> = AGGREGATOR_JOB_SITE_DOMAINS;
 
 export type ClassifiedHost =
-  | "workday"
-  | "greenhouse"
-  | "lever"
-  | "ashby"
-  | "smartrecruiters"
-  | "taleo"
-  | "icims"
-  | "bamboohr"
-  | "rippling"
-  | "successfactors"
+  | AtsHostKind
   | "linkedin"
   | "indeed"
   | "glassdoor"
   | "naukri";
 
-const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = [
-  ["workday", ["myworkdayjobs.com", "workday.com", "myworkday.com"]],
-  ["greenhouse", ["greenhouse.io"]],
-  ["lever", ["lever.co"]],
-  ["ashby", ["ashbyhq.com"]],
-  ["smartrecruiters", ["smartrecruiters.com"]],
-  ["taleo", ["taleo.net", "oraclecloud.com"]],
-  ["icims", ["icims.com"]],
-  ["bamboohr", ["bamboohr.com"]],
-  ["rippling", ["rippling-ats.com", "rippling.com"]],
-  ["successfactors", ["successfactors.com", "successfactors.eu", "sapsf.com", "sapsf.eu"]],
+const ATS_DOMAINS: ReadonlyArray<readonly [ClassifiedHost, readonly string[]]> = ATS_HOST_DOMAINS;
+
+/**
+ * Recognized hosted ATS domains permitted as cross-origin job URL targets from a company's listing page.
+ * Kept aligned with `ATS_DOMAINS`, `macos/Sources/VaniApplyKit/JobIngest.swift`, and `internal/inbox/hostscope.go`.
+ */
+export const RECOGNIZED_ATS_DOMAINS: readonly string[] = [
+  ...ATS_DOMAINS.flatMap(([, domains]) => domains),
+  "myworkdaysite.com",
 ];
+
+const TWO_PART_CC_SLDS: ReadonlySet<string> = new Set([
+  "co", "com", "org", "net", "edu", "gov", "ac", "mil", "ne", "or", "gob", "gv", "go",
+]);
+const IPV4_HOST = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 
 function normHost(host: string): string {
   return host.trim().toLowerCase().replace(/\.$/, "");
@@ -85,6 +80,61 @@ function normHost(host: string): string {
 
 export function matchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith("." + domain);
+}
+
+/** True when `host` is a recognized hosted ATS domain (or subdomain thereof). */
+export function isRecognizedAtsHost(host: string): boolean {
+  const h = normHost(host);
+  if (!h) return false;
+  return isWorkdaySharedHost(h) || RECOGNIZED_ATS_DOMAINS.some(d => matchesDomain(h, d));
+}
+
+function registrableDomain(host: string): string | null {
+  const h = normHost(host);
+  if (!h || h.includes(":") || IPV4_HOST.test(h)) return null;
+  const labels = h.split(".");
+  if (labels.some(l => l === "")) return null;
+  if (labels.length < 2) return null;
+  const tld = labels[labels.length - 1]!;
+  const sld = labels[labels.length - 2]!;
+  if (tld.length === 2 && TWO_PART_CC_SLDS.has(sld)) {
+    // A bare 2-part public suffix (e.g. "co.uk") has no registrable domain.
+    return labels.length >= 3 ? labels.slice(-3).join(".") : null;
+  }
+  return labels.slice(-2).join(".");
+}
+
+/** True when two hostnames are identical or share the same registrable domain (same-site). */
+export function isSameSiteHost(a: string, b: string): boolean {
+  const ha = normHost(a);
+  const hb = normHost(b);
+  if (!ha || !hb) return false;
+  if (ha === hb) return true;
+  const ra = registrableDomain(ha);
+  const rb = registrableDomain(hb);
+  return ra !== null && ra === rb;
+}
+
+/**
+ * True when a scraped job URL's host is allowed for a listing page's host:
+ * either same-site (same registrable domain or subdomain) with `pageHost` or a recognized ATS domain.
+ */
+export function isAllowedJobHost(jobHost: string, pageHost: string): boolean {
+  return isSameSiteHost(jobHost, pageHost) || isRecognizedAtsHost(jobHost);
+}
+
+/** True when `jobUrl` and `pageUrl` parse as http(s) URLs and `jobUrl`'s host is allowed for `pageUrl`. */
+export function isAllowedJobUrl(jobUrl: string, pageUrl: string): boolean {
+  try {
+    const ju = new URL(jobUrl);
+    const pu = new URL(pageUrl);
+    if ((ju.protocol !== "http:" && ju.protocol !== "https:") || (pu.protocol !== "http:" && pu.protocol !== "https:")) {
+      return false;
+    }
+    return isAllowedJobHost(ju.hostname, pu.hostname);
+  } catch {
+    return false;
+  }
 }
 
 /**

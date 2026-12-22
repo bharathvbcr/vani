@@ -253,3 +253,89 @@ func TestClearanceFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestBoundedDriftAndShortfall(t *testing.T) {
+	base := fixtureJobs(t)[0]
+	mk := func(i int) map[string]any {
+		j := map[string]any{}
+		for k, v := range base {
+			j[k] = v
+		}
+		id := fmt.Sprint(25000000 + i)
+		j["id_icims"], j["job_path"] = id, "/en/jobs/"+id+"/role"
+		return j
+	}
+	var all []map[string]any
+	for i := 0; i < 155; i++ {
+		all = append(all, mk(i))
+	}
+
+	t.Run("1-row count increase raises floor and finishes cleanly", func(t *testing.T) {
+		calls := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			calls++
+			if calls == 1 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(150, all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(151, all[100:151]))}, true
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board("a"))
+		if err != nil || len(got) != 151 || held != 0 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 151, nil, 0", len(got), err, held)
+		}
+	})
+
+	t.Run("1-row count decrease with empty final page succeeds and holds shortfall", func(t *testing.T) {
+		calls := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			calls++
+			switch calls {
+			case 1:
+				return srctest.Reply{Status: 200, Body: []byte(reply(101, all[:100]))}, true
+			default:
+				return srctest.Reply{Status: 200, Body: []byte(reply(100, []map[string]any{}))}, true
+			}
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board("a"))
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("shifted duplicate and zero-growth final page within shortfall succeeds and holds", func(t *testing.T) {
+		calls := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			calls++
+			switch calls {
+			case 1:
+				return srctest.Reply{Status: 200, Body: []byte(reply(101, all[:100]))}, true
+			default:
+				return srctest.Reply{Status: 200, Body: []byte(reply(101, all[99:100]))}, true
+			}
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := s.List(ctx, board("a"))
+		if err != nil || len(got) != 100 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 100, nil, 1", len(got), err, held)
+		}
+	})
+
+	t.Run("empty final page past shortfall fails with ErrShape", func(t *testing.T) {
+		calls := 0
+		s, _ := newSource(func(r srctest.Request) (srctest.Reply, bool) {
+			calls++
+			if calls == 1 {
+				return srctest.Reply{Status: 200, Body: []byte(reply(105, all[:100]))}, true
+			}
+			return srctest.Reply{Status: 200, Body: []byte(reply(100, []map[string]any{}))}, true
+		})
+		if got, err := s.List(context.Background(), board("a")); !errors.Is(err, ErrShape) || len(got) != 0 {
+			t.Fatalf("got %d postings, err=%v; want ErrShape", len(got), err)
+		}
+	})
+}

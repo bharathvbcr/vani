@@ -50,18 +50,30 @@ var sensitiveStems = func() map[string]bool {
 	return m
 }()
 
+// triageInputsChanged reports whether cur changes a triage-relevant header
+// field compared to old: the semantic role title (roleTitle), explicit
+// work-mode qualifiers in the title (titleWorkModes), or the normalized
+// location and remote flag (looseLocation). Cosmetic formatting changes that
+// leave all three unchanged return false.
+func triageInputsChanged(old, cur posting.Posting) bool {
+	return roleTitle(old.Title) != roleTitle(cur.Title) ||
+		titleWorkModes(old.Title) != titleWorkModes(cur.Title) ||
+		looseLocation(old) != looseLocation(cur)
+}
+
 // KeepAcrossEdit decides whether an edit to a posting's description is small
 // and safe enough for its triage to stand. It keeps only when all hold:
 //
 //   - both board texts (srcutil.SourceText) are within EditKeepMaxBytes and
 //     hold NearDupMinWords words, so there is something to compare;
 //   - their 5-word shingles overlap by at least EditKeepJaccard;
-//   - the role title (roleTitle) and the places (looseLocation) are unchanged;
+//   - the triage-relevant header fields (triageInputsChanged: roleTitle,
+//     titleWorkModes, and looseLocation) are unchanged;
 //   - no shingle holding a sensitive word was added, removed or altered.
 //
 // Anything else re-asks. score is the overlap, for the kept annotation.
 func KeepAcrossEdit(old, cur posting.Posting) (score string, keep bool) {
-	if roleTitle(old.Title) != roleTitle(cur.Title) || looseLocation(old) != looseLocation(cur) {
+	if triageInputsChanged(old, cur) {
 		return "", false
 	}
 	// SourceText, not SourceTextFor: a changed Dice Skills line is a changed

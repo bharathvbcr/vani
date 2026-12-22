@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
 	"github.com/bharathvbcr/Vani/internal/sources/srctest"
@@ -43,7 +44,7 @@ func TestFixture(t *testing.T) {
 	want := []posting.Posting{
 		{
 			Key: "ab:ashby:7d8ec4fe-50aa-4d7e-9eec-db7b2d14bcbd", ATS: posting.Ashby, Company: "Ashby",
-			Title: "Mid-Market Solutions Engineering Manager", Location: "Remote - US", Remote: true,
+			Title: "Mid-Market Solutions Engineering Manager", Location: "Remote - US; Remote - Canada", Remote: true,
 			Department: "Sales",
 			URL:        "https://jobs.ashbyhq.com/ashby/7d8ec4fe-50aa-4d7e-9eec-db7b2d14bcbd",
 			ApplyURL:   "https://jobs.ashbyhq.com/ashby/7d8ec4fe-50aa-4d7e-9eec-db7b2d14bcbd/application",
@@ -51,7 +52,7 @@ func TestFixture(t *testing.T) {
 		},
 		{
 			Key: "ab:ashby:c62ec47a-8de9-4781-b1f7-563a229c4e90", ATS: posting.Ashby, Company: "Ashby",
-			Title: "GTM Systems Analyst", Location: "Remote - US", Remote: true, Department: "Sales",
+			Title: "GTM Systems Analyst", Location: "Remote - US; Remote - European Union; Remote - Canada; Ireland", Remote: true, Department: "Sales",
 			URL:      "https://jobs.ashbyhq.com/ashby/c62ec47a-8de9-4781-b1f7-563a229c4e90",
 			ApplyURL: "https://jobs.ashbyhq.com/ashby/c62ec47a-8de9-4781-b1f7-563a229c4e90/application",
 			PostedAt: time.Date(2026, 8, 27, 15, 22, 29, 182_000_000, time.UTC), SeenAt: fixedNow,
@@ -267,5 +268,54 @@ func TestNewAndATS(t *testing.T) {
 	}
 	if _, err := src.List(context.Background(), board); err == nil {
 		t.Fatal("nil doer must error, not panic")
+	}
+}
+
+func TestSecondaryLocations(t *testing.T) {
+	body := `{"jobs":[{
+		"id":"multi",
+		"title":"Backend Engineer",
+		"location":"  London,  UK ",
+		"secondaryLocations":[
+			{"location":"london, uk"},
+			{"location":""},
+			{"location":"   "},
+			{"location":"San Francisco, CA"},
+			{"location":"New  York, NY"},
+			{"location":"SAN FRANCISCO, CA"}
+		],
+		"jobUrl":"https://x.test/multi"
+	}]}`
+	s, _ := newSource(one(200, body))
+	got, err := s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("got %d, %v", len(got), err)
+	}
+	want := "London, UK; San Francisco, CA; New York, NY"
+	if got[0].Location != want {
+		t.Fatalf("Location = %q, want %q", got[0].Location, want)
+	}
+	onlyUS := config.Exclude{OnlyLocations: []string{"United States"}}
+	if why, dropped := onlyUS.Match(got[0]); dropped {
+		t.Fatalf("US secondary location behind foreign primary was dropped: %q", why)
+	}
+
+	// Cap at maxLocations (20) distinct locations.
+	var sb strings.Builder
+	sb.WriteString(`{"jobs":[{"id":"cap","title":"T","location":"City 0","secondaryLocations":[`)
+	for i := 1; i <= 25; i++ {
+		if i > 1 {
+			sb.WriteByte(',')
+		}
+		fmt.Fprintf(&sb, `{"location":"City %d"}`, i)
+	}
+	sb.WriteString(`],"jobUrl":"https://x.test/cap"}]}`)
+	s, _ = newSource(one(200, sb.String()))
+	got, err = s.List(context.Background(), board)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("cap: got %d, %v", len(got), err)
+	}
+	if n := strings.Count(got[0].Location, "; ") + 1; n != 20 {
+		t.Fatalf("joined %d locations, want 20: %q", n, got[0].Location)
 	}
 }

@@ -108,9 +108,15 @@ type HeldOut struct {
 	Ranked  int           `json:"ranked"`   // labelled postings ranked: every distinct key whose label line carries a triage slot (a would_apply-only line is not ranked)
 	HeldOut []posting.Key `json:"held_out"` // in rank order
 	Fit     int           `json:"fit"`
-	// Promotions is BuildReport's Promotion table computed over the held-out
-	// postings' labels only, with the same arithmetic and the same Names.
+	// Promotions is BuildReport's uniform Promotion table computed over the
+	// held-out postings' labels only, with the same arithmetic and the same Names.
 	Promotions []Promotion `json:"promotions"`
+	// EscalatePromotions and DropCandidatePromotions hold conditioned shadow
+	// subsets over the held-out postings, kept separate from Promotions.
+	EscalatePromotions      []Promotion `json:"escalate_promotions,omitempty"`
+	DropCandidatePromotions []Promotion `json:"drop_candidate_promotions,omitempty"`
+	SelectedOnReading       int         `json:"selected_on_reading,omitempty"`
+	Engineering             int         `json:"engineering,omitempty"`
 }
 
 // BuildHeldOut reads the label set in s once and returns both the all-labels
@@ -136,19 +142,29 @@ func BuildHeldOut(recs []ledger.Record, s *Store, names Names, sp Split) (Report
 	if bad > 0 {
 		return Report{}, HeldOut{}, fmt.Errorf("eval: %d label lines are unreadable; a held-out split over a partial label file could hold out the wrong postings (plain `vani eval` reports them)", bad)
 	}
-	labels = triageLabels(labels)
 	all := buildReport(recs, labels, bad, nil, names)
-	keys := make([]posting.Key, 0, len(labels))
-	for k := range labels {
+	unbiased, selectedOut, engineeringOut := unbiasedTriageLabels(labels)
+	keys := make([]posting.Key, 0, len(unbiased))
+	for k := range unbiased {
 		keys = append(keys, k)
 	}
 	held, fit := sp.Assign(keys)
 	sub := make(map[posting.Key]Entry, len(held))
 	for _, k := range held {
-		sub[k] = labels[k]
+		sub[k] = unbiased[k]
 	}
 	rep := buildReport(recs, sub, 0, nil, names)
-	return all, HeldOut{Split: sp, Ranked: len(keys), HeldOut: held, Fit: len(fit), Promotions: rep.Promotions}, nil
+	return all, HeldOut{
+		Split:                   sp,
+		Ranked:                  len(keys),
+		HeldOut:                 held,
+		Fit:                     len(fit),
+		Promotions:              rep.Promotions,
+		EscalatePromotions:      rep.EscalatePromotions,
+		DropCandidatePromotions: rep.DropCandidatePromotions,
+		SelectedOnReading:       selectedOut,
+		Engineering:             engineeringOut,
+	}, nil
 }
 
 // LookupSplit returns the registered split named name.
@@ -174,10 +190,10 @@ func (h HeldOut) Insufficiency(p Promotion) string {
 	case p.Asked < floor:
 		return fmt.Sprintf("%d asked, needs %d (the split holds out %d and allows %d skips); label or record readings for %d more held-out postings, %s",
 			p.Asked, floor, h.Split.Size, HeldOutAllowedSkips, floor-p.Asked, smallerSplitAdvice(p.Asked, "asked"))
-	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.ShadowAnswered >= p.PrimaryAnswered && p.Paired < floor:
+	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.coverageFailure() == "" && p.Paired < floor:
 		return fmt.Sprintf("%d paired, needs %d; %d more held-out postings both answered, %s",
 			p.Paired, floor, floor-p.Paired, smallerSplitAdvice(p.Paired, "paired"))
-	case p.PrimaryAnswered > 0 && p.ShadowAnswered >= p.PrimaryAnswered && p.Paired >= floor && p.Discordant() < MinDiscordant:
+	case p.ShadowAnswered > 0 && p.PrimaryAnswered > 0 && p.coverageFailure() == "" && p.Paired >= floor && p.Discordant() < MinDiscordant && !p.meetsHighAgreementGate():
 		why := fmt.Sprintf("%d discordant, needs %d; no split size lowers that threshold", p.Discordant(), MinDiscordant)
 		if d := p.Discordant(); d > 0 && len(h.HeldOut) > 0 {
 			// At the rate seen here (d per held-out posting) this many held-out
@@ -218,9 +234,17 @@ func (h HeldOut) Markdown() string {
 			h.Split.PromotionFloor(), h.Split.Size, h.Split.PromotionFloor(), HeldOutAllowedSkips, MinDiscordant)
 		for _, p := range h.Promotions {
 			if why := h.Insufficiency(p); why != "" {
-				fmt.Fprintf(&b, "- %s / %q vs %q: %s\n", p.Slot, p.Shadow, p.Primary, why)
+				fmt.Fprintf(&b, "- %s / %q vs %q: %s\n", p.Slot, formatShadowDisplay(p.Shadow, p.ShadowModel), p.Primary, why)
 			}
 		}
+	}
+	if len(h.EscalatePromotions) > 0 {
+		b.WriteString("\n### Held-out conditioned shadow: escalate (low-p subset)\n\n")
+		writePromotions(&b, h.EscalatePromotions, h.Split.PromotionFloor())
+	}
+	if len(h.DropCandidatePromotions) > 0 {
+		b.WriteString("\n### Held-out conditioned shadow: drop_candidates\n\n")
+		writePromotions(&b, h.DropCandidatePromotions, h.Split.PromotionFloor())
 	}
 	// Keys come from the label file, which a hand edit can fill with anything,
 	// so each is quoted: a newline in one cannot forge a line of this report.

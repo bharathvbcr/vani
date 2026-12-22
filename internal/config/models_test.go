@@ -155,9 +155,34 @@ func TestEveryOfferedModelIsPricedAndOwnedByItsProvider(t *testing.T) {
 			if m.InputNanoUSD <= 0 || m.OutputNanoUSD <= 0 || m.InputNanoUSD > MaxNanoUSDPerToken || m.OutputNanoUSD > MaxNanoUSDPerToken {
 				t.Errorf("%s/%s prices %d/%d", p.ID, m.ID, m.InputNanoUSD, m.OutputNanoUSD)
 			}
-			if modelFamilyProvider(m.ID) != p.ID {
-				t.Errorf("%s offers %s", p.ID, m.ID)
+			if (p.Type == ProviderTypeAnthropic || p.Type == ProviderTypeGemini) && p.BaseURL == "" {
+				if modelFamilyProvider(m.ID) != p.ID {
+					t.Errorf("%s offers %s", p.ID, m.ID)
+				}
 			}
 		}
+	}
+}
+
+func TestLLMSwitchAddsProviderHostOnce(t *testing.T) {
+	c := liveShape(t)
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "gemini", Model: "gemini-4-hydrogen"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.AllowedHosts, "generativelanguage.googleapis.com") {
+		t.Errorf("AllowedHosts missing gemini host: %v", c.AllowedHosts)
+	}
+	n := len(c.AllowedHosts)
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "gemini", Model: "gemini-4-hydrogen"}); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.AllowedHosts) != n {
+		t.Errorf("gemini host added twice: %v", c.AllowedHosts)
+	}
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "anthropic", Model: "claude-opus-5-5"}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(c.AllowedHosts, "api.anthropic.com") {
+		t.Errorf("AllowedHosts missing anthropic host: %v", c.AllowedHosts)
 	}
 }

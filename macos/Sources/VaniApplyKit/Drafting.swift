@@ -174,43 +174,27 @@ public enum AnthropicAccount {
     }
 }
 
-/// Which LLM provider Vani's config names (`llm.provider`), read leniently:
-/// only that key matters here, and judging the rest is vani's job. Nil when
-/// the file is missing, unreadable, oversized or names none, so vani runs
-/// without the launcher and reports its own config error.
+/// Minimal watchlist inspection for Adzuna board detection. Provider and key routing
+/// come from `vani config models` (`ModelSwitchClient.load()`), never duplicated here.
 public enum VaniConfig {
     static let maxBytes = 1 << 20
 
-    public static func llmProvider(configPath: String?) -> String? {
-        providers(configPath: configPath)?.llm?.provider
-    }
-
-    /// `decide.provider`: "openrouter" (also for an absent key or an unreadable config, as
-    /// vani reads it), "subq" or "gemini".
-    public static func decisionProvider(configPath: String?) -> String {
-        guard let p = providers(configPath: configPath)?.decide?.provider, !p.isEmpty else { return "openrouter" }
+    /// `autofill.provider`: "claude-code" (also for an absent or empty key or an unreadable
+    /// config, as vani reads it), "antigravity" or "manvi". Read here, not from
+    /// `vani config models`, because it decides whether a form review needs model keys at all.
+    public static func autofillProvider(configPath: String?) -> String {
+        guard let data = configData(configPath: configPath),
+              let p = (try? JSONDecoder().decode(AutofillFile.self, from: data))?.autofill?.provider,
+              !p.isEmpty else { return "claude-code" }
         return p
     }
 
-    /// The Keychain item and variable that carry the configured decision model's key into a
-    /// vani the app starts (cmd/vani decisionwire.go reads the same variables). An unknown
-    /// provider gets OpenRouter's, and vani then refuses the config with its own message.
-    public static func decisionKeyRoute(configPath: String?) -> ModelKeyRoute {
-        switch decisionProvider(configPath: configPath) {
-        case "subq": ModelKeyRoute(service: Keychain.subqService, envVar: "SUBQ_API_KEY")
-        case "gemini": ModelKeyRoute.aiStudio
-        default: ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY")
-        }
-    }
-
-    private struct ProvidersFile: Decodable {
+    private struct AutofillFile: Decodable {
         struct Named: Decodable { let provider: String? }
-        let llm: Named?
-        let decide: Named?
+        let autofill: Named?
     }
 
-    /// The watchlist's board kinds, decoded on their own so a watchlist this reader cannot
-    /// parse never changes what `providers` says.
+    /// The watchlist's board kinds, decoded on their own so an unrelated field never breaks it.
     private struct WatchlistFile: Decodable {
         struct Board: Decodable { let ats: String? }
         let watchlist: [Board]?
@@ -223,11 +207,6 @@ public enum VaniConfig {
         guard let data = configData(configPath: configPath),
               let file = try? JSONDecoder().decode(WatchlistFile.self, from: data) else { return false }
         return file.watchlist?.contains { $0.ats == "ad" } ?? false
-    }
-
-    private static func providers(configPath: String?) -> ProvidersFile? {
-        guard let data = configData(configPath: configPath) else { return nil }
-        return try? JSONDecoder().decode(ProvidersFile.self, from: data)
     }
 
     /// The config file's bytes, at most `maxBytes`; nil when missing, unreadable or larger.
@@ -266,11 +245,36 @@ public enum Keychain {
     /// VANI_ADZUNA_APP_ID and VANI_ADZUNA_APP_KEY when the watchlist has an Adzuna board
     /// (docs/SETUP.md). Not a model key, so not in `modelKeyServices`: Settings does not edit it.
     public static let adzunaService = "adzuna-api-key"
-    /// The items Settings may write or remove: the model keys vani's vault.ModelKey reads.
-    /// The Anthropic key stays with anthropic-account.
+    /// Known built-in default model-key items shown by Settings.
     public static let modelKeyServices = [openRouterService, subqService, geminiService]
+    /// Maximum byte length of a validated `{provider}-api-key` Keychain service name.
+    public static let maxModelServiceBytes = 64
+    private static let modelServiceSuffix = "-api-key"
     /// A pasted key longer than this is not a key.
     public static let maxModelKeyBytes = 4096
+
+    /// Whether `service` is a valid provider-keyed Keychain service name matching
+    /// `^[a-z0-9-]+-api-key$` up to 64 bytes, rejecting empty segments, leading or
+    /// trailing hyphens in the provider slug, uppercase letters, whitespace, non-ASCII,
+    /// and path separators.
+    public static func isValidModelService(_ service: String) -> Bool {
+        guard !service.isEmpty, service.utf8.count <= maxModelServiceBytes,
+              service.hasSuffix(modelServiceSuffix) else { return false }
+        let slug = service.dropLast(modelServiceSuffix.count)
+        guard !slug.isEmpty, slug.first != "-", slug.last != "-" else { return false }
+        var prevHyphen = false
+        for b in slug.utf8 {
+            if (b >= 0x61 && b <= 0x7A) || (b >= 0x30 && b <= 0x39) {
+                prevHyphen = false
+            } else if b == 0x2D {
+                if prevHyphen { return false }
+                prevHyphen = true
+            } else {
+                return false
+            }
+        }
+        return true
+    }
 
     /// A pasted key as it will be stored: trimmed, one line, printable ASCII, bounded. The
     /// error never repeats the value.
@@ -284,11 +288,36 @@ public enum Keychain {
         return key
     }
 
-    /// Saves a model key for (service, current user), replacing any earlier one. Only the
-    /// model-key services may be written. The value goes to the Keychain only: never to a file,
-    /// an argument or a log.
+    /// Reports whether `service` is a built-in model-key service or a valid custom provider
+    /// Keychain service name (`<lowercase-slug>-api-key`, never `anthropic-api-key`).
+    public static func isAllowedModelKeyService(_ service: String) -> Bool {
+        if modelKeyServices.contains(service) { return true }
+        guard service != anthropicService, service.utf8.count <= 128, service.hasSuffix("-api-key") else {
+            return false
+        }
+        let prefix = service.dropLast("-api-key".count)
+        guard let first = prefix.unicodeScalars.first,
+              (first.value >= 0x61 && first.value <= 0x7A) || (first.value >= 0x30 && first.value <= 0x39) else {
+            return false
+        }
+        return prefix.unicodeScalars.allSatisfy { s in
+            (s.value >= 0x61 && s.value <= 0x7A) || (s.value >= 0x30 && s.value <= 0x39) || s.value == 0x2D
+        }
+    }
+
+    /// Saves a model key for (service, current user), replacing any earlier one. Only valid
+    /// `{provider}-api-key` services may be written. The value goes to the Keychain only: never
+    /// to a file, an argument or a log.
     public static func setModelKey(_ raw: String, service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        try setModelKey(raw, service: service, account: account,
+                        update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
+                        add: { SecItemAdd($0 as CFDictionary, nil) })
+    }
+
+    static func setModelKey(_ raw: String, service: String, account: String = NSUserName(),
+                            update: ([String: Any], [String: Any]) -> OSStatus,
+                            add: ([String: Any]) -> OSStatus) throws {
+        guard isValidModelService(service) else { throw BankError("\(service) is not a model-key item") }
         let key = try validatedModelKey(raw)
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -296,33 +325,46 @@ public enum Keychain {
             kSecAttrAccount as String: account,
         ]
         let data = Data(key.utf8)
-        var status = SecItemUpdate(match as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        var status = update(match, [kSecValueData as String: data])
         if status == errSecItemNotFound {
-            var add = match
-            add[kSecValueData as String] = data
-            add[kSecAttrLabel as String] = service
-            status = SecItemAdd(add as CFDictionary, nil)
+            var addItem = match
+            addItem[kSecValueData as String] = data
+            addItem[kSecAttrLabel as String] = service
+            status = add(addItem)
         }
         guard status == errSecSuccess else { throw BankError("The Keychain refused to save \(service) (status \(status))") }
     }
 
     /// Removes the model key for (service, current user); removing an absent one is not an error.
     public static func removeModelKey(service: String, account: String = NSUserName()) throws {
-        guard modelKeyServices.contains(service) else { throw BankError("\(service) is not a model-key item") }
+        try removeModelKey(service: service, account: account,
+                           delete: { SecItemDelete($0 as CFDictionary) })
+    }
+
+    static func removeModelKey(service: String, account: String = NSUserName(),
+                               delete: ([String: Any]) -> OSStatus) throws {
+        guard isValidModelService(service) else { throw BankError("\(service) is not a model-key item") }
         let match: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-        let status = SecItemDelete(match as CFDictionary)
+        let status = delete(match)
         guard status == errSecSuccess || status == errSecItemNotFound else {
             throw BankError("The Keychain refused to remove \(service) (status \(status))")
         }
     }
 
-    /// Whether an item for (service, current user) exists, without reading its value: an
-    /// attributes-only query is never an access prompt. Nil when the Keychain cannot say.
-    public static func itemExists(service: String, account: String = NSUserName()) -> Bool? {
+    /// Attributes-only metadata for a Keychain item, read without `kSecReturnData` so polling
+    /// never triggers a macOS Keychain access prompt.
+    public enum ItemMetadata: Equatable, Sendable {
+        case missing
+        case present(modificationDate: Date?)
+    }
+
+    /// Attributes-only metadata for (service, current user), without reading its secret value.
+    /// Returns nil when the Keychain cannot answer.
+    public static func itemMetadata(service: String, account: String = NSUserName()) -> ItemMetadata? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -332,9 +374,24 @@ public enum Keychain {
         ]
         var out: CFTypeRef?
         switch SecItemCopyMatching(query as CFDictionary, &out) {
-        case errSecSuccess: return true
-        case errSecItemNotFound: return false
-        default: return nil
+        case errSecSuccess:
+            let attrs = out as? [String: Any]
+            let modified = attrs?[kSecAttrModificationDate as String] as? Date
+            return .present(modificationDate: modified)
+        case errSecItemNotFound:
+            return .missing
+        default:
+            return nil
+        }
+    }
+
+    /// Whether an item for (service, current user) exists, without reading its value: an
+    /// attributes-only query is never an access prompt. Nil when the Keychain cannot say.
+    public static func itemExists(service: String, account: String = NSUserName()) -> Bool? {
+        switch itemMetadata(service: service, account: account) {
+        case .present: return true
+        case .missing: return false
+        case nil: return nil
         }
     }
 
@@ -376,7 +433,7 @@ public struct DraftRunner: Sendable {
     /// Jarvis contact store state, enforced and forwarded to model-backed invocations in `prepare`.
     public let jarvis: JarvisLocation.State
     let key: KeyLookup
-    let decisionKey: KeyLookup
+    let decisionKey: KeyLookup?
     /// The Google AI Studio key, read when the config's llm.provider is gemini.
     let aiStudioKey: KeyLookup
     /// The Adzuna item ("APP_ID:APP_KEY"), read for a run when the watchlist has an Adzuna board.
@@ -421,11 +478,9 @@ public struct DraftRunner: Sendable {
         self.timeout = timeout
         self.keychainTimeout = keychainTimeout
         self.key = key
-        // nil reads the configured provider's item (VaniConfig.decisionKeyRoute), so switching
+        // nil reads the configured provider's item from `vani config models`, so switching
         // decide.provider in Settings switches the key every launch carries.
-        self.decisionKey = decisionKey ?? { [configPath] in
-            try Keychain.genericPassword(service: VaniConfig.decisionKeyRoute(configPath: configPath).service)
-        }
+        self.decisionKey = decisionKey
         self.aiStudioKey = aiStudioKey
         self.adzunaKey = adzunaKey
     }
@@ -483,9 +538,12 @@ public struct DraftRunner: Sendable {
     public func runJob(_ kind: JobKind, input: Data) -> Data {
         // The keyed resume is not one `vani <kind>`: it is a build and a use (ResumeJob.swift).
         if kind == .resumeJob { return runResumeJob(input: input) }
+        let usesModel = kind == .autofill
+            ? kind.usesModel(input: input, defaultAutofillProvider: VaniConfig.autofillProvider(configPath: configPath))
+            : kind.usesModel(input: input)
         let failure: DraftReply
         switch invoke(arguments: [kind.rawValue], input: input, timeout: kind == .draft ? timeout : kind.timeout, withDecisionKey: kind == .suggest,
-                      usesModel: kind.usesModel(input: input), maxOutputBytes: kind.maxReplyBytes) {
+                      usesModel: usesModel, maxOutputBytes: kind.maxReplyBytes) {
         case let .failure(f):
             failure = f
         case let .output(out):
@@ -509,13 +567,20 @@ public struct DraftRunner: Sendable {
         case refused(DraftReply)
     }
 
+    /// Queries `vani config models` once to discover active provider and key routing.
+    /// Returns nil when `vani` is missing, times out, or returns an unreadable reply so
+    /// the subsequent `vani` invocation can still run and surface its own config error.
+    private func loadModels() -> ModelChoices? {
+        try? ModelSwitchClient(vaniBinary: vaniBinary, configPath: configPath, stateDir: stateDir).load()
+    }
+
     /// The program and argv that start `vani <arguments>`: through
     /// anthropic-account when Vani's config names the anthropic provider, else
     /// vani itself. Both paths are absolute, because the child's PATH is only
     /// the system folders.
-    func command(_ arguments: [String], usesModel: Bool = true) -> Command {
+    func command(_ arguments: [String], usesModel: Bool = true, models: ModelChoices? = nil) -> Command {
         guard usesModel, case let .anthropicAccount(launcher) = keys,
-              VaniConfig.llmProvider(configPath: configPath) == "anthropic" else {
+              models?.llm.provider == "anthropic" else {
             return .run(vaniBinary, arguments)
         }
         guard let launcher, FileManager.default.isExecutableFile(atPath: launcher.path) else {
@@ -565,8 +630,10 @@ public struct DraftRunner: Sendable {
         // Jarvis PII containment.
         let needsJarvisGuard = usesModel || arguments.first == JobKind.autofill.rawValue
         if needsJarvisGuard, let broken = brokenJarvisRefusal { return .refused(broken) }
+        let needsModels = usesModel && (keys != .noKey || withDecisionKey)
+        let models = needsModels ? loadModels() : nil
         let program: URL, argv: [String]
-        switch command(arguments, usesModel: usesModel) {
+        switch command(arguments, usesModel: usesModel, models: models) {
         case let .refused(f): return .refused(f)
         case let .run(p, a): (program, argv) = (p, a)
         }
@@ -578,7 +645,7 @@ public struct DraftRunner: Sendable {
         }
         // A job that calls no model gets no model key, workspace or decision key.
         var outcome = KeyOutcome.notRequested
-        if usesModel, let failure = addKeys(to: &env, withDecisionKey: withDecisionKey, outcome: &outcome) { return .refused(failure) }
+        if usesModel, let failure = addKeys(to: &env, withDecisionKey: withDecisionKey, models: models, outcome: &outcome) { return .refused(failure) }
         addAdzunaKey(to: &env, arguments: arguments)
         return .launch(Launch(program: program, arguments: argv, environment: env, decisionKey: outcome))
     }
@@ -652,7 +719,7 @@ public struct DraftRunner: Sendable {
     }
 
     /// The model keys a job that spends budget is given; a reply when the Keychain read failed.
-    private func addKeys(to env: inout [String: String], withDecisionKey: Bool, outcome: inout KeyOutcome) -> DraftReply? {
+    private func addKeys(to env: inout [String: String], withDecisionKey: Bool, models: ModelChoices?, outcome: inout KeyOutcome) -> DraftReply? {
         if keys == .noKey {
             do {
                 if let k = try Self.bounded(key, seconds: keychainTimeout), !k.isEmpty {
@@ -663,18 +730,26 @@ public struct DraftRunner: Sendable {
             }
         }
         if let workspace, !workspace.isEmpty { env["ANTHROPIC_WORKSPACE_ID"] = workspace }
-        // A gemini llm needs the AI Studio key: without it every model call fails, so the launch
-        // is refused here with the fix rather than started keyless. The app is its one reader,
-        // as for the decision key below. `.noKey` (the host's --no-keychain) reads no Keychain
-        // item for the llm, as it reads none for Anthropic.
-        if keys != .noKey, VaniConfig.llmProvider(configPath: configPath) == "gemini" {
+        // An LLM provider backed by a login Keychain item (such as Google AI Studio) needs its
+        // key before starting: without it every model call fails, so the launch is refused here
+        // with the fix rather than started keyless. `.noKey` (the host's --no-keychain) reads no
+        // Keychain item for the llm.
+        if keys != .noKey, let llmRoute = models?.llmKeyRoute {
             env["VANI_NO_KEYCHAIN"] = "1"
+            let lookup: KeyLookup
+            if llmRoute.service == Keychain.geminiService {
+                lookup = aiStudioKey
+            } else {
+                lookup = { try Keychain.genericPassword(service: llmRoute.service) }
+            }
+            let providerID: String = models?.llm.provider ?? ""
+            let providerLabel: String = models?.activeLLMProvider?.label ?? (providerID.isEmpty ? "the configured language model" : providerID)
             do {
-                guard let k = try Self.bounded(aiStudioKey, seconds: keychainTimeout),
+                guard let k = try Self.bounded(lookup, seconds: keychainTimeout),
                       !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    return .failure("keychain", "Vani's config uses Google AI Studio (llm.provider gemini), and there is no AI Studio key in the login Keychain (\(Keychain.geminiService)). Paste one in Settings.")
+                    return .failure("keychain", "Vani's config uses \(providerLabel) (llm.provider \(providerID)), and there is no API key in the login Keychain (\(llmRoute.service)). Paste one in Settings.")
                 }
-                env[ModelKeyRoute.aiStudio.envVar] = k
+                env[llmRoute.envVar] = k
             } catch {
                 return .failure("keychain", String(describing: error))
             }
@@ -687,12 +762,13 @@ public struct DraftRunner: Sendable {
             // ask the Keychain again behind it (a second prompt, from another binary, after a
             // refusal; cmd/vani/keychain.go honours the variable).
             env["VANI_NO_KEYCHAIN"] = "1"
-            let route = VaniConfig.decisionKeyRoute(configPath: configPath)
+            let route = models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute
+            let lookup: KeyLookup = decisionKey ?? { try Keychain.genericPassword(service: route.service) }
             do {
                 if let held = env[route.envVar], !held.isEmpty {
-                    // The Gemini decision model shares the AI Studio key just read for the llm.
+                    // A decision provider that shares a key with the llm (e.g. Gemini) reuses it.
                     outcome = .present
-                } else if let k = try Self.bounded(decisionKey, seconds: keychainTimeout),
+                } else if let k = try Self.bounded(lookup, seconds: keychainTimeout),
                    !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     env[route.envVar] = k
                     outcome = .present

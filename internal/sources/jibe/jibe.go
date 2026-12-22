@@ -226,12 +226,17 @@ func (l *lister) get(ctx context.Context, q query, page int) (listing, error) {
 	return ls, err
 }
 
-// run pages one query to its total; a total over the cap fails first.
+// shortfallWhy is the shortfall's reason when pagination ends within
+// ApproxShortfall or drops shifted cross-page repeats.
+const shortfallWhy = "the listing shifted or ended short within the approximate-count allowance; stored postings are held"
+
+// run pages one query to its total using srcutil.ApproxPager; a total over the
+// cap fails first.
 func (l *lister) run(ctx context.Context, q query) error {
-	read := map[string]bool{}
+	read := map[string]string{}
 	var prevBad map[[sha256.Size]byte]int
-	readCount := 0
-	total := -1
+	pager := srcutil.ApproxPager{Limit: srcutil.MaxPostings}
+	repeats := 0
 	for page := 1; page <= maxPages; page++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -243,11 +248,9 @@ func (l *lister) run(ctx context.Context, q query) error {
 		if ls.TotalCount == nil || *ls.TotalCount < 0 || ls.Jobs == nil {
 			return fmt.Errorf("%w: no total or jobs array", ErrShape)
 		}
-		if total < 0 {
-			total = *ls.TotalCount
-			if err := srcutil.CheckCount(total); err != nil {
-				return fmt.Errorf("%w; use a narrower search or the location filter", err)
-			}
+		total := *ls.TotalCount
+		if err := srcutil.CheckCount(total); err != nil {
+			return fmt.Errorf("%w; use a narrower search or the location filter", err)
 		}
 		l.bad.Add(len(ls.Jobs))
 		added := 0
@@ -262,7 +265,6 @@ func (l *lister) run(ctx context.Context, q query) error {
 				if pageBad[key] <= prevBad[key] {
 					continue
 				}
-				readCount++
 				added++
 				if ferr := l.bad.Bad(dr.Err); ferr != nil {
 					return fmt.Errorf("page %d row %d: %w", page, i, ferr)
@@ -277,14 +279,16 @@ func (l *lister) run(ctx context.Context, q query) error {
 			if !idRE.MatchString(id) {
 				return fmt.Errorf("%w: req_id %q", ErrShape, r.Data.ReqID)
 			}
-			// The key lowercases the id, so ids differing only in case are one
-			// posting.
+			// The key lowercases the id, so ids differing only in case collide.
 			lid := strings.ToLower(id)
-			if read[lid] {
+			if prev, dup := read[lid]; dup {
+				if prev != id {
+					return fmt.Errorf("%w: req_id %q collides with %q", ErrShape, id, prev)
+				}
+				repeats++
 				continue
 			}
-			read[lid] = true
-			readCount++
+			read[lid] = id
 			added++
 			if l.have[lid] {
 				continue // already listed by an earlier query
@@ -303,20 +307,23 @@ func (l *lister) run(ctx context.Context, q query) error {
 			}
 		}
 		prevBad = pageBad
-		if page == 1 {
-			// A page cannot list more jobs than the search counts: a total
-			// under the rows served ended the walk after page 1 and aged every
-			// stored posting past it as absent.
-			if err := srcutil.TotalCoversRows(total, readCount); err != nil {
-				return fmt.Errorf("%w: %w", ErrShape, err)
+		dec, err := pager.Step(srcutil.PageStep{
+			Page:    page,
+			Total:   total,
+			RawRows: len(ls.Jobs),
+			Added:   added,
+		})
+		if err != nil {
+			if errors.Is(err, srcutil.ErrTooManyPostings) {
+				return fmt.Errorf("%w; use a narrower search or the location filter", err)
 			}
+			return fmt.Errorf("%w: %w", ErrShape, err)
 		}
-		if readCount >= total {
+		if dec == srcutil.PageDone {
+			if tol := max(repeats, pager.Tolerated()); tol > 0 {
+				l.bad.Hold(tol, shortfallWhy)
+			}
 			return nil
-		}
-		if added == 0 {
-			// A partial listing would age healthy postings as absent.
-			return fmt.Errorf("%w: page %d added nothing with %d of %d read", ErrShape, page, readCount, total)
 		}
 	}
 	return fmt.Errorf("%w: listing did not end within %d pages", ErrShape, maxPages)

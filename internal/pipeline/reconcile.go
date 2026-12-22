@@ -120,6 +120,15 @@ func staleAnnotations(a map[string]string) map[string]string {
 	return out
 }
 
+// sameContentInvalidates reports whether a same-content relisting changes a
+// triage-relevant field (triageInputsChanged) on a non-dropped record that
+// carries derived triage or scoring annotations.
+func sameContentInvalidates(rec ledger.Record, relist posting.Posting) bool {
+	return rec.Status != posting.Dropped &&
+		len(staleAnnotations(rec.Annotations)) > 0 &&
+		triageInputsChanged(rec.Posting, relist)
+}
+
 // hasPendingReopen reports whether k waits for a sighting.
 func (rc *Reconciler) hasPendingReopen(k posting.Key) bool {
 	_, ok := rc.reopen.pending(k)
@@ -132,9 +141,10 @@ func Reconcile(ctx context.Context, l ledger.Ledger, b sources.Board, listed []p
 	return NewReconciler(l).Reconcile(ctx, b, listed, now)
 }
 
-// Reconcile folds one board's full listing into the ledger. It sees the
-// ledger as it stands when the board starts, as a fresh scan would: the
-// boards before it included, this board's own writes not.
+// Reconcile folds one board's full listing into the ledger. Deduplication,
+// revival, and reparenting see both prior boards and earlier writes in the
+// same listing as they are appended, while absence and clock checks read a
+// pre-listing snapshot of the board as it stood when the board started.
 func (rc *Reconciler) Reconcile(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time) (Summary, error) {
 	return rc.reconcile(ctx, b, listed, now, true, shortNone)
 }
@@ -218,6 +228,14 @@ func (rc *Reconciler) ReconcilePartial(ctx context.Context, b sources.Board, lis
 	return rc.reconcile(ctx, b, listed, now, false, shortNone)
 }
 
+// reanchorUpdate records one triage-preserving posting update to hand to
+// Reconciler.reanchor after the board's ledger group commits and fsyncs.
+type reanchorUpdate struct {
+	key posting.Key
+	old posting.Posting
+	cur posting.Posting
+}
+
 // reconcile is the listing loop both entry points share; full says the listing
 // is the board's whole, so records it lacks are aged.
 //
@@ -230,9 +248,10 @@ func (rc *Reconciler) ReconcilePartial(ctx context.Context, b sources.Board, lis
 // summary is zero.
 func (rc *Reconciler) reconcile(ctx context.Context, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, error) {
 	var s Summary
+	var reanchors []reanchorUpdate
 	var fnErr error
 	err := ledger.InGroup(ctx, rc.l, func(g ledger.Ledger) error {
-		s, fnErr = rc.reconcileIn(ctx, g, b, listed, now, full, short)
+		s, reanchors, fnErr = rc.reconcileIn(ctx, g, b, listed, now, full, short)
 		return fnErr
 	})
 	// Group returns fn's error itself when its sync succeeded, so any other
@@ -240,15 +259,38 @@ func (rc *Reconciler) reconcile(ctx context.Context, b sources.Board, listed []p
 	if err != nil && err != fnErr {
 		return Summary{}, err
 	}
+	if err == nil && rc.reanchor != nil {
+		for _, u := range reanchors {
+			rc.reanchor(u.key, u.old, u.cur)
+		}
+	}
 	return s, err
 }
 
 // reconcileIn is reconcile's body on the group's ledger.
-func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, error) {
+func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b sources.Board, listed []posting.Posting, now time.Time, full bool, short shortKind) (Summary, []reanchorUpdate, error) {
 	var s Summary
+	var reanchors []reanchorUpdate
 	prefix := b.KeyPrefix()
 	idx := rc.index()
-	l := touching{Ledger: g, touched: idx.touched}
+	// Snapshot pre-listing absence inputs before any intra-board writes mutate
+	// idx.info, so admissions, revivals, and timestamp updates during the loop
+	// never alter Summary.Open, Summary.Absent, mass-absence thresholds, or
+	// clock-behind detection for this board.
+	var clock clockEvidence
+	var open, dropped []posting.Key
+	if full {
+		clock = idx.clockEvidence(prefix, now)
+		for _, k := range idx.board(prefix) { // in key order
+			switch st := idx.info[k].status; {
+			case !closed(st):
+				open = append(open, k)
+			case st == posting.Dropped:
+				dropped = append(dropped, k)
+			}
+		}
+	}
+	l := touching{Ledger: g, idx: idx}
 
 	// Company|title|location tuples, for cross-source dedupe (see
 	// ledgerIndex). A weakly keyed posting (fallback or careers page) that
@@ -259,7 +301,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	seen := map[posting.Key]bool{}
 	for _, p := range listed {
 		if err := ctx.Err(); err != nil {
-			return s, err
+			return s, nil, err
 		}
 		if p.Key == "" || p.Key.ATS() == "" || seen[p.Key] {
 			if p.Key == "" || p.Key.ATS() == "" {
@@ -274,6 +316,9 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 			continue
 		}
 		seen[p.Key] = true
+		if full {
+			rc.dropped.Sighted(p.Key)
+		}
 		wasGone := full && rc.reopen.sighted(p.Key)
 		hash := p.DescriptionHash()
 		rec, known := l.Get(p.Key)
@@ -310,13 +355,13 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					evs = append(evs, e)
 					evs = append(evs, reparents...)
 					if _, err := appendBatched(ctx, l, evs); err != nil {
-						return s, err
+						return s, nil, err
 					}
 					break
 				}
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			if e.Status == posting.Live {
 				s.New++
@@ -324,14 +369,14 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				// under another ATS, seen earlier.
 				n, err := markTwins(ctx, l, p, now, now, idx, twinned, policy)
 				if err != nil {
-					return s, err
+					return s, nil, err
 				}
 				s.Duplicate += n
 			}
 		case rec.Status == posting.Duplicate:
 			revived, n, err := reviveDuplicate(ctx, l, rec, p, hash, now, full, idx, twinned, rc.survivorPolicy())
 			if err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Duplicate += n
 			if revived {
@@ -346,7 +391,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				e := keptEvent(rec, p, hash, now, score)
 				clearLegacyScrapeSeenAt(&e, rec)
 				if err := l.Append(ctx, e); err != nil {
-					return s, err
+					return s, nil, err
+				}
+				if !rec.BodyEvicted && e.Annotations[ledger.AnnTriageBasisHash] != "" {
+					reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: p})
 				}
 				s.Kept++
 				break
@@ -358,7 +406,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: ann, Reason: "changed"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Changed++
 		case full && rec.Status == posting.Dropped && (rc.hasPendingReopen(p.Key) || wasGone || rc.reopen.movedExclusion(rec, relist)):
@@ -380,7 +428,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					break
 				}
 				if err := l.Append(ctx, reappearedEvent(rec, relist, hash, rendered, now)); err != nil {
-					return s, err
+					return s, nil, err
+				}
+				if !rec.BodyEvicted {
+					reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 				}
 				s.Reappeared++
 				break
@@ -391,13 +442,29 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				clearLegacyScrapeSeenAt(&e, rec)
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			if e.Status == posting.Dropped {
 				s.Refreshed++ // an exclusion drop that stays, taking the listed fields
 				break
 			}
 			s.Reopened++
+		case sameContentInvalidates(rec, relist):
+			// Same description text, but a triage-relevant field (role title,
+			// title work-mode tag, location or remote flag) changed on a
+			// non-dropped record carrying derived annotations: invalidate stale
+			// triage/scoring results and return to Live across all same-content
+			// paths (Dead, MissedRuns, restore, rendered, re-dated, refreshed).
+			ann := clearMissMarks(staleAnnotations(rec.Annotations))
+			ann[DescHashKey] = hash
+			ann[DiedFromKey] = ""
+			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: posting.Live, Posting: &relist,
+				Annotations: ann, Reason: "changed"}
+			clearLegacyScrapeSeenAt(&e, rec)
+			if err := l.Append(ctx, e); err != nil {
+				return s, nil, err
+			}
+			s.Changed++
 		case rec.Status == posting.Dead:
 			// Same content, listed again: its annotations still hold, so it goes
 			// back to the status it died in (a digested posting is not triaged or
@@ -411,14 +478,20 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: ann, Reason: "reappeared"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Reappeared++
 		case rec.MissedRuns > 0:
 			e := reappearedEvent(rec, relist, hash, rendered, now)
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Reappeared++
 		case restore:
@@ -438,7 +511,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				clearLegacyScrapeSeenAt(&e, rec)
 			}
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
 			}
 			s.Refreshed++
 		case rendered && rec.Status != posting.Dropped:
@@ -450,7 +523,10 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Annotations: map[string]string{DescHashKey: hash}, Reason: "re-rendered"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Rerendered++
 		case rec.Status != posting.Dropped && rec.Posting.PostedAt.IsZero() && !p.PostedAt.IsZero():
@@ -462,21 +538,25 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 				Reason: "re-dated"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Redated++
 		case rec.Status != posting.Dropped && refreshFields(rec.Posting, relist):
-			// Same content with other display fields (an adapter that learned
-			// a posting's other places or its remote flag): the stored posting
-			// takes them and keeps its status and annotations, as a re-render
-			// does. The title stays, being what triage and the title rules
-			// read; a title-only change waits for the text to change.
-			relist.Title = rec.Posting.Title
+			// Same content with updated display fields (or cosmetic title or
+			// location formatting that leaves triageInputsChanged false, or any
+			// field update on a record with no derived annotations yet): the
+			// stored posting takes them and keeps its status and annotations.
 			e := ledger.Event{V: ledger.SchemaVersion, At: now, SeenAt: now, Key: p.Key, Status: rec.Status, Posting: &relist,
 				Reason: "refreshed"}
 			clearLegacyScrapeSeenAt(&e, rec)
 			if err := l.Append(ctx, e); err != nil {
-				return s, err
+				return s, nil, err
+			}
+			if !rec.BodyEvicted {
+				reanchors = append(reanchors, reanchorUpdate{key: p.Key, old: rec.Posting, cur: relist})
 			}
 			s.Refreshed++
 		case !full && !closed(rec.Status) && (p.Key.ATS() == posting.Page || p.Key.ATS() == posting.Other):
@@ -491,7 +571,7 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 					Reason: "re-scraped"}
 				clearLegacyScrapeSeenAt(&e, rec)
 				if err := l.Append(ctx, e); err != nil {
-					return s, err
+					return s, nil, err
 				}
 				s.Refreshed++
 			} else {
@@ -503,25 +583,22 @@ func (rc *Reconciler) reconcileIn(ctx context.Context, g ledger.Ledger, b source
 	}
 
 	if !full {
-		return s, nil
+		return s, reanchors, nil
 	}
 	// Pending reopens of this board that the listing left out for
 	// PendingReopenExpiry, or whose record is no longer dropped, are cleared
 	// (pendingreopen.go). Dropped records are closed: the absence pass below
-	// never ages them, so the two never touch the same record.
-	clock := idx.clockEvidence(prefix, now)
+	// never ages them, so the two never touch the same record. Both use the
+	// pre-listing clock and open snapshots captured before the listed loop.
 	rc.reopen.expire(l, prefix, seen, now, clock.behind, short != shortNone)
-	// The absence pass (liveness.go). open is the board's open keys as the
-	// index held them when the board started, before this listing.
-	var open []posting.Key
-	for _, k := range idx.board(prefix) { // in key order
-		if !closed(idx.info[k].status) {
-			open = append(open, k)
-		}
-	}
+	// The absence pass (liveness.go) and the dropped-liveness index. open and
+	// dropped are the board's keys as the index held them before this listing.
 	a, err := ageAbsent(ctx, l, rc.live, open, seen, clock, now, short)
 	s.addAbsence(a)
-	return s, err
+	if err == nil {
+		rc.dropped.update(l, prefix, dropped, seen, now, clock.behind, short != shortNone || a.mass)
+	}
+	return s, reanchors, err
 }
 
 // clearLegacyScrapeSeenAt removes an obsolete ScrapeSeenAtKey annotation once a
@@ -642,15 +719,12 @@ func relisted(stored, listed posting.Posting, full bool) posting.Posting {
 }
 
 // refreshFields reports whether relist, a same-content relisting, changes a
-// display field of stored: where the posting is (Location, Remote), how it is
-// filed and reached (Department, URL, ApplyURL) and whose it is (Company, a
-// board's configured name), and what its application form asks (Form: a form
-// read for the first time, or one that changed). Not compared: Title (triage
-// and the title drop rules read it), PostedAt (never moved), UpdatedAt and
-// SeenAt (they move on every re-save and run, and would write an event each
-// time).
+// display or metadata field of stored: Title, Location, Remote, Department,
+// URL, ApplyURL, Company, or Form (a form read for the first time, or one that
+// changed). Not compared: PostedAt (never moved), UpdatedAt and SeenAt (they
+// move on every re-save and run, and would write an event each time).
 func refreshFields(stored, relist posting.Posting) bool {
-	return stored.Location != relist.Location || stored.Remote != relist.Remote ||
+	return stored.Title != relist.Title || stored.Location != relist.Location || stored.Remote != relist.Remote ||
 		stored.Department != relist.Department || stored.URL != relist.URL ||
 		stored.ApplyURL != relist.ApplyURL || stored.Company != relist.Company ||
 		!stored.Form.Equal(relist.Form)
@@ -743,14 +817,15 @@ func weakKey(k posting.Key) bool {
 	return a == posting.Other || a == posting.Page
 }
 
-// markTwins is what a record that is live and ATS-keyed does to the records
-// that repeat it: its weak twins, any non-terminal unprotected job-board record
-// sharing its identity link (markURLTwins), and, when it ranks first, its
-// cross-ATS twins become its duplicates. rank is when p was first seen (see
-// markCrossTwins).
+// markTwins is what a newly live record does to the records that repeat it:
+// ATS-keyed records mark their weak twins, exact-URL twins (markURLTwins), and
+// cross-ATS twins when they rank first. Employer careers pages (posting.Page
+// with tierEmployer) are weakly keyed for tuple matching but still run
+// markURLTwins so exact-URL job-board copies fold immediately. rank is when p
+// was first seen (see markCrossTwins).
 func markTwins(ctx context.Context, l ledger.Ledger, p posting.Posting, rank, now time.Time, idx *ledgerIndex, twinned map[posting.Key]bool, policy survivorPolicy) (int, error) {
 	if weakKey(p.Key) {
-		return 0, nil
+		return markURLTwins(ctx, l, p, now, idx, policy)
 	}
 	n, err := markWeakTwins(ctx, l, p, idx, twinned, now, policy)
 	if err != nil {

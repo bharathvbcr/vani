@@ -222,9 +222,11 @@ describe("what a report or a learn may carry", () => {
     const send = between("send: async (fields, ctx)", "bankMemo.invalidate()");
     expect(send).toContain("ctx?.final && learnableNow()");
     expect(send).toContain("submitted: true");
-    expect(between("function learnableNow(", "\n}\n")).toContain("learnableSubmit(auditForm(scanForm(document).refs))");
+    const learnableBody = between("function learnableNow(", "\n}\n");
+    expect(learnableBody).toContain("const s = scanDoc();");
+    expect(learnableBody).toContain("learnableSubmit(auditForm(s.refs, s.roots))");
     // A check that cannot run is not a yes.
-    expect(between("function learnableNow(", "\n}\n")).toContain("catch { return false; }");
+    expect(learnableBody).toContain("catch { return false; }");
   });
 
   test("round 1 uses the first scan only while initialIfFresh says it is whole, and carries the matches either way", () => {
@@ -450,6 +452,289 @@ describe("accessible field tooltips, live announcements, and outline patterns", 
       g.window = saved.window;
       g.document = saved.document;
       g.location = saved.location;
+    }
+  });
+
+  test("focusin mounts hidden light-DOM description span, preserves aria-describedby tokens, and cleans up on focusout, Escape, unmark, and destroyIdleUi", async () => {
+    class MiniNode {
+      attrs = new Map<string, string>();
+      children: MiniNode[] = [];
+      listeners = new Map<string, Array<(e: unknown) => void>>();
+      parent: MiniNode | null = null;
+      shadow: MiniNode | null = null;
+      own = "";
+      style: Record<string, string> = {};
+      ownerDocument: unknown = null;
+      rect = { left: 100, top: 200, right: 300, bottom: 230, width: 200, height: 30 };
+      constructor(public tagName: string) {}
+      get isConnected(): boolean { let n: MiniNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
+      get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
+      set textContent(v: string) { this.own = v; this.children = []; }
+      setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
+      removeAttribute(k: string): void { this.attrs.delete(k); }
+      hasAttribute(k: string): boolean { return this.attrs.has(k); }
+      getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+      getBoundingClientRect() { return this.rect; }
+      querySelector(sel: string): MiniNode | null {
+        for (const c of this.children) { if (c.tagName === sel) return c; const d = c.querySelector(sel); if (d) return d; }
+        return null;
+      }
+      querySelectorAll(sel: string): MiniNode[] {
+        const out: MiniNode[] = [];
+        const walk = (n: MiniNode) => {
+          for (const c of n.children) {
+            if (sel === "[data-vani-fill]" ? c.attrs.has("data-vani-fill") : c.tagName === sel) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      closest(sel: string): MiniNode | null {
+        if (sel === "[data-vani-fill]") {
+          let n: MiniNode | null = this;
+          while (n) { if (n.attrs.has("data-vani-fill")) return n; n = n.parent; }
+        }
+        return null;
+      }
+      append(...nodes: MiniNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+      remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
+      attachShadow(): MiniNode { this.shadow = new MiniNode("#shadow-root"); this.shadow.parent = this; return this.shadow; }
+      addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
+      removeEventListener(): void {}
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document, location: g.location };
+    const docRoot = new MiniNode("#document-root");
+    const body = new MiniNode("body");
+    docRoot.append(body);
+    const docListeners = new Map<string, Array<(e: unknown) => void>>();
+    const findById = (n: MiniNode, id: string): MiniNode | null => {
+      if (n.getAttribute("id") === id) return n;
+      for (const c of n.children) {
+        const hit = findById(c, id);
+        if (hit) return hit;
+      }
+      return null;
+    };
+    const fakeWin = { __vaniApply: true, innerWidth: 1280, innerHeight: 800, frameElement: null } as Record<string, unknown>;
+    fakeWin.parent = fakeWin;
+    const fakeDoc: Record<string, unknown> = {
+      documentElement: docRoot,
+      body,
+      defaultView: null,
+      createElement: (t: string) => { const n = new MiniNode(t); n.ownerDocument = fakeDoc; return n; },
+      createElementNS: (_ns: string, t: string) => { const n = new MiniNode(t); n.ownerDocument = fakeDoc; return n; },
+      getElementById: (id: string) => findById(docRoot, id),
+      querySelectorAll: (sel: string) => docRoot.querySelectorAll(sel),
+      addEventListener: (t: string, fn: (e: unknown) => void) => { docListeners.set(t, [...(docListeners.get(t) ?? []), fn]); },
+      removeEventListener: () => {},
+    };
+    const fire = (type: string, ev: Record<string, unknown>) => {
+      for (const fn of docListeners.get(type) ?? []) fn(ev);
+    };
+    const makeField = (fillType: string, why: string, existingDescribedBy?: string) => {
+      const f = new MiniNode("input");
+      f.ownerDocument = fakeDoc;
+      f.setAttribute("data-vani-fill", fillType);
+      f.setAttribute("data-vani-why", why);
+      if (existingDescribedBy !== undefined) f.setAttribute("aria-describedby", existingDescribedBy);
+      body.append(f);
+      return f;
+    };
+
+    try {
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.location = { href: "https://jobs.example/apply", hostname: "jobs.example" };
+      const { __tooltipTest } = await import("../src/content.ts?field-describedby");
+      const { clearMarks } = await import("../src/fill.ts");
+      __tooltipTest.wireTooltips(fakeDoc as unknown as Document);
+
+      const fieldA = makeField("ok", "Matched email\u0000 " + "a".repeat(500), "hint-1 hint-2");
+      const fieldB = makeField("rev", "Check phone");
+
+      // focusin mounts hidden span and appends its id without clobbering existing tokens
+      fire("focusin", { target: fieldA });
+      const span = findById(docRoot, "vani-field-desc");
+      expect(span).not.toBeNull();
+      expect(span!.tagName).toBe("span");
+      expect(span!.hasAttribute("hidden")).toBe(true);
+      expect(span!.textContent).toContain("Confident: Matched email");
+      expect(span!.textContent).not.toContain("\u0000");
+      expect(span!.textContent.length).toBeLessThanOrEqual(401);
+      expect(fieldA.getAttribute("aria-describedby")).toBe("hint-1 hint-2 vani-field-desc");
+
+      // Moving focusin to fieldB reuses the single span and restores fieldA's aria-describedby
+      fire("focusin", { target: fieldB });
+      expect(body.children.filter(c => c.getAttribute("id") === "vani-field-desc")).toHaveLength(1);
+      expect(fieldA.getAttribute("aria-describedby")).toBe("hint-1 hint-2");
+      expect(fieldB.getAttribute("aria-describedby")).toBe("vani-field-desc");
+      expect(span!.textContent).toBe("Review: Check phone");
+
+      // focusout restores aria-describedby, clears span, and destroyIdleUi removes the span
+      fire("focusout", { target: fieldB, relatedTarget: null });
+      expect(fieldB.getAttribute("aria-describedby")).toBeNull();
+      expect(span!.textContent).toBe("");
+      expect(findById(docRoot, "vani-field-desc")).toBeNull();
+
+      // Re-focus fieldA, press Escape -> restores aria-describedby and removes span on idle teardown
+      fire("focusin", { target: fieldA });
+      expect(fieldA.getAttribute("aria-describedby")).toBe("hint-1 hint-2 vani-field-desc");
+      expect(findById(docRoot, "vani-field-desc")).not.toBeNull();
+      fire("keydown", { key: "Escape", stopPropagation: () => {} });
+      expect(fieldA.getAttribute("aria-describedby")).toBe("hint-1 hint-2");
+      expect(findById(docRoot, "vani-field-desc")).toBeNull();
+
+      // While UI is non-idle (notice mounted), focusout clears span text without removing it until destroyIdleUi()
+      const notice = new MiniNode("div");
+      const p = new MiniNode("p");
+      p.textContent = "Notice active";
+      notice.append(p);
+      __tooltipTest.putNotice("applied", notice as unknown as HTMLElement);
+      fire("focusin", { target: fieldB });
+      const activeSpan = findById(docRoot, "vani-field-desc");
+      expect(activeSpan).not.toBeNull();
+      expect(activeSpan!.textContent).toBe("Review: Check phone");
+      fire("focusout", { target: fieldB, relatedTarget: null });
+      expect(fieldB.getAttribute("aria-describedby")).toBeNull();
+      expect(activeSpan!.textContent).toBe("");
+      expect(findById(docRoot, "vani-field-desc")).not.toBeNull();
+      __tooltipTest.putNotice("applied", null);
+      expect(findById(docRoot, "vani-field-desc")).toBeNull();
+
+      // unmark (clearMarks) removes token while preserving pre-existing tokens and clears span text
+      const fieldC = makeField("ok", "Matched city", "city-help");
+      fire("focusin", { target: fieldC });
+      const spanC = findById(docRoot, "vani-field-desc");
+      expect(fieldC.getAttribute("aria-describedby")).toBe("city-help vani-field-desc");
+      expect(spanC!.textContent).toBe("Confident: Matched city");
+      clearMarks(fakeDoc as unknown as ParentNode, { forget: false });
+      expect(fieldC.getAttribute("aria-describedby")).toBe("city-help");
+      expect(spanC!.textContent).toBe("");
+      fire("focusout", { target: fieldC, relatedTarget: null });
+      expect(findById(docRoot, "vani-field-desc")).toBeNull();
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+      g.location = saved.location;
+    }
+  });
+
+  test("appliedUi.done, resumeUi.done, and showResumeNote render a Dismiss button, do not auto-dismiss, and clear on click", async () => {
+    class MiniNode {
+      attrs = new Map<string, string>();
+      children: MiniNode[] = [];
+      listeners = new Map<string, Array<(e: unknown) => void>>();
+      parent: MiniNode | null = null;
+      shadow: MiniNode | null = null;
+      own = "";
+      constructor(public tagName: string) {}
+      get isConnected(): boolean { let n: MiniNode | null = this; while (n?.parent) n = n.parent; return n?.tagName === "#document-root"; }
+      get textContent(): string { return this.own + this.children.map(c => c.textContent).join(""); }
+      set textContent(v: string) { this.own = v; this.children = []; }
+      setAttribute(k: string, v: string): void { this.attrs.set(k, String(v)); }
+      removeAttribute(k: string): void { this.attrs.delete(k); }
+      hasAttribute(k: string): boolean { return this.attrs.has(k); }
+      getAttribute(k: string): string | null { return this.attrs.get(k) ?? null; }
+      querySelector(sel: string): MiniNode | null {
+        for (const c of this.children) { if (c.tagName === sel) return c; const d = c.querySelector(sel); if (d) return d; }
+        return null;
+      }
+      querySelectorAll(sel: string): MiniNode[] {
+        const out: MiniNode[] = [];
+        const walk = (n: MiniNode) => {
+          for (const c of n.children) {
+            if (c.tagName === sel) out.push(c);
+            walk(c);
+          }
+        };
+        walk(this);
+        return out;
+      }
+      append(...nodes: MiniNode[]): void { for (const n of nodes) { n.parent = this; this.children.push(n); } }
+      remove(): void { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); this.parent = null; }
+      attachShadow(): MiniNode { this.shadow = new MiniNode("#shadow-root"); this.shadow.parent = this; return this.shadow; }
+      addEventListener(t: string, fn: (e: unknown) => void): void { this.listeners.set(t, [...(this.listeners.get(t) ?? []), fn]); }
+      removeEventListener(): void {}
+      click(): void { for (const fn of this.listeners.get("click") ?? []) fn({ isTrusted: true }); }
+    }
+
+    const g = globalThis as Record<string, unknown>;
+    const saved = { window: g.window, document: g.document, location: g.location, setTimeout: g.setTimeout };
+    const docRoot = new MiniNode("#document-root");
+    const body = new MiniNode("body");
+    docRoot.append(body);
+    const fakeWin = { __vaniApply: true, innerWidth: 1280, innerHeight: 800, frameElement: null } as Record<string, unknown>;
+    fakeWin.parent = fakeWin;
+    const fakeDoc = {
+      documentElement: docRoot,
+      body,
+      defaultView: null,
+      createElement: (t: string) => new MiniNode(t),
+      createElementNS: (_ns: string, t: string) => new MiniNode(t),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    const scheduledDelays: number[] = [];
+    const scheduledFns: Array<() => void> = [];
+    const fakeSetTimeout = ((fn: () => void, ms?: number) => {
+      scheduledDelays.push(ms ?? 0);
+      scheduledFns.push(fn);
+      return scheduledFns.length;
+    }) as unknown as typeof setTimeout;
+
+    const findDismiss = (noticesEl: unknown): MiniNode | undefined => {
+      const root = noticesEl as MiniNode;
+      return root.querySelectorAll("button").find(b => b.textContent === "Dismiss");
+    };
+
+    try {
+      g.window = fakeWin;
+      g.document = fakeDoc;
+      g.location = { href: "https://jobs.example/apply", hostname: "jobs.example" };
+      g.setTimeout = fakeSetTimeout;
+
+      const { __tooltipTest } = await import("../src/content.ts?persistent-notices");
+
+      // 1. appliedUi.done
+      __tooltipTest.appliedUi.done({ key: "k", company: "Acme", role: "Engineer", url: "https://jobs.example/1" });
+      const uiApplied = __tooltipTest.getUi();
+      expect(uiApplied).not.toBeNull();
+      expect(uiApplied!.notices.children.length).toBe(1);
+      expect(scheduledDelays).toEqual([]);
+      const dismissApplied = findDismiss(uiApplied!.notices);
+      expect(dismissApplied).toBeDefined();
+      dismissApplied!.click();
+      expect(__tooltipTest.getUi()).toBeNull();
+
+      // 2. resumeUi.done
+      __tooltipTest.resumeUi.done("Attached resume.pdf");
+      const uiResume = __tooltipTest.getUi();
+      expect(uiResume).not.toBeNull();
+      expect(uiResume!.notices.children.length).toBe(1);
+      expect(scheduledDelays).toEqual([]);
+      const dismissResume = findDismiss(uiResume!.notices);
+      expect(dismissResume).toBeDefined();
+      dismissResume!.click();
+      expect(__tooltipTest.getUi()).toBeNull();
+
+      // 3. showResumeNote
+      __tooltipTest.showResumeNote("resume.pdf");
+      const uiNote = __tooltipTest.getUi();
+      expect(uiNote).not.toBeNull();
+      expect(uiNote!.notices.children.length).toBe(1);
+      expect(scheduledDelays).toEqual([]);
+      const dismissNote = findDismiss(uiNote!.notices);
+      expect(dismissNote).toBeDefined();
+      dismissNote!.click();
+      expect(__tooltipTest.getUi()).toBeNull();
+    } finally {
+      g.window = saved.window;
+      g.document = saved.document;
+      g.location = saved.location;
+      g.setTimeout = saved.setTimeout;
     }
   });
 

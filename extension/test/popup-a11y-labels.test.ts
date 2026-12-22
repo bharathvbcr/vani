@@ -212,13 +212,24 @@ describe("popup.html semantic form labeling", () => {
     expect(auditFormLabels(goodMarkup)).toEqual([]);
   });
 
-  test("#answers table headers have scope=\"col\" and dynamic status regions expose polite live attributes", () => {
+  test("#answers table headers have scope=\"col\", dedicated live announcer is always mounted, and hidden banners omit live roles", () => {
     expect(html).toContain('<th scope="col">Question</th>');
     expect(html).toContain('<th scope="col">Answer</th>');
     expect(html).toContain('<th scope="col">Fills</th>');
     expect(html).toContain('<th scope="col">Actions</th>');
 
-    for (const id of ["resume-status", "cover-status", "scraper-scope", "count", "export-warning"]) {
+    // Dedicated always-mounted visually-hidden polite live announcer (no hidden attribute).
+    const announcerMatch = html.match(/<[^>]+id="live-announcer"[^>]*>/);
+    expect(announcerMatch, "missing #live-announcer").not.toBeNull();
+    const announcerTag = announcerMatch![0];
+    expect(getAttr(announcerTag, "class")).toContain("sr-only");
+    expect(getAttr(announcerTag, "role")).toBe("status");
+    expect(getAttr(announcerTag, "aria-live")).toBe("polite");
+    expect(getAttr(announcerTag, "aria-atomic")).toBe("true");
+    expect(hasBoolAttr(announcerTag, "hidden")).toBe(false);
+
+    // Always-mounted status regions keep polite live attributes.
+    for (const id of ["scraper-scope", "count"]) {
       const m = html.match(new RegExp(`<[^>]+\\bid="${id}"[^>]*>`));
       expect(m, `missing element #${id}`).not.toBeNull();
       const tag = m![0];
@@ -226,5 +237,37 @@ describe("popup.html semantic form labeling", () => {
       expect(getAttr(tag, "aria-live"), `#${id} aria-live`).toBe("polite");
       expect(getAttr(tag, "aria-atomic"), `#${id} aria-atomic`).toBe("true");
     }
+
+    // Hidden-toggled visual banners must not carry role="status" or aria-live (announced via #live-announcer).
+    for (const id of ["native-host-banner", "resume-status", "cover-status", "export-warning"]) {
+      const m = html.match(new RegExp(`<[^>]+\\bid="${id}"[^>]*>`));
+      expect(m, `missing element #${id}`).not.toBeNull();
+      const tag = m![0];
+      expect(getAttr(tag, "role"), `#${id} role`).toBeNull();
+      expect(getAttr(tag, "aria-live"), `#${id} aria-live`).toBeNull();
+    }
+  });
+
+  test("relevance bar exposes progressbar ARIA and summary cards expose named region landmarks", () => {
+    const relTrackMatch = html.match(/<[^>]+class="[^"]*\brel-score-bar-track\b[^"]*"[^>]*>/);
+    expect(relTrackMatch, "missing .rel-score-bar-track").not.toBeNull();
+    const relTrack = relTrackMatch![0];
+    expect(getAttr(relTrack, "role")).toBe("progressbar");
+    expect(getAttr(relTrack, "aria-label")).toBe("Job relevance");
+    expect(getAttr(relTrack, "aria-valuemin")).toBe("0");
+    expect(getAttr(relTrack, "aria-valuemax")).toBe("100");
+    expect(getAttr(relTrack, "aria-valuenow")).toBe("0");
+
+    const appliedMatch = html.match(/<[^>]+id="applied"[^>]*>/);
+    expect(appliedMatch, "missing #applied").not.toBeNull();
+    expect(getAttr(appliedMatch![0], "role")).toBe("region");
+    expect(getAttr(appliedMatch![0], "aria-labelledby")).toBe("applied-text");
+    expect(html).toContain('id="applied-text"');
+
+    const missedMatch = html.match(/<[^>]+id="missed-card"[^>]*>/);
+    expect(missedMatch, "missing #missed-card").not.toBeNull();
+    expect(getAttr(missedMatch![0], "role")).toBe("region");
+    expect(getAttr(missedMatch![0], "aria-labelledby")).toBe("missed-card-title");
+    expect(html).toMatch(/<h2\b[^>]*\bid="missed-card-title"[^>]*>/);
   });
 });

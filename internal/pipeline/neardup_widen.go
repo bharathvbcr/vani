@@ -654,15 +654,63 @@ const NearDupTwoSidedMinFullShare = 0.75
 // text for an agency match to pass.
 const NearDupAgencyBodyShare = 0.70
 
+// NearDupAgencyReverseBodyShare is the minimum fraction of an unrelated-company
+// board posting's non-opening body shingles that must appear in a long
+// (> textsim.DefaultMaxBytes) employer posting's full text for an agency match
+// to pass. Chosen conservatively at 0.60 so legitimate staffing-agency reposts
+// wrapping a >4 KiB employer description with typical recruiter headers and
+// footers still fold, while distinct board roles sharing an extreme (>90%)
+// employer preamble and adding a long divergent role tail stay open.
+const NearDupAgencyReverseBodyShare = 0.60
+
+// agencyTailShingles is the sorted distinct 5-word shingles from the trailing
+// half of the record's bounded full text (past len(ws)/2), computed lazily once
+// for agency body-share checks on descriptions exceeding textsim.DefaultMaxBytes.
+func (d *dupRec) agencyTailShingles() []uint64 {
+	if !d.agencyTailDone {
+		d.agencyTailDone = true
+		ws := textsim.Words(d.desc, NearDupFullTextMaxBytes)
+		cut := len(ws) / 2
+		if len(ws) >= cut+NearDupShingleWords {
+			set := textsim.Shingles(ws[cut:], NearDupShingleWords)
+			d.agencyTail = make([]uint64, 0, len(set))
+			for h := range set {
+				d.agencyTail = append(d.agencyTail, h)
+			}
+			slices.Sort(d.agencyTail)
+		}
+	}
+	return d.agencyTail
+}
+
 // agencyBodyShareOK reports whether emp has a non-opening body and at least
 // NearDupAgencyBodyShare of its body shingles appear in board's full text so
-// short opening templates cannot hide distinct openings.
+// short opening templates cannot hide distinct openings. When emp exceeds
+// textsim.DefaultMaxBytes (where a shared company preamble can outrun
+// openingCutoffWords's 200-word cap), it also requires at least
+// NearDupAgencyBodyShare of emp's trailing half of words to appear in board's
+// full text and at least NearDupAgencyReverseBodyShare of board's non-opening
+// body shingles to appear in emp's full text.
 func agencyBodyShareOK(board, emp *dupRec) bool {
 	empBody := emp.bodyShingles()
 	if len(empBody) == 0 {
 		return false
 	}
-	return sortedShareIn(empBody, board.fullText()) >= NearDupAgencyBodyShare
+	boardFull := board.fullText()
+	if sortedShareIn(empBody, boardFull) < NearDupAgencyBodyShare {
+		return false
+	}
+	if len(emp.desc) > textsim.DefaultMaxBytes {
+		empTail := emp.agencyTailShingles()
+		if len(empTail) == 0 || sortedShareIn(empTail, boardFull) < NearDupAgencyBodyShare {
+			return false
+		}
+		boardBody := board.bodyShingles()
+		if len(boardBody) == 0 || sortedShareIn(boardBody, emp.fullText()) < NearDupAgencyReverseBodyShare {
+			return false
+		}
+	}
+	return true
 }
 
 // sortedShareIn returns the fraction of sorted unique needles found in sorted
@@ -1403,6 +1451,14 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 	return true
 }
 
+type agencyCompanyMode uint8
+
+const (
+	agencyCompanyUnrelated agencyCompanyMode = iota
+	agencyCompanyRelated
+	agencyCompanySame
+)
+
 // agencyMatches finds bounded employer candidates ranked before job-board
 // posting a with identical roleTitle, compatible country partition, and
 // unrelated company name via shared rare 5-word shingles extracted from the
@@ -1420,27 +1476,39 @@ func (ix *agencyIndex) ensureRole(role string, recs []*dupRec, stop func() bool)
 // it asks stop (nil: never) before each call; ok is false when stop ended it,
 // and the caller cuts the comparison as at its own deadline.
 func agencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool) (out []dupMatch, ok bool) {
-	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, prefer, stop, false)
+	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, prefer, stop, agencyCompanyUnrelated)
 }
 
 // relatedAgencyMatches recovers bounded related-company employer candidates
 // from agencyIndex when a job-board posting's related-company lookup was cut
-// by NearDupRelatedMaxNames. It keeps only employer postings ranked before a
-// where relatedCompany(a.company, b.company) is true, excluding candidates in
-// skip, conflicting work modes and placeConflict pairs before applying
-// nearDupAgencyMaxCandidates.
+// by NearDupRelatedMaxNames or capped by NearDupMaxCandidates. It keeps only
+// employer postings ranked before a where relatedCompany(a.company, b.company)
+// is true, excluding candidates in skip, conflicting work modes and
+// placeConflict pairs before applying nearDupAgencyMaxCandidates.
 func relatedAgencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, stop func() bool) (out []dupMatch, ok bool) {
 	if a.company == "" {
 		return nil, true
 	}
-	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, nil, stop, true)
+	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, nil, stop, agencyCompanyRelated)
 }
 
-func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool, relatedOnly bool) (out []dupMatch, ok bool) {
+// sameCompanyAgencyMatches recovers bounded same-company employer candidates
+// from agencyIndex when a job-board posting's same-company lookup was capped
+// by NearDupMaxCandidates. It keeps only employer postings ranked before a
+// where b.company == a.company, excluding candidates in skip, conflicting work
+// modes, and placeConflict pairs before applying nearDupAgencyMaxCandidates.
+func sameCompanyAgencyMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, stop func() bool) (out []dupMatch, ok bool) {
+	if a.company == "" {
+		return nil, true
+	}
+	return agencyIndexMatches(a, i, recs, ix, maxBytes, skip, nil, stop, agencyCompanySame)
+}
+
+func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBytes int, skip map[int]bool, prefer func(*dupRec, bool) bool, stop func() bool, mode agencyCompanyMode) (out []dupMatch, ok bool) {
 	if a.tier != tierJobBoard || a.role == "" {
 		return nil, true
 	}
-	if relatedOnly && stop != nil && stop() {
+	if mode != agencyCompanyUnrelated && stop != nil && stop() {
 		return nil, false
 	}
 	pl := a.place()
@@ -1473,7 +1541,7 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 	}
 	var hits map[int]hitInfo
 	for _, h := range fps {
-		if relatedOnly && stop != nil && stop() {
+		if mode != agencyCompanyUnrelated && stop != nil && stop() {
 			return nil, false
 		}
 		for _, part := range parts {
@@ -1511,19 +1579,27 @@ func agencyIndexMatches(a *dupRec, i int, recs []*dupRec, ix *agencyIndex, maxBy
 	}
 	list := make([]candHit, 0, len(hits))
 	for j, hi := range hits {
-		if relatedOnly && stop != nil && stop() {
+		if mode != agencyCompanyUnrelated && stop != nil && stop() {
 			return nil, false
 		}
 		// Once per candidate, not per shared shingle.
 		b := recs[j]
-		if relatedOnly {
+		switch mode {
+		case agencyCompanySame:
+			// Same-company recovery scores only pairs whose stated work modes
+			// agree: one that conflicts can never fold, so it must not take one
+			// of the nearDupAgencyMaxCandidates slots below.
+			if b.company != a.company || conflictingModes(a, b) {
+				continue
+			}
+		case agencyCompanyRelated:
 			// Related recovery scores only pairs whose stated work modes agree:
 			// one that conflicts can never fold, so it must not take one of
 			// the nearDupAgencyMaxCandidates slots below.
 			if !relatedCompany(a.company, b.company) || conflictingModes(a, b) {
 				continue
 			}
-		} else {
+		case agencyCompanyUnrelated:
 			if a.company != "" && (b.company == a.company || relatedCompany(a.company, b.company)) {
 				continue
 			}

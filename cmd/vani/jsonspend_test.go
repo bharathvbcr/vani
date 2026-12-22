@@ -193,18 +193,18 @@ func TestRankfitWritesJSON(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
-	seedEval(t, stateDir, 220)
+	seedEvalPlatt(t, stateDir, 600)
 	o, errOut := mustCode(t, 0, "--json", "rankfit", "--part", "platt")
 	var r rankfitReply
 	decodeOne(t, o, &r)
-	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"] == 0 || r.PlattUsable["jev"] == 0 || r.Error != "" {
+	if r.DryRun || !r.Written || r.Path != weightsPath(stateDir) || r.PlattUsable["d1-ultra"] != 600 || r.PlattUsable["d1-3-ultra"] != 0 || r.LegacyPrimary != 300 || r.Error != "" {
 		t.Fatalf("reply %s", o)
 	}
 	if strings.Contains(errOut, "{") {
 		t.Errorf("stderr holds JSON: %q", errOut)
 	}
 	f, err := rankfit.Load(r.Path)
-	if err != nil || len(f.Calibration) != 2 {
+	if err != nil || len(f.Calibration) != 1 {
 		t.Fatalf("the file the reply names: %+v, %v", f, err)
 	}
 	// A dry run reports the same counts and writes nothing.

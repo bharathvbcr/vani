@@ -467,6 +467,10 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Changed
 
+- **Go 1.28rc1** (2026-12-21, the owner's decision) for all three modules, a release candidate; the
+  final release is expected in February 2027. A `go.work` written earlier must be raised too:
+  `go work edit -go=1.28rc1` (`scripts/bootstrap.sh` never changes an existing one). On a machine with
+  no Go, `rkb setup` cannot install the candidate: the manifest it reads lists stable releases only.
 - **The AI review of a filled form withholds personal data** (2026-12-05, the owner's
   decision; it ends the waiver of 2026-12-02). The checks are patterns and word matches, with known
   gaps (a web address without `http` or `www`, a phone with en-dashes or non-breaking hyphens,
@@ -586,6 +590,15 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Fixed
 
+- **Vani Apply opens again when built with `bundle.sh`** (2026-12-21). The portal sign-in store had added
+  the `keychain-access-groups` entitlement, which macOS honours only with a provisioning profile, so it
+  refused to launch the app. `dev` and `direct` builds no longer ask for it, and `bundle.sh` now proves a
+  program signed like the app launches. Until a profile exists, the Mac app cannot save portal sign-ins.
+- **`scripts/bootstrap.sh` accepts a release candidate in `go.mod`** (2026-12-21) and orders it after
+  the betas and before its own release. It refused such a version as unusable.
+- **`rkb eco` names the files it could not read to the end** (2026-12-21). A line over 1 MiB ended the
+  read of that file with no word, so a link could be reported as missing after a partial search. The
+  output and the JSON (`unread`) now list those files; the verdicts are unchanged.
 - **Board reads that failed or raised a false alarm on 2026-12-06** (the owner's report on run
   `20261206T163000.062Z-15885`: 16 failed boards of 734, 3 mass absences, 10 stale boards). What
   changed in the code; what is left is in docs/FOLLOWUPS.md ("Board reliability").

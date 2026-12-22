@@ -79,7 +79,10 @@ private struct RunningBanner: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 if liveProgress?.meter == nil {
-                    ProgressView().controlSize(.small).padding(.top, 2)
+                    ProgressView()
+                        .controlSize(.small)
+                        .padding(.top, 2)
+                        .accessibilityHidden(true)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).fontWeight(.semibold)
@@ -193,17 +196,17 @@ private struct RunningBanner: View {
 
     private var wash: Color {
         switch liveProgress?.attention {
-        case .caution: Color.orange.opacity(0.12)
-        case .problem: Color.red.opacity(0.10)
-        default: Color.blue.opacity(0.08)
+        case .caution: SemanticTone.warning.surfaceFill
+        case .problem: SemanticTone.problem.surfaceFill
+        default: SemanticTone.info.surfaceFill
         }
     }
 
     private func tint(_ attention: PipelineStatus.LastRun.Progress.Attention) -> Color {
         switch attention {
-        case .calm: .accentColor
-        case .caution: .orange
-        case .problem: .red
+        case .calm: SemanticTone.accent.foreground
+        case .caution: SemanticTone.warning.foreground
+        case .problem: SemanticTone.problem.foreground
         }
     }
 }
@@ -302,7 +305,7 @@ private struct RunNowSheet: View {
             .formStyle(.grouped)
         } footer: {
             if let problem {
-                Text(problem).font(.callout).foregroundStyle(.red)
+                Text(problem).font(.callout).foregroundStyle(.problem)
                     .fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .center) {
@@ -346,7 +349,7 @@ private struct RunNowSheet: View {
 
     @ViewBuilder private var boardPicker: some View {
         if loadingBoards {
-            ProgressView().controlSize(.small)
+            AccessibleSpinner("Loading boards")
         } else if let boardsError {
             InlineErrorBanner(
                 error: boardsError,
@@ -436,7 +439,7 @@ private struct RunCount: View {
                     .multilineTextAlignment(.trailing)
                     .monospacedDigit()
                     .textFieldStyle(.roundedBorder)
-                    .frame(width: 88)
+                    .scaledNumericFieldWidth(88)
                     .accessibilityLabel(label)
                 Stepper(label, value: $value, in: range, step: step)
                     .labelsHidden()
@@ -446,8 +449,7 @@ private struct RunCount: View {
             .fixedSize(horizontal: true, vertical: false)
         } label: {
             Text(label)
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -459,7 +461,7 @@ private struct ErrorBanner: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+            Image(systemName: "exclamationmark.octagon.fill").semanticForeground(.problem)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).fontWeight(.semibold)
                 Text(message).textSelection(.enabled)
@@ -469,7 +471,7 @@ private struct ErrorBanner: View {
             AccessibleCopyButton("Copy error details", help: "Copy error details to clipboard", text: "\(title)\n\(message)")
         }
         .padding(10)
-        .background(.red.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .semanticSurface(.problem, in: RoundedRectangle(cornerRadius: 8), alwaysBordered: true)
     }
 }
 
@@ -488,7 +490,7 @@ private struct StatusHeader: View {
             ForEach(Array(issues.enumerated()), id: \.offset) { _, issue in
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: issue.severity == .problem ? "xmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(issue.severity == .problem ? .red : .orange)
+                        .foregroundStyle(issue.severity == .problem ? Color.problem : Color.warning)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(issue.title)
                         if let d = issue.detail, !d.isEmpty {
@@ -539,6 +541,9 @@ private enum PipelineMetrics {
 }
 
 private struct Row: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = PipelineMetrics.labelWidth
+
     let label: String
     let value: String
     var secondary = false
@@ -546,22 +551,38 @@ private struct Row: View {
     var verbatim = false
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline) {
-            Text(label).foregroundStyle(.secondary)
-                .frame(width: PipelineMetrics.labelWidth, alignment: .leading)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-            Group {
-                if verbatim {
-                    Text(verbatim: value)
-                } else {
-                    Text(value)
+        if dynamicTypeSize.isAccessibilitySize {
+            VStack(alignment: .leading, spacing: 2) {
+                if !label.isEmpty {
+                    Text(label)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                valueText
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .foregroundStyle(secondary ? .secondary : .primary)
-            .textSelection(.enabled)
-            Spacer(minLength: 0)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(alignment: .firstTextBaseline) {
+                Text(label).foregroundStyle(.secondary)
+                    .frame(width: labelWidth, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                valueText
+                Spacer(minLength: 0)
+            }
         }
+    }
+
+    private var valueText: some View {
+        Group {
+            if verbatim {
+                Text(verbatim: value)
+            } else {
+                Text(value)
+            }
+        }
+        .foregroundStyle(secondary ? .secondary : .primary)
+        .textSelection(.enabled)
     }
 }
 
@@ -604,8 +625,8 @@ private struct ScheduleSection: View {
     private func tone(_ t: ScheduleToggle.Tone) -> Color {
         switch t {
         case .normal: .primary
-        case .warning: .orange
-        case .problem: .red
+        case .warning: SemanticTone.warning.foreground
+        case .problem: SemanticTone.problem.foreground
         }
     }
 }
@@ -768,7 +789,7 @@ private struct RunToolsRow: View {
                 }
                 if case let .failed(message) = pipeline.failureCopy {
                     HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Text(message).foregroundStyle(.red).textSelection(.enabled)
+                        Text(message).foregroundStyle(.problem).textSelection(.enabled)
                         Button("Dismiss") { pipeline.resetFailureCopy() }.buttonStyle(.link)
                     }
                     .font(.callout)
@@ -849,21 +870,27 @@ private struct AdvanceRows: View {
 /// Why decision backends refused calls this run. The examples are provider
 /// error text: shown verbatim, one bounded line each.
 private struct BackendErrorRows: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @ScaledMetric(relativeTo: .body) private var labelWidth: CGFloat = PipelineMetrics.labelWidth
+
     let errors: PipelineStatus.LastRun.BackendErrors
 
     var body: some View {
         Row(label: "Backend errors", value: errors.summary)
         ForEach(Array(errors.lines().enumerated()), id: \.offset) { _, line in
             HStack(alignment: .firstTextBaseline) {
-                // Not a Spacer: the stack drops its spacing next to one, which
-                // would put the causes left of the other rows' values.
-                Color.clear.frame(width: PipelineMetrics.labelWidth, height: 1)
+                if !dynamicTypeSize.isAccessibilitySize {
+                    // Not a Spacer: the stack drops its spacing next to one, which
+                    // would put the causes left of the other rows' values.
+                    Color.clear.frame(width: labelWidth, height: 1)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: "\(line.backend): \(line.count) call\(line.count == 1 ? "" : "s")").fontWeight(.medium)
                     Text(verbatim: line.example)
                         .font(.callout.monospaced()).foregroundStyle(.secondary)
                         .lineLimit(3).textSelection(.enabled)
                 }
+                .padding(.leading, dynamicTypeSize.isAccessibilitySize ? 12 : 0)
                 Spacer(minLength: 0)
             }
         }
@@ -873,7 +900,70 @@ private struct BackendErrorRows: View {
     }
 }
 
-private struct SpendSection: View {
+/// Threshold classification for daily backend spend caps (WCAG 2.2 SC 1.4.1, 4.1.2).
+enum SpendCapStatus: Equatable, Sendable {
+    case normal
+    case nearCap
+    case capReached
+
+    static func status(for backend: PipelineStatus.Backend) -> SpendCapStatus {
+        guard backend.ok else { return .normal }
+        if backend.exhausted == true {
+            return .capReached
+        }
+        guard let fraction = backend.fractionSpent else { return .normal }
+        if fraction >= 1.0 {
+            return .capReached
+        }
+        if fraction >= 0.8 {
+            return .nearCap
+        }
+        return .normal
+    }
+
+    var badgeTitle: String? {
+        switch self {
+        case .normal: nil
+        case .nearCap: "Near cap"
+        case .capReached: "Cap reached"
+        }
+    }
+
+    var badgeTone: AccessibleStatusTone? {
+        switch self {
+        case .normal: nil
+        case .nearCap: .warning
+        case .capReached: .error
+        }
+    }
+
+    var badgeSymbol: String? {
+        switch self {
+        case .normal: nil
+        case .nearCap: "exclamationmark.triangle.fill"
+        case .capReached: "exclamationmark.octagon.fill"
+        }
+    }
+
+    static func accessibilityValue(
+        for backend: PipelineStatus.Backend,
+        fraction: Double,
+        amountText: String
+    ) -> String {
+        let percent = Int((min(max(fraction, 0), 1) * 100).rounded())
+        switch status(for: backend) {
+        case .normal:
+            return "\(percent)%, \(amountText)"
+        case .nearCap:
+            return "Near cap, \(percent)%, \(amountText)"
+        case .capReached:
+            return "Cap reached, \(percent)%, \(amountText)"
+        }
+    }
+}
+
+struct SpendSection: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let backends: PipelineStatus.Backends
 
     var body: some View {
@@ -884,15 +974,43 @@ private struct SpendSection: View {
                 Text("No paid backend is configured.").foregroundStyle(.secondary)
             }
             ForEach(backends.items) { b in
+                let status = SpendCapStatus.status(for: b)
+                let amountText = amount(b)
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack {
-                        Text(b.name).fontWeight(.medium)
-                        Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Text(amount(b)).monospacedDigit().foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                    if dynamicTypeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(b.name).fontWeight(.medium)
+                                Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let title = status.badgeTitle, let tone = status.badgeTone {
+                                AccessibleStatusBadge(title, tone: tone, systemImage: status.badgeSymbol)
+                                    .accessibilityIdentifier("pipeline.spend.badge.\(b.id)")
+                            }
+                            Text(amountText)
+                                .monospacedDigit()
+                                .foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    } else {
+                        HStack(spacing: 8) {
+                            Text(b.name).fontWeight(.medium)
+                            Text(b.kindLabel).font(.caption).foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            if let title = status.badgeTitle, let tone = status.badgeTone {
+                                AccessibleStatusBadge(title, tone: tone, systemImage: status.badgeSymbol)
+                                    .accessibilityIdentifier("pipeline.spend.badge.\(b.id)")
+                            }
+                            Text(amountText)
+                                .monospacedDigit()
+                                .foregroundStyle(b.ok ? Color.primary : Color.secondary)
+                        }
                     }
                     if let f = b.fractionSpent {
-                        ProgressView(value: f).tint(f >= 1 ? .red : f >= 0.8 ? .orange : .accentColor)
+                        ProgressView(value: f)
+                            .tint(status == .capReached ? .red : status == .nearCap ? .orange : .accentColor)
+                            .accessibilityLabel("\(b.name) spend")
+                            .accessibilityValue(SpendCapStatus.accessibilityValue(for: b, fraction: f, amountText: amountText))
                     } else if let r = b.reason {
                         Text("Unknown: \(r)").font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                     }

@@ -63,6 +63,17 @@ final class AccessibilityRegressionTests: XCTestCase {
             $0.role == kAXButtonRole && $0.accessibleName == "Copy job title"
         }
         XCTAssertFalse(copyTitle.accessibleName.isEmpty)
+        let copyTitleFrame = try XCTUnwrap(copyTitle.frame, "Copy job title button must expose an AX frame")
+        XCTAssertGreaterThanOrEqual(
+            copyTitleFrame.width,
+            28,
+            "Copy job title hit target width must be at least 28pt, got \(copyTitleFrame.width)"
+        )
+        XCTAssertGreaterThanOrEqual(
+            copyTitleFrame.height,
+            28,
+            "Copy job title hit target height must be at least 28pt, got \(copyTitleFrame.height)"
+        )
 
         let moreMenu = try s.element("More actions overflow menu") {
             $0.accessibleName == "More actions"
@@ -166,7 +177,7 @@ final class AccessibilityRegressionTests: XCTestCase {
             $0.label.hasPrefix("Step 1:")
         }
         let draftButton = step1.first(limit: 50) {
-            $0.role == kAXButtonRole && $0.accessibleName == "Draft an answer with Claude…"
+            $0.role == kAXButtonRole && $0.accessibleName == "Draft an answer…"
         }
         XCTAssertNotNil(draftButton, "Step 1 must expose its button as a separate child, not collapsed via .combine:\n\(applyKit.dump(limit: 80))")
 
@@ -684,5 +695,34 @@ final class AccessibilityRegressionTests: XCTestCase {
         }
 
         try s.closeRedraft()
+    }
+
+    func testResumeStudioIconControlsExpose28ptHitTargets() throws {
+        let s = try startStudio()
+
+        let controls: [(String, (AX) -> Bool)] = [
+            ("Resume Studio Refresh button", { $0.role == kAXButtonRole && $0.identifier == "studio.refresh" }),
+            ("Override ML Engineer disclosure button", { $0.role == kAXButtonRole && $0.identifier == "studio.overrides.job1" }),
+            ("Move Projects section up button", { $0.role == kAXButtonRole && $0.accessibleName == "Move Projects section up" }),
+            ("Move Projects section down button", { $0.role == kAXButtonRole && $0.accessibleName == "Move Projects section down" }),
+            ("Move ML Engineer up button", { $0.role == kAXButtonRole && $0.accessibleName == "Move ML Engineer up" }),
+            ("Move ML Engineer down button", { $0.role == kAXButtonRole && $0.accessibleName == "Move ML Engineer down" }),
+            ("Remove ML Engineer button", { $0.role == kAXButtonRole && $0.accessibleName == "Remove ML Engineer" }),
+        ]
+
+        for (description, predicate) in controls {
+            let element = try s.element(description, predicate)
+            let frame = try XCTUnwrap(element.frame, "\(description) must expose an AX frame")
+            XCTAssertGreaterThanOrEqual(
+                frame.width,
+                28,
+                "\(description) hit target width must be at least 28pt, got \(frame.width)"
+            )
+            XCTAssertGreaterThanOrEqual(
+                frame.height,
+                28,
+                "\(description) hit target height must be at least 28pt, got \(frame.height)"
+            )
+        }
     }
 }

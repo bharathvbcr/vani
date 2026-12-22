@@ -103,12 +103,15 @@ type Signer interface {
 	Sign(normalized string) ([]byte, error)
 }
 
-// HeldoutRow is one owner_labels.jsonl line. It carries a key and a hash and
-// nothing else: never text, vault, headers or marks notes.
+// HeldoutRow is one owner_labels.jsonl line. It carries a key, hashes and the
+// immutable first-labelled timestamp, and nothing else: never text, vault,
+// headers or marks notes.
 type HeldoutRow struct {
-	V          int         `json:"v"`
-	Key        posting.Key `json:"key"`
-	TextSHA256 string      `json:"text_sha256"`
+	V              int         `json:"v"`
+	Key            posting.Key `json:"key"`
+	TextSHA256     string      `json:"text_sha256"`
+	FirstLabeledAt time.Time   `json:"first_labeled_at,omitzero"`
+	TextSHA256s    []string    `json:"text_sha256s,omitempty"`
 }
 
 // HeldoutExport is a built export: the file's bytes and what could not be in
@@ -117,8 +120,11 @@ type HeldoutExport struct {
 	// Data is the file content: one JSON line per row, sorted by key, so the
 	// same labels and texts always give the same bytes.
 	Data []byte
-	// Rows is the number of lines in Data.
+	// Rows is the number of lines in Data: a posting whose text changed since
+	// it was labelled has two.
 	Rows int
+	// Postings is the number of distinct keys in Data.
+	Postings int
 	// Missing lists labelled keys left out because no usable text was found
 	// (absent from the ledger, body evicted with no cached copy, or empty).
 	// A held-out set that silently lacks a key would let it leak into
@@ -133,47 +139,74 @@ type HeldoutExport struct {
 // (SourceManual), so audit-drawn labels count, and so does an entry whose
 // slots are all "skip" (the owner saw the posting; keeping it out of
 // training is the safe side). ledgerText returns the posting's description
-// from the ledger; when it has none the label's cached copy (Entry.TextSHA256)
-// is used.
+// from the ledger. It and the latest label's cached copy (Entry.TextSHA256)
+// each give a row when their normalised hashes differ, so neither the labelled
+// text nor the current one can reach training. With neither, an older cached
+// copy is used. A cached copy that exists and cannot be read fails the export.
 func BuildHeldoutExport(s *Store, ledgerText func(posting.Key) (string, bool)) (HeldoutExport, error) {
-	all, bad, err := s.Labels()
+	hist, bad, err := s.LabelHistories()
 	if err != nil {
 		return HeldoutExport{}, err
 	}
 	if bad > 0 {
 		return HeldoutExport{}, fmt.Errorf("eval: %d malformed label lines; refusing to export a partial held-out set", bad)
 	}
-	keys := make([]posting.Key, 0, len(all))
-	for k := range all {
+	keys := make([]posting.Key, 0, len(hist))
+	for k := range hist {
 		keys = append(keys, k)
 	}
 	slices.Sort(keys)
 	var out HeldoutExport
 	var buf bytes.Buffer
 	for _, k := range keys {
-		text, ok := "", false
-		if ledgerText != nil {
-			text, ok = ledgerText(k)
-		}
-		if !ok || strings.TrimSpace(text) == "" {
-			if h := all[k].TextSHA256; h != "" {
-				if t, err := s.Text(h); err == nil {
-					text, ok = t, true
-				}
+		kh := hist[k]
+		var hashes []string
+		add := func(text string) {
+			if h, err := NormalizedTextSHA256(text); err == nil && !slices.Contains(hashes, h) {
+				hashes = append(hashes, h)
 			}
 		}
-		h, err := NormalizedTextSHA256(text)
-		if !ok || err != nil {
+		if ledgerText != nil {
+			if text, ok := ledgerText(k); ok {
+				add(text)
+			}
+		}
+		if h := kh.Latest.TextSHA256; h != "" {
+			switch t, err := s.Text(h); {
+			case err == nil:
+				add(t)
+			case !errors.Is(err, os.ErrNotExist):
+				return HeldoutExport{}, fmt.Errorf("eval: the labelled snapshot of %s cannot be read; refusing to export a partial held-out set: %w", k, err)
+			}
+		}
+		for _, h := range kh.TextSHA256s {
+			if len(hashes) > 0 {
+				break
+			}
+			if t, err := s.Text(h); err == nil {
+				add(t)
+			}
+		}
+		if len(hashes) == 0 {
 			out.Missing = append(out.Missing, k)
 			continue
 		}
-		line, err := json.Marshal(HeldoutRow{V: HeldoutExportVersion, Key: k, TextSHA256: h})
-		if err != nil {
-			return HeldoutExport{}, err
+		for _, h := range hashes {
+			line, err := json.Marshal(HeldoutRow{
+				V:              HeldoutExportVersion,
+				Key:            k,
+				TextSHA256:     h,
+				FirstLabeledAt: kh.FirstLabeledAt,
+				TextSHA256s:    kh.TextSHA256s,
+			})
+			if err != nil {
+				return HeldoutExport{}, err
+			}
+			buf.Write(line)
+			buf.WriteByte('\n')
+			out.Rows++
 		}
-		buf.Write(line)
-		buf.WriteByte('\n')
-		out.Rows++
+		out.Postings++
 	}
 	out.Data = buf.Bytes()
 	return out, nil

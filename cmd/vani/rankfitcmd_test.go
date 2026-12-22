@@ -24,6 +24,50 @@ import (
 
 func weightsPath(stateDir string) string { return filepath.Join(stateDir, "rank", "weights.json") }
 
+// seedEvalPlatt writes n triaged postings (half d1-ultra, half legacy jev)
+// with overconfident p=0.98 and 4-in-5 accuracy (0.80) so both backends clear
+// the 95% posting-level bootstrap gate in Platt calibration tests.
+func seedEvalPlatt(t *testing.T, stateDir string, n int) {
+	t.Helper()
+	l, err := ledger.Open(filepath.Join(stateDir, "ledger"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := eval.NewStore(filepath.Join(stateDir, "eval", "labels"), filepath.Join(stateDir, "eval", "text"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range n {
+		backend := "d1-ultra"
+		if i%2 == 0 {
+			backend = eval.LegacyOpenRouterName
+		}
+		j := i / 2
+		key := posting.Key(fmt.Sprintf("gh:platt:%s:%04d", backend, j))
+		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
+		got := "remote"
+		if j%5 == (j/10)%5 {
+			got = "onsite"
+		}
+		ann := map[string]string{
+			"triage.work_mode":         got,
+			"triage.work_mode.reading": "answered",
+			"triage.work_mode.backend": backend,
+			"triage.work_mode.p":       "0.9900",
+		}
+		e := ledger.Event{V: 1, At: jobsT0, Key: key, Status: posting.Triaged, Posting: &p, Annotations: ann}
+		if err := l.Append(context.Background(), e); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Put(eval.Entry{Key: key, Labels: map[string]string{"work_mode": "remote"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // Below every threshold rankfit exits 1, says "could not run" for each part,
 // prints the counts and writes nothing: a refusal never reads as a result.
 func TestRankfitRefusesBelowThresholds(t *testing.T) {
@@ -33,7 +77,7 @@ func TestRankfitRefusesBelowThresholds(t *testing.T) {
 
 	o, e := mustCode(t, 1, "rankfit")
 	for _, want := range []string{
-		"could not run: platt needs 100 judged postings for at least one backend, has 23",
+		"could not run: platt needs 100 judged postings for at least one backend, has 45",
 		"could not run: weight fit needs 150 usable audit judgments, has 0",
 		"nothing written",
 	} {
@@ -62,9 +106,11 @@ func TestRankfitDryRunPrintsCounts(t *testing.T) {
 	seedEval(t, stateDir, 45)
 	o, _ := mustCode(t, 0, "rankfit", "--dry-run")
 	for _, want := range []string{
-		"platt d1-ultra: 22 judged postings (would refuse: 22 of 100)",
-		"platt jev: 23 judged postings (would refuse: 23 of 100)",
-		"weight fit: 0 usable audit judgments (would refuse: 0 of 150)",
+		"legacy primary readings normalized (jev -> d1-ultra): 23",
+		"platt d1-3-ultra: 0 judged postings (would refuse: 0 of 100, deficit 100)",
+		"platt d1-ultra: 45 judged postings (would refuse: 45 of 100, deficit 55)",
+		"slot work_mode: 45/100 judged postings (would refuse: 45/100, deficit 55)",
+		"weight fit: 0 usable audit judgments (would refuse: 0 of 150, deficit 150)",
 		"dry run: nothing fitted or written",
 	} {
 		if !strings.Contains(o, want) {
@@ -94,7 +140,7 @@ func TestRankfitPlattWritesACalibrationAndJobsUsesIt(t *testing.T) {
 	cfgPath, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
-	seedEval(t, stateDir, 220) // 110 readings per backend, p .9, 4 in 5 right
+	seedEvalPlatt(t, stateDir, 600) // 300 readings per backend, p .99, 4 in 5 right
 
 	o, _ := mustCode(t, 0, "rankfit", "--part", "platt")
 	if !strings.Contains(o, "wrote "+weightsPath(stateDir)) {
@@ -104,10 +150,10 @@ func TestRankfitPlattWritesACalibrationAndJobsUsesIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f.Shares != nil || len(f.Calibration) != 2 {
-		t.Fatalf("file %+v, want two calibrations and no shares", f)
+	if f.Shares != nil || len(f.Calibration) != 1 {
+		t.Fatalf("file %+v, want one merged calibration (d1-ultra) and no shares", f)
 	}
-	for _, b := range []string{"d1-ultra", "jev"} {
+	for _, b := range []string{"d1-ultra"} {
 		if f.Calibration[b].UsesP {
 			t.Errorf("%s: every p is .9, yet the fit claims a slope on p", b)
 		}
@@ -428,7 +474,7 @@ func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *tes
 			"triage.role_fit.p":       "0.9500",
 		}
 		lbl := map[string]string{"role_fit": "strong_fit"}
-		if i < 60 {
+		if i < 80 {
 			gotSp := "not_stated"
 			if i%2 == 0 {
 				gotSp = "sponsors_visa"
@@ -476,8 +522,8 @@ func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *tes
 	if f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings != 120 {
 		t.Errorf("role_fit postings %d, want 120 (inherited excluded)", f.Report.PlattSlots["d1-ultra"]["role_fit"].Postings)
 	}
-	if f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"] != 60 {
-		t.Errorf("sponsorship refused postings %d, want 60", f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"])
+	if f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"] != 80 {
+		t.Errorf("sponsorship refused postings %d, want 80", f.Report.PlattSlotsRefused["d1-ultra"]["sponsorship"])
 	}
 
 	// Promote sponsorship once it reaches 100 non-inherited postings.
@@ -485,7 +531,7 @@ func TestRankfitHierarchicalSlotCalibrationFallbackPromotionAndFailClosed(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 60; i < 110; i++ {
+	for i := 80; i < 110; i++ {
 		key := posting.Key(fmt.Sprintf("gh:h:%03d", i))
 		p := posting.Posting{Key: key, ATS: "gh", Company: "Acme", Title: "Engineer", Description: "Build things."}
 		gotSp := "not_stated"

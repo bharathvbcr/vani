@@ -15,20 +15,51 @@ import (
 // ReasonShadowBackfilled is the reason of the event RecordShadows writes.
 const ReasonShadowBackfilled = "shadow_backfilled"
 
+// ReasonShadowSampled is the reason of the event RecordAsyncShadow writes.
+const ReasonShadowSampled = "shadow_sampled"
+
 // ShadowPending reports whether slot of a triaged record is still waiting for a
-// reading from the shadow tier named backend: it holds no shadow reading, or only
-// an outage reading of that tier ("unavailable": the tier was asked while it could
-// not answer, as when the daily cap ran out mid-triage), which a later pass may
-// replace. A reading of any other kind, or of another shadow, is not pending.
-func ShadowPending(ann map[string]string, slot, backend string) bool {
+// reading from the shadow tier named backend: it holds no shadow reading, holds
+// an outage reading of that tier ("unavailable": the tier was asked while it
+// could not answer, as when the daily cap ran out mid-triage), or — when model
+// is non-empty — holds a reading of that tier recorded under a different or
+// missing triage.<slot>.shadow_model. A reading of another shadow backend is
+// never pending.
+func ShadowPending(ann map[string]string, slot, backend, model string) bool {
 	pre := ledger.AnnTriagePrefix + slot
-	switch strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading]) {
-	case "":
+	reading := strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowReading])
+	if reading == "" {
 		return true
-	case string(decide.Unavailable):
-		return strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) == backend
+	}
+	if strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowBackend]) != backend {
+		return false
+	}
+	if reading == string(decide.Unavailable) {
+		return true
+	}
+	if wantModel := strings.TrimSpace(model); wantModel != "" {
+		return strings.TrimSpace(ann[pre+ledger.AnnTriageSuffixShadowModel]) != wantModel
 	}
 	return false
+}
+
+// clearStaleShadowKeys writes empty values into dst for any existing shadow
+// annotation keys on pre so ledger event replay forgets stale keys (such as
+// .disagree or .shadow) when a shadow reading is replaced.
+func clearStaleShadowKeys(dst, existing map[string]string, pre string) {
+	for _, suf := range []string{
+		ledger.AnnTriageSuffixShadow,
+		ledger.AnnTriageSuffixShadowReading,
+		ledger.AnnTriageSuffixShadowBackend,
+		ledger.AnnTriageSuffixShadowModel,
+		ledger.AnnTriageSuffixShadowMode,
+		ledger.AnnTriageSuffixDisagree,
+	} {
+		k := pre + suf
+		if _, ok := existing[k]; ok {
+			dst[k] = ""
+		}
+	}
 }
 
 // RecordShadows records the escalation tier's readings of slots of an already
@@ -85,12 +116,13 @@ func (r *Runner) RecordShadows(ctx context.Context, read posting.Posting, backen
 			continue
 		}
 		pre := ledger.AnnTriagePrefix + slot
-		if !ShadowPending(rec.Annotations, slot, backend) {
+		if !ShadowPending(rec.Annotations, slot, backend, slotModel(sh)) {
 			continue
 		}
 		if rec.Annotations[pre+ledger.AnnTriageSuffixReading] != string(decide.Answered) || rec.Annotations[pre] != asked[slot] {
 			continue
 		}
+		clearStaleShadowKeys(ann, rec.Annotations, pre)
 		maps.Copy(ann, shadowAnnotations(slot, true, asked[slot], sh))
 		n++
 	}
@@ -99,6 +131,71 @@ func (r *Runner) RecordShadows(ctx context.Context, read posting.Posting, backen
 	}
 	bindText(ann, read, ledger.AnnTriageShadowDescSHA256, ledger.AnnTriageShadowTitleSHA256, ledger.AnnTriageShadowLocationSHA256)
 	if err := r.emit(ctx, key, rec.Status, ReasonShadowBackfilled, ann); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+// RecordAsyncShadow records an asynchronous uniform shadow sample's readings
+// onto an already-triaged posting (including Dropped postings) without altering
+// the posting's status or primary annotations. Unlike RecordShadows (escalation
+// backfill), Unavailable readings are recorded so eval coverage counts stay
+// honest. Closed, Live, or Duplicate records are skipped safely.
+func (r *Runner) RecordAsyncShadow(ctx context.Context, read posting.Posting, backend string, primary decide.Answer, shadows map[string]decide.SlotReading) (int, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	if r == nil || r.Ledger == nil {
+		return 0, nil
+	}
+	key := read.Key
+	rec, ok := r.Ledger.Get(key)
+	if !ok {
+		return 0, fmt.Errorf("pipeline: unknown key %q", key)
+	}
+	switch rec.Status {
+	case posting.Triaged, posting.Unsure, posting.Scored, posting.Explained, posting.Digested, posting.Dropped:
+	default:
+		return 0, nil
+	}
+	slots := make([]string, 0, len(shadows))
+	for s := range shadows {
+		slots = append(slots, s)
+	}
+	slices.Sort(slots)
+	ann := map[string]string{}
+	n := 0
+	for _, slot := range slots {
+		sh := shadows[slot]
+		if sh.Reading == decide.NotAsked {
+			continue
+		}
+		pre := ledger.AnnTriagePrefix + slot
+		if !ShadowPending(rec.Annotations, slot, backend, "") {
+			continue
+		}
+		pr, hasPrimary := primary.Slots[slot]
+		if !hasPrimary {
+			continue
+		}
+		primaryAnswered := pr.Reading == decide.Answered
+		if primaryAnswered {
+			if rec.Annotations[pre+ledger.AnnTriageSuffixReading] != string(decide.Answered) || rec.Annotations[pre] != pr.Value {
+				continue
+			}
+		} else {
+			if rec.Annotations[pre+ledger.AnnTriageSuffixReading] != string(pr.Reading) {
+				continue
+			}
+		}
+		maps.Copy(ann, shadowAnnotations(slot, primaryAnswered, pr.Value, sh))
+		n++
+	}
+	if n == 0 {
+		return 0, nil
+	}
+	bindText(ann, read, ledger.AnnTriageShadowDescSHA256, ledger.AnnTriageShadowTitleSHA256, ledger.AnnTriageShadowLocationSHA256)
+	if err := r.emit(ctx, key, rec.Status, ReasonShadowSampled, ann); err != nil {
 		return 0, err
 	}
 	return n, nil

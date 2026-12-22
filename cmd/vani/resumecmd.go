@@ -224,13 +224,19 @@ func (e *env) resumeConfig(ctx context.Context, withModel bool) (resumeWiring, e
 	rc.WorkDir, rc.LockDir = filepath.Join(e.stateDir, "resumes", ".tmp"), e.stateDir
 	rc.ChoiceDir = filepath.Join(e.stateDir, "resumes", ".choices")
 	if withModel {
-		rc.Model = rkbresume.Model
-		rc.Provider, rc.NoModel = e.resumeModel(ctx, cfg, jarvisStrings)
+		rc.Model = resumeModelName(cfg)
+		rc.Provider, rc.NoModel = e.resumeModel(ctx, cfg, rc.Model, jarvisStrings)
 		if rc.Provider == nil {
 			rc.Model = ""
 		}
 	}
 	return resumeWiring{RC: rc, Cfg: cfg, VMNote: vmNote}, nil
+}
+
+// resumeModelName is the model of the tailoring turn: workflows.resume's when it
+// is configured, else config.ResumeModel.
+func resumeModelName(cfg config.Config) string {
+	return strings.TrimSpace(cfg.ResolveLLMWorkflow(config.WorkflowResume).Model)
 }
 
 func reasonSuffix(reason string) string {
@@ -241,28 +247,28 @@ func reasonSuffix(reason string) string {
 }
 
 // resumeModel is the provider for the tailoring turn, or why there is none: a
-// resume is then built from the base selection. The model is always
-// rkbresume.Model (the owner's decision), never llm.model; llm.provider must be
-// anthropic, and the provider must serve and price that model, checked before
-// any turn is spent. Nothing about the owner reaches the reason.
-func (e *env) resumeModel(ctx context.Context, cfg config.Config, jarvisStrings []string) (llm.Provider, string) {
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
+// resume is then built from the base selection. The provider is the resume
+// workflow's (workflows.resume, else anthropic) and must serve and price
+// model (resumeModelName), checked before any turn is spent. Nothing about the
+// owner reaches the reason.
+func (e *env) resumeModel(ctx context.Context, cfg config.Config, model string, jarvisStrings []string) (llm.Provider, string) {
+	if !cfg.ResolveLLMWorkflow(config.WorkflowResume).Configured() || model == "" {
+		if cfg.LLM.Provider != "" && cfg.LLM.Provider != "anthropic" {
+			return nil, "resumes use " + config.ResumeModel + ", which needs llm.provider anthropic; set workflows.resume to use another"
+		}
 		return nil, "no llm provider is configured"
 	}
-	if cfg.LLM.Provider != "anthropic" {
-		return nil, "resumes use " + rkbresume.Model + ", which needs llm.provider anthropic"
-	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
+	w := &wired{cfg: cfg, workflow: config.WorkflowResume, stateDir: e.stateDir, warn: e.stderr, jarvisLoaded: true, jarvisStrings: jarvisStrings}
 	p, err := resumeProvider(ctx, w)
 	if err != nil {
 		fmt.Fprintf(e.stderr, "vani: resume: no model: %v\n", err)
 		return nil, "the model provider is not available"
 	}
-	if _, ok := p.Capability(rkbresume.Model); !ok {
-		return nil, "the provider does not serve " + rkbresume.Model
+	if _, ok := p.Capability(model); !ok {
+		return nil, "the provider does not serve " + model
 	}
-	if _, ok := tablePrices(p, rkbresume.Model); !ok {
-		return nil, "the provider has no price for " + rkbresume.Model
+	if _, _, ok := resumeProviderPrices(p, cfg, model); !ok {
+		return nil, "the provider has no price for " + model
 	}
 	return p, ""
 }

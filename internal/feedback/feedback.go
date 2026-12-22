@@ -108,10 +108,12 @@ type Impression struct {
 	// DropReason is the ledger reason of a dropped posting shown for
 	// exploration, so precision can be measured per drop rule.
 	DropReason string `json:"drop_reason,omitempty"`
-	// Source and PSelect belong to a row drawn by a random sample (an Explore
-	// row, an audit card): the stratum and its inclusion probability.
-	Source  string  `json:"source,omitempty"`
-	PSelect float64 `json:"p_select,omitempty"`
+	// Source, PSelect, and DrawPool belong to a row drawn by a random sample
+	// (an Explore row, an audit card): the stratum, its inclusion probability,
+	// and the stratum's unlabelled pool size at draw time.
+	Source   string  `json:"source,omitempty"`
+	PSelect  float64 `json:"p_select,omitempty"`
+	DrawPool int     `json:"draw_pool,omitempty"`
 	Scores
 }
 
@@ -137,6 +139,9 @@ func (i Impression) check() error {
 	}
 	if math.IsNaN(i.PSelect) || i.PSelect < 0 || i.PSelect > 1 {
 		return fmt.Errorf("feedback: impression for %s: p_select %v must be within 0..1", i.Key, i.PSelect)
+	}
+	if i.DrawPool < 0 {
+		return fmt.Errorf("feedback: impression for %s: draw_pool %d must be >= 0", i.Key, i.DrawPool)
 	}
 	return i.Scores.check()
 }

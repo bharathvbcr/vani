@@ -25,8 +25,9 @@ beforeAll(async () => {
     runtime: {
       onMessage: { addListener(cb: Listener) { listener = cb; } },
       sendNativeMessage(_app: string, m: Record<string, unknown>, cb: (r: unknown) => void) {
-        nativeSent.push(m);
         (g.chrome as { runtime: { lastError?: unknown } }).runtime.lastError = undefined;
+        if (m.op === "ping") { cb({ ok: true, protocol: 1 }); return; }
+        nativeSent.push(m);
         cb(nativeReply(m));
       },
       connectNative() { throw new Error("no host"); },

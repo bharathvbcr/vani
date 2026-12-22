@@ -283,6 +283,18 @@
       "b": "Internship",
       "cos": 0.78,
       "tier": "possible"
+    },
+    {
+      "a": "Why do you want to join Acme Corp?",
+      "b": "Primary programming language",
+      "cos": 0.957,
+      "tier": "likely"
+    },
+    {
+      "a": "Why Northstar?",
+      "b": "Deadlines or timeline considerations",
+      "cos": 0.945,
+      "tier": "possible"
     }
   ]
 }

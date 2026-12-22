@@ -49,14 +49,19 @@ const (
 
 // Config is the whole on-disk configuration.
 type Config struct {
-	Version      int             `json:"version"`
-	Watchlist    []sources.Board `json:"watchlist"`
-	AllowedHosts []string        `json:"allowed_hosts"`
-	Schedule     Schedule        `json:"schedule"`
-	Decide       Decide          `json:"decide"`
-	LLM          LLM             `json:"llm"`
-	DevPrism     DevPrism        `json:"devprism"`
-	DropRules    []DropRule      `json:"drop_rules"`
+	Version      int                       `json:"version"`
+	Watchlist    []sources.Board           `json:"watchlist"`
+	AllowedHosts []string                  `json:"allowed_hosts"`
+	Schedule     Schedule                  `json:"schedule"`
+	Providers    map[string]ProviderConfig `json:"providers,omitempty"`
+	Decide       Decide                    `json:"decide"`
+	LLM          LLM                       `json:"llm"`
+	// Workflows maps optional per-workflow overrides for model, provider, or
+	// credential source to individual workflows (workflows.go). Absent or
+	// empty preserves global decide/llm/kbmatch/autofill defaults.
+	Workflows map[string]WorkflowModel `json:"workflows,omitempty"`
+	DevPrism  DevPrism                 `json:"devprism"`
+	DropRules []DropRule               `json:"drop_rules"`
 	// RankPenalties demote, never drop: a kept posting whose triage slot reads
 	// one of Values ranks lower in Jobs and the digest, in proportion to how
 	// sure the reading is (Rule 7: an ordering preference, not an engine rule).
@@ -559,6 +564,10 @@ type Lappi struct {
 	// other slots keep the arrangement they have (shadow, or the chain alone).
 	// Exclusive with Primary; every name must be a triage slot.
 	PrimarySlots []string `json:"primary_slots,omitempty"`
+	// ModelVersion optionally tags the Lappi checkpoint version (for example
+	// "v2" or a checkpoint hash) so triageModelID isolates cached readings
+	// across retrains. Empty keeps the legacy cache key byte-identical.
+	ModelVersion string `json:"model_version,omitempty"`
 }
 
 // PromotedSlots returns the slots routed to Lappi first under PrimarySlots, in
@@ -606,10 +615,12 @@ const MaxModelName = 128
 const (
 	// KBMatchLLM asks the Manvi llm provider (llm.provider).
 	KBMatchLLM = "llm"
-	// KBMatchOpenRouter asks the decision model (decide.openrouter_model,
-	// Liquid D) over OpenRouter, from the OpenRouter daily cap. It was "jev"
-	// until 2026-10-20, which still loads (legacy.go).
+	// KBMatchOpenRouter asks the configured decision model (decide.openrouter_model
+	// or another decide.provider), from the decision daily cap. It was "jev"
+	// until 2026-10-20, which still loads (legacy.go). KBMatchDecision is its
+	// vendor-neutral alias.
 	KBMatchOpenRouter = "openrouter"
+	KBMatchDecision   = "decision"
 )
 
 // KBMatch configures `vani kbmatch`. The zero value asks the llm on
@@ -629,13 +640,13 @@ type KBMatch struct {
 	RecordReadings bool `json:"record_readings,omitempty"`
 }
 
-// EffectiveBackend is Backend with empty read as KBMatchLLM and the old
-// "jev" read as KBMatchOpenRouter.
+// EffectiveBackend is Backend with empty read as KBMatchLLM and "decision"
+// or the old "jev" read as KBMatchOpenRouter.
 func (k KBMatch) EffectiveBackend() string {
 	switch k.Backend {
 	case "":
 		return KBMatchLLM
-	case legacyKBMatchBackend:
+	case legacyKBMatchBackend, KBMatchDecision:
 		return KBMatchOpenRouter
 	}
 	return k.Backend
@@ -1016,8 +1027,15 @@ func (c Config) RequiredHosts() []string {
 		}
 	}
 	if c.DecisionConfigured() {
-		if p, ok := c.Decide.DecisionProvider(); ok {
+		if p, ok := c.LookupDecisionProvider(c.Decide.Provider); ok && p.Host != "" {
 			set[p.Host] = true
+		}
+	}
+	if c.LLM.Provider != "" {
+		if p, ok := c.LookupProvider(c.LLM.Provider); ok {
+			if h := ProviderHost(p); h != "" {
+				set[h] = true
+			}
 		}
 	}
 	out := make([]string, 0, len(set))
@@ -1086,9 +1104,13 @@ var (
 )
 
 // avatureToken matches an Avature board's token, the owner's slug for it;
-// talentBrewToken a TalentBrew board's (talentbrew.tokenRE).
+// talentBrewToken a TalentBrew board's (talentbrew.tokenRE);
+// successFactorsCSBToken a CSB custom-domain board's slug and
+// successFactorsRCMToken a hosted RCM portal's ?company= parameter.
 var avatureToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 var talentBrewToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var successFactorsCSBToken = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var successFactorsRCMToken = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
 
 // SingleBoardATS are systems with one tenant: two boards of one would key the
 // same posting twice, so a watchlist holds at most one of each.
@@ -1213,7 +1235,7 @@ func validPageOptions(b sources.Board) error {
 // ValidBoard checks a single watchlist entry.
 func ValidBoard(b sources.Board) error {
 	if _, ok := sources.LookupSpec(b.ATS); !ok {
-		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
+		return fmt.Errorf("board ats %q is not one of gh, lv, ab, wd, az, gg, ap, ef, jb, gm, sr, ib, av, ds, at, oc, rp, wk, rc, pp, bh, ps, tt, tb, sf, fd, pg, bz, tm, hv, hb, mt, jv, mn, jz, ic, hm, ro, zr, ad, dc", b.ATS)
 	}
 	if strings.TrimSpace(b.Token) == "" {
 		return fmt.Errorf("board (%s) has an empty token", b.ATS)
@@ -1293,6 +1315,20 @@ func ValidBoard(b sources.Board) error {
 		if !hostname.MatchString(strings.ToLower(strings.TrimSpace(b.Host))) {
 			return fmt.Errorf("talentbrew board %s needs host, its careers site, e.g. jobs.intuit.com; got %q", b.Token, b.Host)
 		}
+	} else if b.ATS == posting.SuccessFactors {
+		// Host is required for both CSB custom domains (seagatecareers.com)
+		// and vendor-hosted RCM portals (*.successfactors.com, *.sapsf.com, ...).
+		host := strings.ToLower(strings.TrimSpace(b.Host))
+		if !hostname.MatchString(host) {
+			return fmt.Errorf("successfactors board %s needs host, its careers site or RCM portal, e.g. seagatecareers.com or career4.successfactors.com; got %q", b.Token, b.Host)
+		}
+		if sources.SuccessFactorsVendorHost(host) {
+			if !successFactorsRCMToken.MatchString(b.Token) {
+				return fmt.Errorf("successfactors token %q must be the company parameter (letters, digits, '.', '_' and '-'), e.g. AcmeCorp", b.Token)
+			}
+		} else if !successFactorsCSBToken.MatchString(b.Token) {
+			return fmt.Errorf("successfactors token %q must be a lower-case slug of letters, digits and '-', e.g. seagate", b.Token)
+		}
 	} else if b.ATS == posting.SmartRecruiters {
 		// The token is the company identifier, sent in the request path. The
 		// API answers zero postings for any country but one lower-case
@@ -1301,7 +1337,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("smartrecruiters token %q must be the company identifier (letters, digits, '-' and '_'), e.g. servicenow", b.Token)
 		}
 		if b.Host != "" {
-			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+			return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb and sf only", b.ATS, b.Token)
 		}
 		for _, cc := range b.Filters["country"] {
 			if !srCountry.MatchString(cc) {
@@ -1321,7 +1357,7 @@ func ValidBoard(b sources.Board) error {
 			return fmt.Errorf("avature board %s: %w", b.Token, err)
 		}
 	} else if b.ATS != posting.Workday && b.ATS != posting.OracleHCM && b.Host != "" {
-		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av and tb only", b.ATS, b.Token)
+		return fmt.Errorf("board %s/%s: host applies to wd, oc, ef, jb, av, tb and sf only", b.ATS, b.Token)
 	}
 	if _, perTenant := sources.TenantHostSuffix[b.ATS]; perTenant {
 		// The token is the host's first label, which is what BoardHost allows.
@@ -1546,13 +1582,14 @@ func (c Config) Validate() error {
 	if badUSD(c.Decide.DailyUSD.LLM) {
 		add("decide.daily_usd.llm %v must be within 0..%v", c.Decide.DailyUSD.LLM, MaxDailyUSD)
 	}
-	c.Decide.validateDecision(add)
+	c.validateProviders(add)
+	c.validateDecision(add)
 	if c.DecisionConfigured() {
 		if c.Decide.ProviderID() == DecisionOpenRouter && c.Decide.OpenRouterKeyEnv == "" {
 			add("decide.openrouter_key_env is required when decide.openrouter_model is set")
 		}
-		if err := checkBackendName(c.Decide.DecisionName()); err != nil {
-			add("decide model %q (decide.provider %s): %v", c.Decide.DecisionModel(), c.Decide.ProviderID(), err)
+		if err := checkBackendName(c.DecisionName()); err != nil {
+			add("decide model %q (decide.provider %s): %v", c.DecisionModel(), c.Decide.ProviderID(), err)
 		}
 	}
 	for name, p := range map[string]string{"kb.bank": c.KB.Bank, "kb.rkb": c.KB.RKB, "kb.code_root": c.KB.CodeRoot, "kb.vm_report": c.KB.VMReport,
@@ -1671,9 +1708,9 @@ func (c Config) Validate() error {
 			// the shadow would spend the llm daily cap on llm.model's expensive tier.
 			add("decide.shadow llm with shadow_mode %s needs llm.triage_model set to a model other than llm.model (%q): it would read every drop candidate on the expensive tier", ShadowModeDropCandidates, c.LLM.Model)
 		}
-	case ShadowOpenRouter:
+	case ShadowOpenRouter, ShadowDecision:
 		if !c.DecisionConfigured() {
-			add("decide.shadow openrouter needs decide.openrouter_model")
+			add("decide.shadow %s needs decide.openrouter_model", c.Decide.Shadow)
 		}
 	case "lappi":
 		if c.Decide.Lappi == nil {
@@ -1684,7 +1721,7 @@ func (c Config) Validate() error {
 			add("decide.shadow local needs decide.local")
 		}
 	default:
-		add("decide.shadow %q is not llm, openrouter, lappi or local", c.Decide.Shadow)
+		add("decide.shadow %q is not llm, decision, openrouter, lappi or local", c.Decide.Shadow)
 	}
 	if l := c.Decide.Local; l != nil && l.Server != nil {
 		s := l.Server
@@ -1753,6 +1790,13 @@ func (c Config) Validate() error {
 		if l.TimeoutMS < 0 || l.TimeoutMS > MaxLappiTimeoutMS {
 			add("decide.lappi.timeout_ms %d must be within 0..%d", l.TimeoutMS, MaxLappiTimeoutMS)
 		}
+		if l.ModelVersion != "" {
+			if len(l.ModelVersion) > 128 || strings.ContainsFunc(l.ModelVersion, func(r rune) bool {
+				return unicode.IsControl(r) || unicode.IsSpace(r) || r == ';'
+			}) {
+				add("decide.lappi.model_version %.64q must be at most 128 bytes with no spaces, semicolons, or control characters", l.ModelVersion)
+			}
+		}
 		slotsOK := true
 		if len(l.PrimarySlots) > 0 {
 			if l.Primary {
@@ -1805,23 +1849,32 @@ func (c Config) Validate() error {
 	}
 	// A configured backend with a zero cap refuses every call, which would
 	// stall postings silently instead of failing where it can be seen.
-	if c.DecisionConfigured() && c.Decide.DailyUSD.OpenRouter == 0 {
+	if (c.DecisionConfigured() || c.anyWorkflowDecision()) && c.Decide.DailyUSD.OpenRouter == 0 {
 		add("decide.daily_usd.openrouter must be above 0 when a decision model is set (it caps every decide.provider)")
 	}
-	if c.LLM.Provider != "" && c.Decide.DailyUSD.LLM == 0 {
-		add("decide.daily_usd.llm must be above 0 when llm.provider is set")
+	if (c.LLM.Provider != "" || c.anyWorkflowLLM()) && c.Decide.DailyUSD.LLM == 0 {
+		add("decide.daily_usd.llm must be above 0 when llm.provider or an llm workflow is set")
 	}
 
-	switch c.LLM.Provider {
-	case "", "gemini", "anthropic":
-	default:
-		add("llm.provider %q is not gemini or anthropic", c.LLM.Provider)
+	if c.LLM.Provider != "" {
+		p, ok := c.LookupProvider(c.LLM.Provider)
+		switch {
+		case !ok:
+			add("llm.provider %q is not a configured provider", c.LLM.Provider)
+		case p.Type == ProviderTypeDecisions:
+			add("llm.provider %q has type %q, which cannot serve language-model requests", c.LLM.Provider, p.Type)
+		}
 	}
 	if c.LLM.Provider != "" && c.LLM.Model == "" {
 		add("llm.model is required when llm.provider is set")
 	}
+	if c.LLM.Model != "" {
+		if err := checkModelID(c.LLM.Model); err != nil {
+			add("llm.model %q: %v", c.LLM.Model, err)
+		}
+	}
 	if c.LLM.Provider != "" {
-		if _, _, err := c.LLM.Prices(); err != nil {
+		if _, _, err := c.LLMPrices(); err != nil {
 			add("%v", err)
 		}
 	}
@@ -1833,14 +1886,19 @@ func (c Config) Validate() error {
 			add("llm.triage_model %q must be a model id of at most %d bytes with no whitespace", m, MaxModelName)
 		}
 	}
-	// A Claude model under gemini (or the reverse) is refused by Manvi when the
-	// provider is built, after the run has started; say so here instead.
-	for _, f := range []struct{ key, model string }{{"llm.model", c.LLM.Model}, {"llm.triage_model", c.LLM.TriageModel}} {
-		if owner := modelFamilyProvider(f.model); owner != "" && c.LLM.Provider != "" && owner != c.LLM.Provider {
-			add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
+	// A Claude model under direct gemini (or the reverse) is refused by Manvi
+	// when the provider is built, after the run has started; say so here
+	// instead. Cross-provider gateways (openrouter, openai_compat, or custom
+	// base_url) are never restricted by model prefix.
+	if directProvider, direct := c.IsDirectFirstPartyProvider(c.LLM.Provider); direct {
+		for _, f := range []struct{ key, model string }{{"llm.model", c.LLM.Model}, {"llm.triage_model", c.LLM.TriageModel}} {
+			if owner := modelFamilyProvider(f.model); owner != "" && owner != directProvider {
+				add("%s %q belongs to the %s provider, but llm.provider is %s", f.key, f.model, owner, c.LLM.Provider)
+			}
 		}
 	}
 	validateAutofill(c.Autofill, add)
+	c.validateWorkflows(add)
 	switch c.KBMatch.EffectiveBackend() {
 	case KBMatchLLM:
 		if m := c.KBMatch.Model; m != "" {
@@ -1869,13 +1927,15 @@ func (c Config) Validate() error {
 			add("decide.escalate.max_per_run %d must be within 1..%d (absent means %d)", *e.MaxPerRun, MaxEscalatePerRun, DefaultEscalateMaxPerRun)
 		}
 		if e.Enabled {
-			if c.LLM.Provider == "" {
+			escLLM := c.ResolveLLMWorkflow(WorkflowEscalate)
+			if !escLLM.Configured() {
 				add("decide.escalate needs llm.provider")
 			}
 			// Escalation re-asks every low-confidence slot (up to max_per_run a
-			// run) on llm.triage_model. Without a cheaper model of its own it would
-			// do that on llm.model, spending the llm daily cap on the expensive tier.
-			if c.LLM.Provider != "" && (c.LLM.TriageModel == "" || c.LLM.TriageModel == c.LLM.Model) {
+			// run) on llm.triage_model (or workflows.escalate). Without a cheaper
+			// model of its own it would do that on llm.model, spending the llm
+			// daily cap on the expensive tier.
+			if escLLM.Configured() && !escLLM.Overridden && (c.LLM.TriageModel == "" || c.LLM.TriageModel == c.LLM.Model) {
 				add("decide.escalate needs llm.triage_model set to a model other than llm.model (%q): it would escalate on the expensive tier", c.LLM.Model)
 			}
 			if c.Decide.Shadow != "" && !c.Decide.ShadowOnDropCandidates() {

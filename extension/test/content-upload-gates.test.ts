@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { emptyBank } from "../src/types";
 import { noteVaniAttach, resetUploadedFields } from "../src/formaudit";
+import { getScanCoordinator } from "../src/scancache";
 
 type Listener = (msg: unknown, sender: object, sendResponse: (r?: unknown) => void) => boolean;
 
@@ -197,7 +198,7 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
     createTextNode: (s: string) => ({ textContent: s }),
     querySelector: () => null,
     querySelectorAll(sel: string) {
-      if (sel === "*") return currentElements;
+      if (sel === "*" || sel.includes("contenteditable")) return currentElements;
       if (sel.includes("button")) return [submitBtn];
       return [];
     },
@@ -230,10 +231,12 @@ describe("content.ts upload submit gates and route-change audit reset", () => {
   view.window = view;
   doc.defaultView = view;
 
-  const submitPage = (): Promise<{ sent: boolean; code?: string; detail?: string }> =>
-    new Promise(resolve => {
+  const submitPage = (): Promise<{ sent: boolean; code?: string; detail?: string }> => {
+    getScanCoordinator(doc).invalidate();
+    return new Promise(resolve => {
       listener!({ type: "submitPage", armed: true }, {}, r => resolve(r as { sent: boolean; code?: string; detail?: string }));
     });
+  };
 
   const settle = async (n = 10) => { for (let i = 0; i < n; i++) await new Promise(r => setTimeout(r, 1)); };
 

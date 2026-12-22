@@ -27,7 +27,7 @@ func TestPrefilterNamesEachReopenFate(t *testing.T) {
 	recs := []ledger.Record{mk("gh:watched:1"), mk("gh:gone:1"), mk(weak)}
 	sc := pipeline.ReopenScope{Watched: pipeline.WatchedBy([]sources.Board{{ATS: posting.Greenhouse, Token: "watched", Company: "Acme"}})}
 	sc.Defer = sc.Watched
-	rep := prefilterOf(recs, pipeline.DropPolicy{OpenRouter: "d1-ultra"}, nil, sc)
+	rep := prefilterOf(recs, pipeline.DropPolicy{OpenRouter: "d1-ultra"}, nil, sc, nil)
 	if rep.ReopenWaits != 1 || rep.ReopenStays != 1 || rep.ReopenNow != 1 || len(rep.Reopen) != 3 {
 		t.Fatalf("waits %d stays %d now %d of %d", rep.ReopenWaits, rep.ReopenStays, rep.ReopenNow, len(rep.Reopen))
 	}

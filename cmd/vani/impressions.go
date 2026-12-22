@@ -43,7 +43,7 @@ func recordAuditCards(ctx context.Context, stateDir string, at time.Time, seed s
 	rows := make([]feedback.Impression, 0, len(picks))
 	for i, p := range picks {
 		rows = append(rows, feedback.Impression{At: at, SlateID: slateToken(seed), Surface: feedback.SurfaceAudit, Section: slateToken(p.Source),
-			Key: p.Key, Position: i + 1, Source: slateToken(p.Source), PSelect: p.PSelect})
+			Key: p.Key, Position: i + 1, Source: slateToken(p.Source), PSelect: p.PSelect, DrawPool: p.DrawPool})
 	}
 	return appendImpressionRows(ctx, stateDir, rows)
 }
@@ -90,6 +90,7 @@ type impressionsRequest struct {
 		Position int         `json:"position"`
 		Source   string      `json:"source,omitempty"`
 		PSelect  float64     `json:"p_select,omitempty"`
+		DrawPool int         `json:"draw_pool,omitempty"`
 	} `json:"rows"`
 }
 
@@ -151,16 +152,23 @@ func (e *env) logImpressions(surface, slate, section string) (int, error) {
 		}
 		var src string
 		var pSelect float64
+		var drawPool int
 		if hasSource {
 			if !(r.PSelect >= eval.MinInclusionProbability && r.PSelect <= 1) {
 				return 0, fmt.Errorf("impressions log: row %s p_select %v must be within [%g, 1]", r.Key, r.PSelect, eval.MinInclusionProbability)
 			}
+			if r.DrawPool < 0 {
+				return 0, fmt.Errorf("impressions log: row %s draw_pool %d must be >= 0", r.Key, r.DrawPool)
+			}
 			src = slateToken(r.Source)
 			pSelect = r.PSelect
+			drawPool = r.DrawPool
+		} else if r.DrawPool != 0 {
+			return 0, fmt.Errorf("impressions log: row %s has draw_pool %d without source and p_select", r.Key, r.DrawPool)
 		}
 		rows = append(rows, feedback.Impression{
 			At: at, SlateID: slate, Surface: surface, Section: section,
-			Key: r.Key, Position: r.Position, Source: src, PSelect: pSelect,
+			Key: r.Key, Position: r.Position, Source: src, PSelect: pSelect, DrawPool: drawPool,
 		})
 	}
 	return feedback.AppendImpressions(context.Background(), e.stateDir, rows)

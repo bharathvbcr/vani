@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/Vani/internal/posting"
@@ -194,5 +195,135 @@ func TestDropPolicyWiresTitleReadsOnlyWhenConfigured(t *testing.T) {
 	}
 	if len(p.Rules) != 1 || p.Rules[0].MinOpenRouterProb != 0.9 {
 		t.Fatalf("rules %+v", p.Rules)
+	}
+}
+
+func TestPrefilterOfReportsDomainFitAndKBMatchFalseDrops(t *testing.T) {
+	cfg := config.Config{
+		DropRules: []config.DropRule{
+			{Slot: "seniority", Values: []string{"staff_plus"}, MinOpenRouterProb: 0.9},
+		},
+		TitleSignals: config.TitleSignals{
+			Read: []config.TitleRead{
+				{Slot: "seniority", Value: "staff_plus", Match: []string{"Staff"}},
+			},
+		},
+	}
+	p := dropPolicy(cfg, "d1-ultra")
+
+	mkRec := func(key, title string, ann map[string]string) ledger.Record {
+		return ledger.Record{
+			Key:         posting.Key(key),
+			Status:      posting.Explained,
+			Posting:     posting.Posting{Key: posting.Key(key), ATS: "gh", Company: "Acme", Title: title, Description: "jd"},
+			Annotations: ann,
+		}
+	}
+
+	recs := []ledger.Record{
+		// 1. Positive role_fit only -> false drop.
+		mkRec("gh:acme:rf", "Staff Engineer RF", map[string]string{
+			"triage.role_fit":         "strong_fit",
+			"triage.role_fit.reading": "answered",
+			"triage.role_fit.backend": "d1-ultra",
+		}),
+		// 2. Negative role_fit, positive domain_fit -> false drop.
+		mkRec("gh:acme:df", "Staff Engineer DF", map[string]string{
+			"triage.role_fit":           "mismatch_seniority",
+			"triage.role_fit.reading":   "answered",
+			"triage.role_fit.backend":   "d1-ultra",
+			"triage.domain_fit":         "partial_fit",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+		}),
+		// 3. Positive kb_match via lookup callback -> false drop.
+		mkRec("gh:acme:kb-lookup", "Staff Engineer KB Lookup", nil),
+		// 4. Positive kb_match via triage annotation -> false drop.
+		mkRec("gh:acme:kb-ann", "Staff Engineer KB Ann", map[string]string{
+			"triage.kb_match":         "partial",
+			"triage.kb_match.reading": "answered",
+			"triage.kb_match.backend": "llm",
+		}),
+		// 5. Positive on BOTH domain_fit and kb_match -> counted once in Read and Fits.
+		mkRec("gh:acme:both", "Staff Engineer Both", map[string]string{
+			"triage.domain_fit":         "strong_fit",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+		}),
+		// 6. Negative on domain_fit and kb_match -> counted in Read and tallies, NOT in Fits.
+		mkRec("gh:acme:neg", "Staff Engineer Neg", map[string]string{
+			"triage.domain_fit":         "mismatch_domain",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": "d1-ultra",
+		}),
+		// 7. Title backend reading on domain_fit -> ignored (not counted in Read or Fits).
+		mkRec("gh:acme:title", "Staff Engineer Title", map[string]string{
+			"triage.domain_fit":         "strong_fit",
+			"triage.domain_fit.reading": "answered",
+			"triage.domain_fit.backend": pipeline.TitleBackend,
+		}),
+	}
+
+	kbLookup := func(r ledger.Record) (jobinsight.Slot, bool) {
+		switch r.Key {
+		case "gh:acme:kb-lookup", "gh:acme:both":
+			return jobinsight.Slot{Value: "core", Answered: true, P: 0.9, HasP: true}, true
+		case "gh:acme:neg":
+			return jobinsight.Slot{Value: "unrelated", Answered: true, P: 0.9, HasP: true}, true
+		default:
+			return jobinsight.Slot{}, false
+		}
+	}
+
+	rep := prefilterOf(recs, p, nil, pipeline.ReopenScope{}, &jobinsight.RankContext{KBMatch: kbLookup})
+	if rep.Read != 6 {
+		t.Fatalf("Read = %d, want 6", rep.Read)
+	}
+	if len(rep.Fits) != 5 {
+		t.Fatalf("len(Fits) = %d, want 5; fits=%+v", len(rep.Fits), rep.Fits)
+	}
+	gotKeys := make([]posting.Key, len(rep.Fits))
+	byKey := map[posting.Key]prefilterRow{}
+	for i, f := range rep.Fits {
+		gotKeys[i] = f.Key
+		byKey[f.Key] = f
+	}
+	wantKeys := []posting.Key{"gh:acme:rf", "gh:acme:df", "gh:acme:kb-lookup", "gh:acme:kb-ann", "gh:acme:both"}
+	for i, wk := range wantKeys {
+		if gotKeys[i] != wk {
+			t.Fatalf("Fits keys = %v, want %v", gotKeys, wantKeys)
+		}
+	}
+	if byKey["gh:acme:df"].DomainFit != "partial_fit" || byKey["gh:acme:df"].RoleFit != "mismatch_seniority" {
+		t.Errorf("df row = %+v", byKey["gh:acme:df"])
+	}
+	if byKey["gh:acme:kb-lookup"].KBMatch != "core" {
+		t.Errorf("kb-lookup row = %+v", byKey["gh:acme:kb-lookup"])
+	}
+	if byKey["gh:acme:kb-ann"].KBMatch != "partial" {
+		t.Errorf("kb-ann row = %+v", byKey["gh:acme:kb-ann"])
+	}
+	if byKey["gh:acme:both"].DomainFit != "strong_fit" || byKey["gh:acme:both"].KBMatch != "core" {
+		t.Errorf("both row = %+v", byKey["gh:acme:both"])
+	}
+	if rep.DomainFit["partial_fit"] != 1 || rep.DomainFit["strong_fit"] != 1 || rep.DomainFit["mismatch_domain"] != 1 {
+		t.Errorf("DomainFit tallies = %+v", rep.DomainFit)
+	}
+	if rep.KBMatch["core"] != 2 || rep.KBMatch["partial"] != 1 || rep.KBMatch["unrelated"] != 1 {
+		t.Errorf("KBMatch tallies = %+v", rep.KBMatch)
+	}
+
+	// Verify writePrefilter formats multi-signal false drops cleanly.
+	var out strings.Builder
+	writePrefilter(&out, rep, len(recs), false)
+	for _, want := range []string{
+		"gh:acme:rf  Staff Engineer RF [strong_fit, explained]",
+		"gh:acme:df  Staff Engineer DF [role_fit:mismatch_seniority, domain_fit:partial_fit, explained]",
+		"gh:acme:kb-lookup  Staff Engineer KB Lookup [kb_match:core, explained]",
+		"gh:acme:both  Staff Engineer Both [domain_fit:strong_fit, kb_match:core, explained]",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("writePrefilter output lacks %q:\n%s", want, out.String())
+		}
 	}
 }

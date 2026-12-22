@@ -36,12 +36,12 @@ struct ResumeSection: View {
 
     var body: some View {
         if resume.isAvailable {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("Tailored resume").font(.headline)
-                    Spacer()
-                    Text("\(ResumeWords.modelName): you confirm the cost first").font(.caption).foregroundStyle(.secondary)
-                }
+            AccessibleSectionCard(
+                "Tailored resume",
+                headingLevel: .h2,
+                style: .card(spacing: 10),
+                caption: "\(ResumeWords.modelName): you confirm the cost first"
+            ) {
                 ResumePhaseView(job: job)
                 if !workingOnThis {
                     switch known {
@@ -49,22 +49,17 @@ struct ResumeSection: View {
                         summaryView
                         actionRow
                     case .loading:
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Checking this job's resumes…").font(.callout).foregroundStyle(.secondary)
-                        }
-                        .accessibilityIdentifier("resume.loading")
+                        InlineLoadingStatus("Checking this job's resumes…", font: .callout)
+                            .accessibilityIdentifier("resume.loading")
                     case .failed:
                         Label("This job's details could not be read, so its tailored resumes are not known. Select another role and come back to try again.",
                               systemImage: "exclamationmark.triangle.fill")
-                            .font(.callout).foregroundStyle(.orange)
+                            .font(.callout).foregroundStyle(.warning)
                             .fixedSize(horizontal: false, vertical: true)
                             .accessibilityIdentifier("resume.unknown")
                     }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .cardStyle()
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Tailored resume")
             .accessibilityIdentifier("resume.card")
@@ -90,7 +85,7 @@ struct ResumeSection: View {
             Label {
                 Text(verbatim: words).fixedSize(horizontal: false, vertical: true)
             } icon: {
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
             }
             .accessibilityIdentifier("resume.unreadable")
         case .ready:
@@ -98,9 +93,9 @@ struct ResumeSection: View {
                 if let headline = card.headline {
                     WrapLayout(spacing: 6) {
                         Text(verbatim: headline).font(.subheadline.weight(.semibold))
-                        if let fit = card.fit { Chip(text: fit.short, tint: tint(fit.level)).help(fit.long) }
-                        if let eligibility = card.eligibility { Chip(text: eligibility.short, tint: tint(eligibility.level)).help(eligibility.long) }
-                        if let source = card.sourceText { Chip(text: source, tint: .secondary) }
+                        if let fit = card.fit { Chip(text: fit.short, tone: tone(fit.level)).help(fit.long) }
+                        if let eligibility = card.eligibility { Chip(text: eligibility.short, tone: tone(eligibility.level)).help(eligibility.long) }
+                        if let source = card.sourceText { Chip(text: source, tone: .neutral) }
                     }
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("resume.current")
@@ -116,12 +111,12 @@ struct ResumeSection: View {
         }
     }
 
-    private func tint(_ level: ResumeCheckLevel) -> Color {
+    private func tone(_ level: ResumeCheckLevel) -> SemanticTone {
         switch level {
-        case .ok: .green
-        case .caution: .orange
-        case .bad: .red
-        case .notRun: .gray
+        case .ok: .healthy
+        case .caution: .warning
+        case .bad: .problem
+        case .notRun: .neutral
         }
     }
 
@@ -170,7 +165,9 @@ struct ResumeSection: View {
                     .accessibilityIdentifier("resume.openStudio")
             }
             if let previewError {
-                Text(verbatim: previewError).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                InlineErrorBanner(message: previewError) {
+                    self.previewError = nil
+                }
             }
             if let shownReason {
                 Text(shownReason).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -178,7 +175,7 @@ struct ResumeSection: View {
             if !jobs.cover.status.isEmpty && (jobs.cover.statusKey == nil || jobs.cover.statusKey == job.key) {
                 Text(jobs.cover.status)
                     .font(.caption)
-                    .foregroundStyle(jobs.cover.statusIsWarning ? Color.orange : Color.secondary)
+                    .foregroundStyle(jobs.cover.statusIsWarning ? Color.warning : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("cover.status")
             }
@@ -290,7 +287,7 @@ struct ResumeConfirmContent: View {
             }
             if let blocked = confirmation.blockedReason {
                 Label(blocked, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("resume.blocked")
             }

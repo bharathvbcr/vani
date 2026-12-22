@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -78,14 +79,56 @@ type errorLogged struct {
 	charged int64
 }
 
+// Unwrap returns the wrapped backend, or nil if e is nil.
+func (e *errorLogged) Unwrap() decide.Backend {
+	if e == nil {
+		return nil
+	}
+	return e.Backend
+}
+
 // chargeCounter is a backend that counts the answered calls whose cost it could
 // not record against its cap (decide/jev's Backend.ChargeErrors).
 type chargeCounter interface{ ChargeErrors() int64 }
 
+type backendUnwrapper interface{ Unwrap() decide.Backend }
+
+const maxBackendUnwrapDepth = 16
+
+func sameBackend(a, b decide.Backend) bool {
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta == nil || ta != tb || !ta.Comparable() {
+		return false
+	}
+	return a == b
+}
+
+func findChargeCounter(b decide.Backend) (chargeCounter, bool) {
+	cur := b
+	for hops := 0; cur != nil; hops++ {
+		if cc, ok := cur.(chargeCounter); ok {
+			return cc, true
+		}
+		if hops >= maxBackendUnwrapDepth {
+			return nil, false
+		}
+		u, ok := cur.(backendUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		next := u.Unwrap()
+		if next == nil || sameBackend(cur, next) {
+			return nil, false
+		}
+		cur = next
+	}
+	return nil, false
+}
+
 // reportCharges tells the sink about charges the backend failed to record since
 // the last call. A backend with no counter reports nothing.
 func (e *errorLogged) reportCharges(name string) {
-	cc, ok := e.Backend.(chargeCounter)
+	cc, ok := findChargeCounter(e.Backend)
 	if !ok {
 		return
 	}

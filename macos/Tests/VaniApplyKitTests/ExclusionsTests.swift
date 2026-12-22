@@ -413,6 +413,32 @@ final class ExclusionsTests: XCTestCase {
         XCTAssertFalse(editor.unsaved)
         XCTAssertFalse(try recorded(vani, "calls").contains("--revision r0"), "the save was built on the read, not the old copy")
     }
+
+    @MainActor
+    func testEditorEmitsStatusAnnouncementsForSaveCompletionAndFailure() async throws {
+        let vani = try configVani(self)
+        var announcements: [String] = []
+        let editor = ExclusionsEditor(
+            client: { ExclusionsClient(vaniBinary: vani) },
+            onStatusAnnouncement: { announcements.append($0) }
+        )
+        await editor.load()
+        XCTAssertTrue(announcements.isEmpty, "successful initial load should not announce")
+
+        editor.lists.titles = ["intern"]
+        await editor.settled()
+        XCTAssertEqual(announcements, ["Saving exclusions…", "Exclusions saved."])
+
+        // A failing load emits its error message once.
+        announcements.removeAll()
+        let failing = ExclusionsEditor(
+            client: { ExclusionsClient(vaniBinary: URL(fileURLWithPath: "/nonexistent/vani-binary")) },
+            onStatusAnnouncement: { announcements.append($0) }
+        )
+        await failing.load()
+        XCTAssertEqual(announcements.count, 1)
+        XCTAssertEqual(announcements.first, failing.problem)
+    }
 }
 
 private let staleText = "config: the exclusions changed since they were read; read them again"

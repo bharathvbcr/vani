@@ -112,6 +112,7 @@ final class FeedbackCoordinator {
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
     @ObservationIgnored private var lastRetriedAlertID: UUID?
+    @ObservationIgnored private var lastStatusAnnouncement: String?
     @ObservationIgnored private var errorScopes: [ErrorScopeEntry] = []
     @ObservationIgnored private var voiceOverObservation: NSKeyValueObservation?
 
@@ -371,6 +372,18 @@ final class FeedbackCoordinator {
         return true
     }
 
+    // MARK: - Status announcements
+
+    /// Announces a workflow status update or error to VoiceOver, deduplicating back-to-back
+    /// identical messages (after trimming surrounding whitespace) so rapid state refreshes
+    /// or view re-renders do not repeat the same utterance.
+    func announceStatus(_ message: String) {
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != lastStatusAnnouncement else { return }
+        lastStatusAnnouncement = trimmed
+        announcer.announce(trimmed)
+    }
+
     // MARK: - Alert & notice queue
 
     /// The most alerts that wait behind the one on screen. A burst past it drops the oldest waiting
@@ -481,8 +494,10 @@ final class FeedbackCoordinator {
 /// and a collapsible technical details disclosure.
 struct InlineErrorBanner: View {
     @Environment(\.accessibilityAnnouncer) private var environmentAnnouncer
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
 
     let error: UserFacingError
+    var tone: SemanticTone = .problem
     var announce: Bool = true
     var announcer: AccessibilityAnnouncer? = nil
     var onRetry: (() -> Void)? = nil
@@ -492,12 +507,14 @@ struct InlineErrorBanner: View {
 
     init(
         error: UserFacingError,
+        tone: SemanticTone = .problem,
         announce: Bool = true,
         announcer: AccessibilityAnnouncer? = nil,
         onRetry: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.error = error
+        self.tone = tone
         self.announce = announce
         self.announcer = announcer
         self.onRetry = onRetry
@@ -506,12 +523,14 @@ struct InlineErrorBanner: View {
 
     init(
         message: String,
+        tone: SemanticTone = .problem,
         announce: Bool = true,
         announcer: AccessibilityAnnouncer? = nil,
         onRetry: (() -> Void)? = nil,
         onDismiss: (() -> Void)? = nil
     ) {
         self.error = UserFacingError(message: message, canRetry: onRetry != nil)
+        self.tone = tone
         self.announce = announce
         self.announcer = announcer
         self.onRetry = onRetry
@@ -535,12 +554,12 @@ struct InlineErrorBanner: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.red)
+                    .foregroundStyle(tone.foreground(for: colorSchemeContrast))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(verbatim: error.message)
                         .font(.callout)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(tone.foreground(for: colorSchemeContrast))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     if let hint = error.recoveryHint {
@@ -599,8 +618,7 @@ struct InlineErrorBanner: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.red.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.red.opacity(0.25)))
+        .semanticSurface(tone, in: RoundedRectangle(cornerRadius: 8), alwaysBordered: true)
         .accessibleInteractiveBanner()
         .accessibilityIdentifier("feedback.inlineError")
         .onAppear {

@@ -30,15 +30,30 @@ func TestFileValidateAcceptsDomainFitSlotCalibration(t *testing.T) {
 		t.Fatalf("Apply did not preserve domain_fit SlotCalibration: %+v", w.SlotCalibration)
 	}
 
-	// Non-triage slots must still be rejected.
-	bad := f
-	bad.SlotCalibration = map[string]map[string]jobinsight.Calibration{
+	// kb_match is also a valid SlotCalibration key.
+	kb := f
+	kb.SlotCalibration = map[string]map[string]jobinsight.Calibration{
 		"d1.3-ultra": {
 			"kb_match": {A: 0.75, B: -0.2},
 		},
 	}
+	if err := kb.Validate(); err != nil {
+		t.Fatalf("Validate rejected kb_match SlotCalibration: %v", err)
+	}
+	wkb := kb.Apply(jobinsight.DefaultWeights())
+	if got, ok := wkb.SlotCalibration[jobinsight.CalibrationKey{Backend: "d1.3-ultra", Slot: "kb_match"}]; !ok || got.A != 0.75 || got.B != -0.2 {
+		t.Fatalf("Apply did not preserve kb_match SlotCalibration: %+v", wkb.SlotCalibration)
+	}
+
+	// Unknown non-calibratable slots must still be rejected.
+	bad := f
+	bad.SlotCalibration = map[string]map[string]jobinsight.Calibration{
+		"d1.3-ultra": {
+			"unknown_slot": {A: 0.75, B: -0.2},
+		},
+	}
 	if err := bad.Validate(); err == nil {
-		t.Fatal("Validate must reject non-triage slot kb_match")
+		t.Fatal("Validate must reject unknown slot key")
 	}
 }
 
@@ -83,7 +98,7 @@ func TestPlattSamplesCollectsDomainFit(t *testing.T) {
 		"gh:a:3": {Key: "gh:a:3", Labels: map[string]string{jdtriage.SlotDomainFit: "strong_fit"}},
 	}
 
-	got := PlattSamples(recs, labels)
+	got := PlattSamples(recs, labels, eval.Names{})
 	if got.Inherited != 1 {
 		t.Fatalf("Inherited = %d, want 1", got.Inherited)
 	}

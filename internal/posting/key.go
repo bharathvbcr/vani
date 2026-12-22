@@ -143,6 +143,12 @@ func TikTokKey(board, postID string) (Key, error) { return build(TikTok, board, 
 // in its JSON-LD identifier.
 func TalentBrewKey(board, jobID string) (Key, error) { return build(TalentBrew, board, jobID) }
 
+// SuccessFactorsKey is sf:{board}:{job_id}; for CSB sites the board is the
+// owner's slug and job_id is the id segment in /job/{slug}/{id}/, and for
+// vendor-hosted RCM portals the board is the company parameter and job_id is
+// the career_job_req_id / jobId.
+func SuccessFactorsKey(board, jobID string) (Key, error) { return build(SuccessFactors, board, jobID) }
+
 // MetaKey is mt:{board}:{id}, the numeric id of a metacareers.com job page
 // (/profile/job_details/{id}/).
 func MetaKey(board, jobID string) (Key, error) { return build(Meta, board, jobID) }
@@ -275,7 +281,7 @@ func (k Key) ATS() ATS {
 	switch a := ATS(head); a {
 	case Greenhouse, Lever, Ashby, Workday, Amazon, Google, Apple, Eightfold, Jibe,
 		Gem, SmartRecruiters, IBM, Avature, DEShaw, Atlassian, Meta, Jobvite, OracleHCM, Rippling, Workable,
-		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, JazzHR, ICIMS, Feed, Page, Other:
+		Recruitee, Pinpoint, BambooHR, Personio, Breezy, Teamtailor, HireHive, HiBob, Manatal, TikTok, TalentBrew, SuccessFactors, Himalayas, RemoteOK, ZipRecruiter, Dice, Adzuna, JazzHR, ICIMS, Feed, Page, Other:
 		return a
 	}
 	return ""

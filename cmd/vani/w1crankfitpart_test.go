@@ -31,7 +31,7 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 	_, stateDir := setup(t)
 	fixedNow(t)
 	mustCode(t, 0, "init")
-	seedEval(t, stateDir, 220)
+	seedEvalPlatt(t, stateDir, 600)
 	old := w1cHandSet(t, stateDir)
 
 	mustCode(t, 0, "rankfit", "--part", "platt")
@@ -45,8 +45,8 @@ func TestW1cRankfitPlattKeepsSharesAndSpared(t *testing.T) {
 	if !slices.Equal(f.SpareSeniorityMismatch, []string{"mid"}) {
 		t.Errorf("spared seniority %v lost", f.SpareSeniorityMismatch)
 	}
-	if len(f.Calibration) != 2 || f.Calibration["d1-ultra"].B == 0 {
-		t.Errorf("calibration %+v, want the two fitted backends", f.Calibration)
+	if len(f.Calibration) != 1 || f.Calibration["d1-ultra"].B == 0 {
+		t.Errorf("calibration %+v, want the merged fitted backend (d1-ultra)", f.Calibration)
 	}
 }
 

@@ -7,6 +7,7 @@
 // otherwise never confirms an upload here: Fill then says the page did not take the file, and leaves the box as it was.
 // One owner of those markers for the scan (extract.ts), Fill (fill.ts) and the form audit's write check (content.ts).
 import { composedContains, parentOf } from "./domwidget";
+import { composedClosest, composedQueryAll, composedQueryFirst } from "./composeddom";
 
 const WIDGET = "[data-automation-id='attachments-FileUpload'], [data-automation-id='file-upload-drop-zone']";
 const PICK = "[data-automation-id='select-files']";
@@ -23,9 +24,9 @@ export const UPLOAD_CONFIRM_MS = 8_000;
 export function uploadRoot(el: Element): Element | null {
   const input = el as HTMLInputElement;
   if (el.localName !== "input" || input.type !== "file") return null;
-  const group = el.closest("[role=group]");
-  if (group && group.querySelector(`${WIDGET}, ${PICK}`)) return group;
-  return el.closest(WIDGET);
+  const group = composedClosest(el, "[role=group]") ?? (typeof el.closest === "function" ? el.closest("[role=group]") : null);
+  if (group && composedQueryFirst(group, `${WIDGET}, ${PICK}`)) return group;
+  return composedClosest(el, WIDGET) ?? (typeof el.closest === "function" ? el.closest(WIDGET) : null);
 }
 
 /**
@@ -46,7 +47,7 @@ const DELETE_WORDS = /\b(delete|remove)\b/i;
 
 /** Every element of the widget that could later show a file, as it is before a file is sent. */
 export function uploadSnapshot(root: Element): Set<Element> {
-  return new Set(Array.from(root.querySelectorAll("[data-automation-id], button")));
+  return new Set(composedQueryAll(root, "[data-automation-id], button"));
 }
 
 /**
@@ -54,9 +55,9 @@ export function uploadSnapshot(root: Element): Set<Element> {
  * or a button that reads as delete or remove, that was not there before). The file's name is never looked for.
  */
 export function uploadChanged(root: Element, before: ReadonlySet<Element>, input: Element): boolean {
-  if (root.querySelector(UPLOAD_ITEM)) return true;
-  for (const n of Array.from(root.querySelectorAll("[data-automation-id], button"))) {
-    if (before.has(n) || n === input || n.contains(input)) continue;
+  if (composedQueryFirst(root, UPLOAD_ITEM)) return true;
+  for (const n of composedQueryAll(root, "[data-automation-id], button")) {
+    if (before.has(n) || n === input || composedContains(n, input)) continue;
     if (n.hasAttribute("data-automation-id")) return true;
     if (n.localName === "button" && DELETE_WORDS.test(`${n.getAttribute("aria-label") ?? ""} ${n.getAttribute("data-automation-id") ?? ""}`)) return true;
   }
@@ -90,26 +91,84 @@ function uploadInputId(el: Element): string | null {
   return name || auto ? `${name}\t${auto}` : null;
 }
 
-function uploadEntryKey(el: Element): { page: string; key: string | null } {
+/**
+ * Stable composed-tree structural path for an upload widget or input (up to 8 ancestor hops),
+ * disambiguating repeated containers that share identical `data-automation-id` attributes while
+ * remaining identical across in-place re-renders of the same slot. Never reads file names or values.
+ */
+function structuralPath(el: Element): string {
+  const segs: string[] = [];
+  let cur: Element | null = el;
+  for (let d = 0; cur && d < 8; d++) {
+    const tag = cur.localName || "el";
+    const id = cur.id ? `#${cur.id}` : "";
+    let idx = "";
+    const parentEl: Element | null = cur.parentElement;
+    if (parentEl && parentEl.children) {
+      let same = 0;
+      for (const sib of Array.from(parentEl.children) as Element[]) {
+        if (sib === cur) { idx = `:${same}`; break; }
+        if (sib.localName === tag) same++;
+      }
+      segs.push(`${tag}${id}${idx}`);
+      cur = parentEl;
+      continue;
+    }
+    const root: { nodeType?: number; host?: Element; children?: HTMLCollection } | null =
+      typeof cur.getRootNode === "function"
+        ? (cur.getRootNode() as { nodeType?: number; host?: Element; children?: HTMLCollection })
+        : null;
+    if (root && root.host && (root.nodeType === undefined || root.nodeType === 11)) {
+      if (root.children) {
+        let same = 0;
+        for (const sib of Array.from(root.children) as Element[]) {
+          if (sib === cur) { idx = `:${same}`; break; }
+          if (sib.localName === tag) same++;
+        }
+      }
+      segs.push(`sr/${tag}${id}${idx}`);
+      cur = root.host;
+      continue;
+    }
+    if (d > 0) segs.push(`${tag}${id}`);
+    break;
+  }
+  return segs.join(">");
+}
+
+/**
+ * Collision-free fingerprint for an upload widget or file input, keyed by origin + pathname,
+ * non-PII widget/input attributes, and composed-DOM structural position.
+ */
+export function uploadWidgetFingerprint(el: Element): { page: string; key: string | null } {
   const page = uploadPage(el);
   const root = uploadRoot(el);
   if (root) {
-    const id = root.getAttribute("aria-labelledby") ?? root.getAttribute("data-automation-id") ?? "";
-    return { page, key: `${page}|wd|${id}` };
+    const attrs = [
+      root.id || "",
+      root.getAttribute("aria-labelledby") ?? "",
+      root.getAttribute("aria-label") ?? "",
+      root.getAttribute("data-automation-id") ?? "",
+      uploadInputId(el) ?? "",
+    ].join("\t");
+    const path = structuralPath(root);
+    return { page, key: `${page}|wd|${attrs}|${path}` };
   }
   const id = uploadInputId(el);
-  return { page, key: id !== null ? `${page}|in|${id}` : null };
+  if (id === null) return { page, key: null };
+  const path = structuralPath(el);
+  return { page, key: path ? `${page}|in|${id}|${path}` : `${page}|in|${id}` };
 }
 
 function readUploadRecord(el: Element): { key: string | null; rec: UploadRecord } | null {
-  const { page, key } = uploadEntryKey(el);
+  const { page, key } = uploadWidgetFingerprint(el);
   const rec = key !== null ? uploads.get(key) : anonUploads.get(el);
   if (!rec || rec.page !== page) return null;
   return { key, rec };
 }
 
 function writeUploadRecord(el: Element, state: UploadState, saw: boolean): void {
-  const { page, key } = uploadEntryKey(el);
+  const { page, key } = uploadWidgetFingerprint(el);
   const rec: UploadRecord = { page, state, saw, el };
   if (key !== null) {
     for (const [k, v] of uploads) if (v.page !== page) uploads.delete(k);
@@ -139,7 +198,7 @@ export function getUploadState(el: Element): UploadState | null {
 }
 
 export function clearUploadState(el: Element): void {
-  const { key } = uploadEntryKey(el);
+  const { key } = uploadWidgetFingerprint(el);
   if (key !== null) uploads.delete(key);
   anonUploads.delete(el);
 }
@@ -333,19 +392,24 @@ export function uploadWidget(el: Element): HTMLElement | null {
 
   const wd = uploadRoot(el);
   if (wd) {
-    const active = Array.from(wd.querySelectorAll(`${WIDGET}, ${PICK}`)).some(isTriggerVisible) || (wd.matches(WIDGET) && isTriggerVisible(wd));
+    const active = composedQueryAll(wd, `${WIDGET}, ${PICK}`).some(isTriggerVisible) || (wd.matches(WIDGET) && isTriggerVisible(wd));
     return active ? (wd as HTMLElement) : null;
   }
 
   const labels: Element[] = input.labels ? Array.from(input.labels) : [];
   if (labels.length === 0) {
-    const wrapping = el.closest?.("label");
+    const wrapping = composedClosest(el, "label") ?? (typeof el.closest === "function" ? el.closest("label") : null);
     if (wrapping) labels.push(wrapping);
-    if (el.id && el.ownerDocument?.querySelectorAll) {
-      try {
-        const esc = typeof CSS !== "undefined" && typeof CSS.escape === "function" ? CSS.escape(el.id) : el.id.replace(/["\\]/g, "\\$&");
-        for (const l of Array.from(el.ownerDocument.querySelectorAll(`label[for="${esc}"]`))) if (!labels.includes(l)) labels.push(l);
-      } catch {}
+    if (el.id) {
+      const ownRoot = typeof el.getRootNode === "function" ? (el.getRootNode() as ParentNode) : null;
+      const searchRoots: ParentNode[] = [];
+      if (ownRoot && ownRoot !== el.ownerDocument) searchRoots.push(ownRoot);
+      if (el.ownerDocument) searchRoots.push(el.ownerDocument);
+      for (const r of searchRoots) {
+        for (const l of composedQueryAll(r, "label[for]")) {
+          if (l.getAttribute("for") === el.id && !labels.includes(l)) labels.push(l);
+        }
+      }
     }
   }
   const visibleLabel = labels.find(isTriggerVisible);
@@ -373,5 +437,6 @@ export function uploadSeen(el: Element): boolean {
 
 /** The uploaded-file items the widget shows now (0 for an input that is not in a Workday widget). */
 export function uploadItems(el: Element): number {
-  return uploadRoot(el)?.querySelectorAll(UPLOAD_ITEM).length ?? 0;
+  const root = uploadRoot(el);
+  return root ? composedQueryAll(root, UPLOAD_ITEM).length : 0;
 }

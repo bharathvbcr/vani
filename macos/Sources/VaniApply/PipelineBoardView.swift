@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import VaniApplyKit
 
@@ -5,6 +6,7 @@ import VaniApplyKit
 /// outcome bar and the four numbers, without the board list.
 struct PipelineBoardView: View {
     @Environment(PipelineModel.self) private var pipeline
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @ScaledMetric(relativeTo: .body) private var compactTileMinHeight: CGFloat = 52
     @ScaledMetric(relativeTo: .body) private var regularTileMinHeight: CGFloat = 72
@@ -121,7 +123,9 @@ struct PipelineBoardView: View {
                 VStack(spacing: 4) {
                     ZStack {
                         if step.spinner {
-                            ProgressView().controlSize(.small)
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityHidden(true)
                         } else {
                             Image(systemName: stepSymbol(step))
                                 .foregroundStyle(stepColor(step))
@@ -131,7 +135,7 @@ struct PipelineBoardView: View {
                     Text(step.title)
                         .font(compact ? .caption2 : .caption)
                         .fontWeight(step.phase == .current || step.phase == .failed ? .semibold : .regular)
-                        .foregroundStyle(step.phase == .later ? .tertiary : .primary)
+                        .foregroundStyle(step.phase == .later ? .secondary : .primary)
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity)
@@ -159,23 +163,35 @@ struct PipelineBoardView: View {
     }
 
     private var outcome: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let visibleSegments = board.segments.filter { $0.count > 0 }
+        let dividerWidth = Self.segmentDividerWidth
+        let cornerRadius: CGFloat = compact ? 3 : 4
+        return VStack(alignment: .leading, spacing: 6) {
             GeometryReader { geo in
-                let sum = max(board.segments.reduce(0) { $0 + $1.count }, 1)
-                HStack(spacing: 0) {
-                    ForEach(board.segments) { segment in
+                let sum = max(visibleSegments.reduce(0) { $0 + $1.count }, 1)
+                let totalGap = CGFloat(max(visibleSegments.count - 1, 0)) * dividerWidth
+                let availableWidth = max(geo.size.width - totalGap, 0)
+                HStack(spacing: dividerWidth) {
+                    ForEach(visibleSegments) { segment in
                         Rectangle()
                             .fill(segmentColor(segment.kind))
-                            .frame(width: max(geo.size.width * CGFloat(segment.count) / CGFloat(sum), 0))
+                            .frame(width: max(availableWidth * CGFloat(segment.count) / CGFloat(sum), 0))
                     }
                 }
+                .background(Color(nsColor: .windowBackgroundColor))
             }
             .frame(height: compact ? 8 : 12)
-            .clipShape(RoundedRectangle(cornerRadius: 3))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
+            .overlay {
+                if colorSchemeContrast == .increased {
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .strokeBorder(.separator, lineWidth: 1)
+                }
+            }
             .accessibilityHidden(true)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 10) { legend }
-                VStack(alignment: .leading, spacing: 2) { legend }
+                VStack(alignment: .leading, spacing: 4) { legend }
             }
         }
         .accessibilityElement(children: .combine)
@@ -185,8 +201,14 @@ struct PipelineBoardView: View {
     @ViewBuilder private var legend: some View {
         ForEach(board.segments) { segment in
             HStack(spacing: 4) {
-                Circle().fill(segmentColor(segment.kind)).frame(width: 8, height: 8)
-                Text(segment.caption).font(.caption2).foregroundStyle(.secondary)
+                Image(systemName: Self.segmentSymbol(segment.kind))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(segmentColor(segment.kind))
+                    .accessibilityHidden(true)
+                Text(segment.caption)
+                    .font(.caption2)
+                    .foregroundStyle(colorSchemeContrast == .increased ? .primary : .secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -240,9 +262,9 @@ struct PipelineBoardView: View {
     private var list: some View {
         VStack(alignment: .leading, spacing: 8) {
             if !board.rows.isEmpty {
-                HStack(spacing: 8) {
-                    chip("All", selected: !problems) { problemsOnly = false }
-                    chip("Problems", selected: problems) { problemsOnly = true }
+                WrapLayout(spacing: 8) {
+                    AccessibleSelectionChip("All", isSelected: !problems) { problemsOnly = false }
+                    AccessibleSelectionChip("Problems", isSelected: problems) { problemsOnly = true }
                 }
                 if visibleRows.isEmpty {
                     Text("No boards in this filter.")
@@ -269,7 +291,7 @@ struct PipelineBoardView: View {
     private func boardLine(_ row: PipelineBoard.BoardRow, prominent: Bool) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: row.symbol)
-                .foregroundStyle(row.problem ? Color.red : Color.secondary)
+                .foregroundStyle(row.problem ? Color.problem : Color.secondary)
                 .frame(width: 16)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).fontWeight(prominent ? .semibold : .medium).lineLimit(1)
@@ -292,7 +314,7 @@ struct PipelineBoardView: View {
 
     private func labeledCount(_ label: String, _ value: PipelineBoard.CountValue) -> some View {
         VStack(alignment: .trailing, spacing: 0) {
-            Text(label).font(.caption2).foregroundStyle(.tertiary)
+            Text(label).font(.caption2).foregroundStyle(.secondary)
             countValue(value, large: false)
         }
         .frame(minWidth: labeledCountMinWidth, alignment: .trailing)
@@ -306,7 +328,7 @@ struct PipelineBoardView: View {
         case .unavailable:
             Label("Not reported", systemImage: "questionmark.circle")
                 .font(large ? (compact ? .caption2 : .caption) : .caption2)
-                .foregroundStyle(.orange)
+                .foregroundStyle(.warning)
                 .labelStyle(.titleAndIcon)
                 .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
                 .minimumScaleFactor(0.75)
@@ -314,40 +336,26 @@ struct PipelineBoardView: View {
         }
     }
 
-    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.caption.weight(.medium))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 4)
-                .background(selected ? Color.accentColor.opacity(0.18) : Color.clear, in: Capsule())
-                .overlay(Capsule().strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.45)))
-        }
-        .buttonStyle(.plain)
-        .accessibilitySelectable(selected)
-    }
-
     private var updatedNote: String? {
         guard let at = board.updatedAt else { return nil }
         return PipelineStatus.LastRun.Progress(ok: true, updatedAt: at).updatedText(at: Date())
     }
 
-    private var toneColor: Color {
+    private var markTone: SemanticTone {
         switch board.mark.tone {
-        case .running: .accentColor
-        case .succeeded: .green
-        case .cancelled: .orange
-        case .failed: .red
+        case .running: .accent
+        case .succeeded: .healthy
+        case .cancelled: .warning
+        case .failed: .problem
         }
     }
 
+    private var toneColor: Color {
+        markTone.foreground
+    }
+
     private var wash: Color {
-        switch board.mark.tone {
-        case .running: Color.accentColor.opacity(0.12)
-        case .succeeded: Color.green.opacity(0.12)
-        case .cancelled: Color.orange.opacity(0.14)
-        case .failed: Color.red.opacity(0.10)
-        }
+        markTone.surfaceFill
     }
 
     private func stepSymbol(_ step: PipelineBoard.Step) -> String {
@@ -361,10 +369,10 @@ struct PipelineBoardView: View {
 
     private func stepColor(_ step: PipelineBoard.Step) -> Color {
         switch step.phase {
-        case .done: .green
-        case .current: .accentColor
-        case .later: .secondary.opacity(0.45)
-        case .failed: .red
+        case .done: SemanticTone.healthy.foreground
+        case .current: SemanticTone.accent.foreground
+        case .later: Color.secondary
+        case .failed: SemanticTone.problem.foreground
         }
     }
 
@@ -377,23 +385,35 @@ struct PipelineBoardView: View {
         }
     }
 
+    static let segmentDividerWidth: CGFloat = 2
+
+    static func segmentSymbol(_ kind: PipelineBoard.Segment.Kind) -> String {
+        switch kind {
+        case .scraped: "checkmark.circle.fill"
+        case .broken: "xmark.circle.fill"
+        case .limited: "exclamationmark.triangle.fill"
+        case .skipped: "forward.fill"
+        case .left: "clock.fill"
+        }
+    }
+
     private func segmentColor(_ kind: PipelineBoard.Segment.Kind) -> Color {
         switch kind {
-        case .scraped: .accentColor
-        case .broken: .red
-        case .limited: .orange
-        case .skipped: .secondary
-        case .left: .indigo
+        case .scraped: SemanticTone.accent.foreground
+        case .broken: SemanticTone.problem.foreground
+        case .limited: SemanticTone.warning.foreground
+        case .skipped: Color.secondary
+        case .left: SemanticTone.info.foreground
         }
     }
 
     private func countColor(_ id: String) -> Color {
         switch id {
-        case "scraped": .accentColor
-        case "left": .indigo
-        case "listed": .teal
-        case "added": .green
-        default: .secondary
+        case "scraped": SemanticTone.accent.foreground
+        case "left": SemanticTone.accent.foreground
+        case "listed": SemanticTone.info.foreground
+        case "added": SemanticTone.healthy.foreground
+        default: Color.secondary
         }
     }
 }

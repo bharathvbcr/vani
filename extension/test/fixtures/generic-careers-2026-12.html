@@ -1,0 +1,86 @@
+<!-- Synthetic unknown corporate career site Step-1 fixture (careers.acme-corp.example), created 2026-12-19. Scripts, remote URLs, CSRF tokens, and personal data omitted. -->
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Acme Corp Careers - Staff Platform Engineer</title>
+</head>
+<body>
+  <main class="career-application">
+    <h1>Apply for Staff Platform Engineer</h1>
+    <form id="generic-careers-form" action="#" method="post" data-eval-widget='{"kind":"rerender-check"}'>
+      <div class="field">
+        <label for="gc-first-name">First Name<span aria-hidden="true">*</span></label>
+        <input id="gc-first-name" name="firstName" type="text" autocomplete="given-name" required value="">
+      </div>
+      <div class="field">
+        <label for="gc-last-name">Last Name<span aria-hidden="true">*</span></label>
+        <input id="gc-last-name" name="lastName" type="text" autocomplete="family-name" required value="">
+      </div>
+      <div class="field">
+        <label for="gc-email">Email Address<span aria-hidden="true">*</span></label>
+        <input id="gc-email" name="email" type="email" autocomplete="email" required value="">
+      </div>
+      <div class="field">
+        <label for="gc-phone">Phone Number</label>
+        <input id="gc-phone" name="phone" type="tel" autocomplete="tel" value="">
+      </div>
+      <div class="field">
+        <label for="gc-city">City</label>
+        <input id="gc-city" name="city" type="text" autocomplete="address-level2" value="">
+      </div>
+      <div class="field">
+        <label id="gc-country-label" for="gc-country">Country</label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <div class="select__single-value" id="gc-country-value"></div>
+            <input id="gc-country" name="country" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-controls="gc-country-list" aria-labelledby="gc-country-label" value="" data-eval-widget='{"kind":"combobox","options":["United States","Canada","United Kingdom","Germany","India","Australia"],"listboxId":"gc-country-list"}'>
+          </div>
+        </div>
+        <div id="gc-country-list" role="listbox" hidden></div>
+      </div>
+      <div class="field">
+        <label id="gc-skills-label" for="gc-skills">Technical skills</label>
+        <div class="select__control">
+          <div class="select__value-container">
+            <input id="gc-skills" name="technicalSkills" role="combobox" aria-autocomplete="list" aria-expanded="false" aria-multiselectable="true" aria-controls="gc-skills-list" aria-labelledby="gc-skills-label" value="" data-eval-widget='{"kind":"combobox","multi":true,"options":["Go","TypeScript","Rust","Python","SQL"],"listboxId":"gc-skills-list"}'>
+          </div>
+        </div>
+        <div id="gc-skills-list" role="listbox" hidden></div>
+      </div>
+      <div class="field">
+        <label for="gc-resume">Resume / CV<span aria-hidden="true">*</span></label>
+        <input id="gc-resume" name="resume" type="file" accept=".pdf,.doc,.docx" required data-eval-widget='{"kind":"dropzone","previewMode":"preview","clearInput":false}'>
+      </div>
+      <div class="field">
+        <label for="gc-linkedin">LinkedIn Profile</label>
+        <input id="gc-linkedin" name="linkedin" type="url" value="">
+      </div>
+      <div class="field">
+        <div role="radiogroup" aria-labelledby="gc-spons-label" data-eval-widget='{"kind":"radiogroup"}'>
+          <div id="gc-spons-label">Will you now or in the future require visa sponsorship?</div>
+          <div role="radio" aria-checked="false" tabindex="0">Yes</div>
+          <div role="radio" aria-checked="false" tabindex="0">No</div>
+        </div>
+      </div>
+      <div class="field">
+        <label for="gc-relocation">Are you open to relocation?</label>
+        <select id="gc-relocation" name="relocation" data-eval-widget='{"kind":"conditional-reveal","targetId":"gc-work-location-wrap","whenValues":["Yes"]}'>
+          <option value="">Select...</option>
+          <option value="Yes">Yes</option>
+          <option value="No">No</option>
+        </select>
+      </div>
+      <div id="gc-work-location-wrap" class="field" hidden>
+        <label for="gc-work-location">Where you'll work from</label>
+        <input id="gc-work-location" name="workLocation" type="text" value="">
+      </div>
+      <div class="field">
+        <label for="gc-why">Why do you want to join Acme Corp?</label>
+        <textarea id="gc-why" name="whyAcme"></textarea>
+      </div>
+      <button type="button" id="gc-next-btn" data-eval-widget='{"kind":"step-next","href":"/eval/generic-careers/step/2"}'>Next</button>
+    </form>
+  </main>
+</body>
+</html>

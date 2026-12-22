@@ -188,15 +188,18 @@ public enum ScheduleAgent {
         }
     }
 
-    /// Also the keys the config's providers need (the decision key's item and variable, whether
-    /// the llm is gemini, and whether the watchlist has an Adzuna board) and the canonical Jarvis
+    /// Also the keys the config's providers need (the decision key's item and variable, the
+    /// active llm provider, and whether the watchlist has an Adzuna board) and the canonical Jarvis
     /// state: a daemon holds the keys and `VANI_JARVIS_*` variables it was started with, with
     /// VANI_NO_KEYCHAIN set, so switching a provider or changing `jarvis.json` / `contacts-copied`
     /// must restart it.
-    static func fingerprint(_ settings: DraftSettings, _ paths: Paths,
+    static func fingerprint(_ settings: DraftSettings, _ paths: Paths, vaniBinary: URL? = nil,
                             jarvis: JarvisLocation.State = .absent, contactsCopied: Bool = false) -> String {
-        let route = VaniConfig.decisionKeyRoute(configPath: paths.configPath)
-        let llm = VaniConfig.llmProvider(configPath: paths.configPath) ?? ""
+        let models = vaniBinary.flatMap {
+            try? ModelSwitchClient(vaniBinary: $0, configPath: paths.configPath, stateDir: paths.stateDir).load()
+        }
+        let route = models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute
+        let llm = models?.llm.provider ?? ""
         // Adding the first Adzuna board must restart the daemon too: it is started holding the
         // Adzuna variables only when the watchlist had such a board then.
         let adzuna = VaniConfig.hasAdzunaBoard(configPath: paths.configPath) ? "adzuna" : ""
@@ -206,11 +209,11 @@ public enum ScheduleAgent {
 
     /// The fingerprint of the settings saved now; nil when they cannot be read, so an edit in
     /// progress never stops a daemon that is running.
-    public static func currentFingerprint(settingsDir: URL) -> String? {
+    public static func currentFingerprint(settingsDir: URL, vaniBinary: URL? = nil) -> String? {
         guard let s = try? DraftSettings.load(from: settingsDir).validated() else { return nil }
         let jarvis = JarvisLocation.load(from: settingsDir)
         let contactsCopied = ContactsMarker.exists(in: settingsDir)
-        return fingerprint(s, resolve(s), jarvis: jarvis, contactsCopied: contactsCopied)
+        return fingerprint(s, resolve(s), vaniBinary: vaniBinary, jarvis: jarvis, contactsCopied: contactsCopied)
     }
 
     /// The start of the daemon for the settings saved in `settingsDir`: `vani daemon` with the
@@ -237,16 +240,19 @@ public enum ScheduleAgent {
         case let .refused(reply):
             return .cannotStart(reply.error ?? "vani could not be started", log: log)
         case let .launch(launch):
-            return .start(launch, log: log, fingerprint: fingerprint(settings, paths, jarvis: jarvis, contactsCopied: contactsCopied))
+            return .start(launch, log: log, fingerprint: fingerprint(settings, paths, vaniBinary: vaniBinary, jarvis: jarvis, contactsCopied: contactsCopied))
         }
     }
 
     /// The Keychain item the configured decision provider's key is kept in, for the settings
     /// saved in `settingsDir`: OpenRouter's when they cannot be read, as a launch would then
     /// be refused anyway.
-    public static func decisionKeyService(settingsDir: URL) -> String {
-        guard let s = try? DraftSettings.load(from: settingsDir).validated() else { return Keychain.openRouterService }
-        return VaniConfig.decisionKeyRoute(configPath: resolve(s).configPath).service
+    public static func decisionKeyService(settingsDir: URL, vaniBinary: URL? = nil) -> String {
+        guard let s = try? DraftSettings.load(from: settingsDir).validated(),
+              let vaniBinary else { return ModelSwitchClient.fallbackDecisionKeyRoute.service }
+        let paths = resolve(s)
+        let models = try? ModelSwitchClient(vaniBinary: vaniBinary, configPath: paths.configPath, stateDir: paths.stateDir).load()
+        return (models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute).service
     }
 
     /// What the log says about the key: a fixed phrase, never a value.
@@ -308,7 +314,7 @@ public struct ScheduleLog: Sendable {
 public final class ScheduleSupervisor: @unchecked Sendable {
     private let attempt: @Sendable () -> ScheduleAttempt
     private let currentFingerprint: @Sendable () -> String?
-    private let keyExists: @Sendable () -> Bool?
+    private let keyMetadata: @Sendable () -> Keychain.ItemMetadata?
     private let log: ScheduleLog
     private let fallbackLog: URL
     private let watchInterval: TimeInterval
@@ -331,12 +337,14 @@ public final class ScheduleSupervisor: @unchecked Sendable {
     ///   - attempt: builds the next start; called before each one, so a key added since is read.
     ///   - currentFingerprint: the saved settings' fingerprint, nil when unreadable; a daemon
     ///     started from other settings is restarted.
-    ///   - keyExists: whether the Keychain holds the decision key (never reads it); a daemon
-    ///     started without one because there was none is restarted when it appears.
+    ///   - keyExists: legacy existence-only check; adapted into `keyMetadata` when `keyMetadata` is nil.
+    ///   - keyMetadata: attributes-only Keychain metadata (existence and modification timestamp, never
+    ///     reading secret data); a daemon is restarted when the tracked key is added, rotated, or removed.
     ///   - fallbackLog: where to write when the attempt names no log.
     public init(attempt: @escaping @Sendable () -> ScheduleAttempt,
                 currentFingerprint: @escaping @Sendable () -> String? = { nil },
-                keyExists: @escaping @Sendable () -> Bool? = { nil },
+                keyExists: (@Sendable () -> Bool?)? = nil,
+                keyMetadata: (@Sendable () -> Keychain.ItemMetadata?)? = nil,
                 policy: RelaunchPolicy = RelaunchPolicy(),
                 log: ScheduleLog = ScheduleLog(),
                 fallbackLog: URL,
@@ -346,7 +354,16 @@ public final class ScheduleSupervisor: @unchecked Sendable {
                 clock: @escaping @Sendable () -> Date = { Date() }) {
         self.attempt = attempt
         self.currentFingerprint = currentFingerprint
-        self.keyExists = keyExists
+        if let keyMetadata {
+            self.keyMetadata = keyMetadata
+        } else if let keyExists {
+            self.keyMetadata = {
+                guard let exists = keyExists() else { return nil }
+                return exists ? .present(modificationDate: nil) : .missing
+            }
+        } else {
+            self.keyMetadata = { nil }
+        }
         self.policy = policy
         self.log = log
         self.fallbackLog = fallbackLog
@@ -399,6 +416,14 @@ public final class ScheduleSupervisor: @unchecked Sendable {
 
     /// One daemon, start to end; returns how long to wait before the next.
     private func supervise(_ launch: DraftRunner.Launch, log logURL: URL, fingerprint: String) -> TimeInterval {
+        var startedKeyMetadata: Keychain.ItemMetadata?
+        switch bound(keyMetadata, seconds: watchBound) {
+        case .timedOut:
+            startedKeyMetadata = nil
+        case let .value(meta):
+            startedKeyMetadata = meta
+        }
+        if isStopped { return 0 }
         ScheduleLog.rotateIfLarge(logURL)
         note("starting vani daemon (\(ScheduleAgent.describe(launch.decisionKey)))", logURL)
         cond.lock(); childExited = false; childStatus = 0; cond.unlock()
@@ -436,7 +461,11 @@ public final class ScheduleSupervisor: @unchecked Sendable {
         while !childExited && !stopped && reason == nil {
             if !cond.wait(until: checkAt) {
                 cond.unlock()
-                reason = restartReason(launch.decisionKey, fingerprint)
+                let watch = evaluateWatch(launch.decisionKey, fingerprint, startedKey: startedKeyMetadata)
+                if watch.reason == nil, startedKeyMetadata == nil, let observed = watch.observedKey {
+                    startedKeyMetadata = observed
+                }
+                reason = watch.reason
                 cond.lock()
                 checkAt = Date().addingTimeInterval(watchInterval)
             }
@@ -469,22 +498,42 @@ public final class ScheduleSupervisor: @unchecked Sendable {
     /// Why the running daemon should be replaced, or nil. Each check is bounded.
     /// A check that does not return is not a change: a hang must not restart the
     /// daemon and must not hold up `stop()`. A nil fingerprint (settings unreadable)
-    /// is a value, not a timeout.
-    private func restartReason(_ key: DraftRunner.KeyOutcome, _ startedFrom: String) -> String? {
+    /// or nil key metadata is a value, not a timeout.
+    func restartReason(_ key: DraftRunner.KeyOutcome, _ startedFrom: String, startedKey: Keychain.ItemMetadata? = nil) -> String? {
+        evaluateWatch(key, startedFrom, startedKey: startedKey).reason
+    }
+
+    private func evaluateWatch(_ key: DraftRunner.KeyOutcome, _ startedFrom: String, startedKey: Keychain.ItemMetadata?) -> (reason: String?, observedKey: Keychain.ItemMetadata?) {
         switch bound(currentFingerprint, seconds: watchBound) {
         case .timedOut:
-            return nil
+            return (nil, nil)
         case let .value(now):
-            if let now, now != startedFrom { return "the app's Vani settings changed" }
+            if let now, now != startedFrom { return ("the app's Vani settings changed", nil) }
         }
-        if isStopped { return nil }
-        switch bound(keyExists, seconds: watchBound) {
+        if isStopped { return (nil, nil) }
+        switch bound(keyMetadata, seconds: watchBound) {
         case .timedOut:
-            return nil
-        case let .value(exists):
-            if key == .notFound, exists == true { return "the decision key is now in the Keychain" }
+            return (nil, nil)
+        case let .value(now):
+            guard let now else { return (nil, nil) }
+            switch now {
+            case .present:
+                if key == .notFound {
+                    return ("the decision key is now in the Keychain", now)
+                }
+                if let startedKey, now != startedKey {
+                    return ("the decision key changed in the Keychain", now)
+                }
+            case .missing:
+                if key == .present {
+                    return ("the decision key was removed from the Keychain", now)
+                }
+                if let startedKey, case .present = startedKey {
+                    return ("the decision key was removed from the Keychain", now)
+                }
+            }
+            return (nil, now)
         }
-        return nil
     }
 
     /// SIGTERM, then SIGKILL after `stopGrace`, then a moment to be reaped.

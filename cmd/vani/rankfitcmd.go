@@ -8,7 +8,6 @@ import (
 	"io/fs"
 	"maps"
 	"math"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -125,14 +124,35 @@ func (e *env) cmdRankfit(args []string) error {
 		fmt.Fprintf(e.stderr, "vani: impressions: %d unreadable lines skipped, %d older lines past the read cap left out\n", shown.Skipped, shown.Capped)
 	}
 
+	// decide.use_domain_fit overlays the weights file's modes, as live ranking
+	// (readRankWeights) reads it, and the config also names the configured
+	// backends and OpenRouter model for legacy primary normalization. No config
+	// is the hand default; a config that exists and cannot be read fails closed.
+	readinessOpts, useDomainFit, cfgErr := e.readinessOptions()
+	if cfgErr != nil {
+		return fmt.Errorf("rankfit: the config cannot be read, so the fit's modes (decide.use_domain_fit) are unknown; nothing written: %w", cfgErr)
+	}
+
 	targets, tc, err := rankfit.Targets(lab, shown.Rows, me)
 	if err != nil {
 		return fmt.Errorf("rankfit could not run: %w", err)
 	}
-	sampleSet := rankfit.PlattSamples(snap.Records, lab)
+	sampleSet := rankfit.PlattSamples(snap.Records, lab, readinessOpts.Names)
 	samples, slotSamples, missing := sampleSet.ByBackend, sampleSet.BySlot, sampleSet.Missing
+	readiness := rankfit.BuildReadinessFrom(snap.Records, sampleSet, len(lab), tc.Judged(), readinessOpts)
 	rep := rankfit.Report{Labels: len(lab), Targets: tc, PlattInherited: sampleSet.Inherited}
-	jr := &rankfitReply{DryRun: *dry, Part: *part, Path: path, SlotLabelsMissing: missing, SlotLabelsInherited: sampleSet.Inherited, PlattUsable: map[string]int{}, Report: &rep}
+	jr := &rankfitReply{
+		DryRun:              *dry,
+		Part:                *part,
+		Path:                path,
+		SlotLabelsMissing:   missing,
+		SlotLabelsInherited: sampleSet.Inherited,
+		LegacyPrimary:       sampleSet.LegacyPrimary,
+		PlattUsable:         map[string]int{},
+		PlattSlotUsable:     map[string]map[string]int{},
+		Readiness:           &readiness,
+		Report:              &rep,
+	}
 	w := e.stdout
 	if *asJSON {
 		w = io.Discard // the reply carries what the text says
@@ -140,6 +160,9 @@ func (e *env) cmdRankfit(args []string) error {
 	fmt.Fprintf(w, "slot labels: %d eval entries (%d not in the ledger)\n", rep.Labels, missing)
 	if sampleSet.Inherited > 0 {
 		fmt.Fprintf(w, "inherited triage readings excluded from calibration: %d\n", sampleSet.Inherited)
+	}
+	if sampleSet.LegacyPrimary > 0 {
+		fmt.Fprintf(w, "legacy primary readings normalized (%s -> %s): %d\n", eval.LegacyOpenRouterName, eval.LegacyOpenRouterModel, sampleSet.LegacyPrimary)
 	}
 	fmt.Fprintf(w, "audit judgments: %d yes, %d maybe, %d no (%d skipped); marks: %d saved, %d hidden; shown and left unmarked: %d\n",
 		tc.Yes, tc.Maybe, tc.No, tc.Skipped, tc.Saved, tc.Hidden, tc.Passed)
@@ -157,15 +180,26 @@ func (e *env) cmdRankfit(args []string) error {
 	var notRun []string
 	if doPlatt {
 		usable := 0
-		for _, b := range slices.Sorted(maps.Keys(samples)) {
-			n := rankfit.PlattUsable(samples[b])
-			jr.PlattUsable[b] = n
-			usable = max(usable, n)
-			verdict := "would run"
-			if n < rankfit.MinPlattPostings {
-				verdict = fmt.Sprintf("would refuse: %d of %d", n, rankfit.MinPlattPostings)
+		for _, br := range readiness.Backends {
+			jr.PlattUsable[br.Backend] = br.Have
+			slotMap := make(map[string]int, len(br.Slots))
+			for _, sl := range br.Slots {
+				slotMap[sl.Slot] = sl.Have
 			}
-			fmt.Fprintf(w, "platt %s: %d judged postings (%s)\n", b, n, verdict)
+			jr.PlattSlotUsable[br.Backend] = slotMap
+			usable = max(usable, br.Have)
+			verdict := "would run"
+			if !br.Ready {
+				verdict = fmt.Sprintf("would refuse: %d of %d, deficit %d", br.Have, br.Need, br.Deficit)
+			}
+			fmt.Fprintf(w, "platt %s: %d judged postings (%s)\n", br.Backend, br.Have, verdict)
+			for _, sl := range br.Slots {
+				sverdict := "would run"
+				if !sl.Ready {
+					sverdict = fmt.Sprintf("would refuse: %d/%d, deficit %d", sl.Have, sl.Need, sl.Deficit)
+				}
+				fmt.Fprintf(w, "  slot %s: %d/%d judged postings (%s)\n", sl.Slot, sl.Have, sl.Need, sverdict)
+			}
 		}
 		if usable < rankfit.MinPlattPostings {
 			notRun = append(notRun, (&rankfit.NotRunError{Part: "platt", Have: usable, Need: rankfit.MinPlattPostings,
@@ -174,12 +208,12 @@ func (e *env) cmdRankfit(args []string) error {
 	}
 	if doWeights {
 		verdict := "would run"
-		if tc.Judged() < rankfit.MinJudged {
-			verdict = fmt.Sprintf("would refuse: %d of %d", tc.Judged(), rankfit.MinJudged)
+		if !readiness.WeightFit.Ready {
+			verdict = fmt.Sprintf("would refuse: %d of %d, deficit %d", readiness.WeightFit.Have, readiness.WeightFit.Need, readiness.WeightFit.Deficit)
 		}
-		fmt.Fprintf(w, "weight fit: %d usable audit judgments (%s)\n", tc.Judged(), verdict)
-		if tc.Judged() < rankfit.MinJudged {
-			notRun = append(notRun, (&rankfit.NotRunError{Part: "weight fit", Have: tc.Judged(), Need: rankfit.MinJudged,
+		fmt.Fprintf(w, "weight fit: %d usable audit judgments (%s)\n", readiness.WeightFit.Have, verdict)
+		if !readiness.WeightFit.Ready {
+			notRun = append(notRun, (&rankfit.NotRunError{Part: "weight fit", Have: readiness.WeightFit.Have, Need: readiness.WeightFit.Need,
 				What: "usable audit judgments"}).Error())
 		}
 	}
@@ -192,17 +226,6 @@ func (e *env) cmdRankfit(args []string) error {
 		return e.reply(*asJSON, jr, fmt.Errorf("rankfit %s; nothing written", strings.Join(notRun, "; ")), nil)
 	}
 
-	// decide.use_domain_fit overlays the weights file's modes, as live ranking
-	// (readRankWeights) reads it. No config is the hand default; a config that
-	// exists and cannot be read leaves the modes unknown, so the fit is refused
-	// rather than evaluated under modes live ranking may not use.
-	var useDomainFit bool
-	switch cfg, cfgErr := e.loadConfig(); {
-	case cfgErr == nil:
-		useDomainFit = cfg.Decide.UseDomainFit
-	case !errors.Is(cfgErr, os.ErrNotExist): // fs is the flag set here
-		return fmt.Errorf("rankfit: the config cannot be read, so the fit's modes (decide.use_domain_fit) are unknown; nothing written: %w", cfgErr)
-	}
 	base, calBefore, err := rankfitFitBase(path, doPlatt, useDomainFit)
 	if err != nil {
 		return err
@@ -607,9 +630,15 @@ type rankfitReply struct {
 	SlotLabelsMissing int `json:"slot_labels_missing"`
 	// SlotLabelsInherited counts eval entries excluded because their triage reading was inherited.
 	SlotLabelsInherited int `json:"slot_labels_inherited,omitempty"`
+	// LegacyPrimary counts answered triage readings normalized from eval.LegacyOpenRouterName.
+	LegacyPrimary int `json:"legacy_primary,omitempty"`
 	// PlattUsable is each backend's judged postings, when platt is fitted.
-	PlattUsable  map[string]int `json:"platt_usable"`
-	WeightJudged int            `json:"weight_judged"`
+	PlattUsable map[string]int `json:"platt_usable"`
+	// PlattSlotUsable is each backend's per-slot judged postings, when platt is fitted.
+	PlattSlotUsable map[string]map[string]int `json:"platt_slot_usable,omitempty"`
+	WeightJudged    int                       `json:"weight_judged"`
+	// Readiness is the shared per-backend, per-slot, and weight-fit readiness summary.
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
 	// Renamed counts audit labels whose legacy drop-class source was
 	// canonicalized to their posting's current audit cell.
 	Renamed int             `json:"renamed,omitempty"`
@@ -635,14 +664,27 @@ func (e *env) rankfitItems(snap ledger.Snapshot, me map[posting.Key]marks.Entry,
 	for _, r := range snap.Records {
 		byKey[r.Key] = r
 	}
+	pools := rankfitPoolCounts(snap.Records, rules)
 	for _, k := range slices.Sorted(maps.Keys(targets)) {
 		t := targets[k]
 		r, ok := byKey[k]
-		if ok && r.Status == posting.Dropped && rankfit.Sampled(t.Source) {
-			c, _ := closedOrDropped(r, rules)
-			if cell, matched := eval.ResolveAuditCell(t.Source, eval.AuditCell(c), eval.LegacyDropCell(r, rules)); matched {
-				t.Cell = cell
-				renamed++
+		if rankfit.Sampled(t.Source) {
+			if ok {
+				if cell, matched := eval.ResolveAuditCell(t.Source, eval.CanonicalDropCell(r, rules), eval.LegacyDropCell(r, rules)); matched {
+					t.Cell = cell
+					renamed++
+				}
+			}
+			if t.Cell == "" && pools != nil && pools[rankfit.CellOf(t.Source)] == 0 {
+				if ok && jobview.KeptStatus(r.Status) && pools[eval.CellKept] > 0 {
+					t.Cell = eval.CellKept
+					renamed++
+				} else if !ok {
+					if cell, matched := staticLegacyDropCell(t.Source, pools); matched {
+						t.Cell = cell
+						renamed++
+					}
+				}
 			}
 		}
 		if t.Scores != nil {
@@ -700,7 +742,12 @@ func (e *env) rankfitWeights(snap ledger.Snapshot, me map[posting.Key]marks.Entr
 	fmt.Fprintf(w, "gain interval (95%%, %d item resamples): [%+.4f, %+.4f]; a gain needs n >= %d and the lower end above 0\n",
 		res.Resamples, res.GainLo, res.GainHi, rankfit.MinHeldOutPairs)
 	for _, s := range res.Strata {
-		fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
+		if s.Items > 0 {
+			fmt.Fprintf(w, "  stratum %-12s %6d pairs (%d items): fitted %.4f, hand %.4f, gain 95%% CI [%+.4f, %+.4f]\n",
+				s.Stratum, s.Pairs, s.Items, s.FitAccuracy, s.HandAccuracy, s.GainLo, s.GainHi)
+		} else {
+			fmt.Fprintf(w, "  stratum %-12s %6d pairs: fitted %.4f, hand %.4f\n", s.Stratum, s.Pairs, s.FitAccuracy, s.HandAccuracy)
+		}
 	}
 	if res.Stratified {
 		if res.ScoredPairs > 0 {
@@ -749,4 +796,33 @@ func rankfitPoolCounts(recs []ledger.Record, rules []eval.DropRule) map[string]i
 		return nil
 	}
 	return counts
+}
+
+// staticLegacyDropCell maps a legacy dropped:* audit source whose posting has
+// left the ledger and whose legacy cell has zero current pool to a canonical
+// exclusion cell present in pools (preferring dropped:exclude:other, else the
+// largest active dropped:exclude:* cell with deterministic lexicographic
+// tie-breaking).
+func staticLegacyDropCell(source string, pools map[string]int) (string, bool) {
+	if !strings.HasPrefix(source, eval.DroppedPrefix) || strings.HasPrefix(source, eval.DroppedPrefix+"exclude:") {
+		return "", false
+	}
+	const fallbackOther = eval.DroppedPrefix + "exclude:other"
+	if pools[fallbackOther] > 0 {
+		return fallbackOther, true
+	}
+	bestCell := ""
+	bestCount := 0
+	for _, cell := range slices.Sorted(maps.Keys(pools)) {
+		if !strings.HasPrefix(cell, eval.DroppedPrefix+"exclude:") {
+			continue
+		}
+		if c := pools[cell]; c > bestCount {
+			bestCell, bestCount = cell, c
+		}
+	}
+	if bestCell != "" {
+		return bestCell, true
+	}
+	return "", false
 }

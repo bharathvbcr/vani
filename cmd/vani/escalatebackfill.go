@@ -94,9 +94,9 @@ func backfillSlots(cfg config.Config) map[string]bool {
 }
 
 // backfillItems are the postings of ordered (kept, best first) that have a wanted
-// slot the primary read under belowP and the tier has not read (pipeline.ShadowPending).
-// Order is kept; a posting with no such slot is left out.
-func backfillItems(ordered []ledger.Record, belowP float64, want map[string]bool) []backfillItem {
+// slot the primary read under belowP and the tier has not read under model
+// (pipeline.ShadowPending). Order is kept; a posting with no such slot is left out.
+func backfillItems(ordered []ledger.Record, belowP float64, model string, want map[string]bool) []backfillItem {
 	var out []backfillItem
 	for _, r := range ordered {
 		it := backfillItem{key: r.Key, post: r.Posting, asked: map[string]string{}}
@@ -109,7 +109,7 @@ func backfillItems(ordered []ledger.Record, belowP float64, want map[string]bool
 			if !s.Answered || !s.HasP || !(s.P < belowP) || s.Value == "" {
 				continue
 			}
-			if !pipeline.ShadowPending(r.Annotations, spec.Name, escalateName) {
+			if !pipeline.ShadowPending(r.Annotations, spec.Name, escalateName, model) {
 				continue
 			}
 			opts := make([]string, len(spec.Options))
@@ -133,18 +133,15 @@ func (f askFunc) Decide(ctx context.Context, q decide.Question) (decide.Answer, 
 	return f(ctx, q)
 }
 
-// escalatorOf is the run's escalator, or nil when decide.escalate is off or its
-// tier could not be built this run.
-func escalatorOf(r *pipeline.Runner) *escalator {
-	if r == nil {
+// runEscalator is the run's Stage 2 escalator, or nil when decide.escalate is
+// off or its tier could not be built this run.
+func (w *wired) runEscalator() *escalator {
+	if w == nil {
 		return nil
 	}
-	t, ok := r.Triager.(*jdtriage.Triager)
-	if !ok || t == nil {
-		return nil
-	}
-	e, _ := t.D.(*escalator)
-	return e
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.escalator
 }
 
 // escalateBackfill is the daily run's Backfill stage: it collects the candidates
@@ -184,8 +181,8 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 	if w.led == nil {
 		return &escalateBackfillReport{Note: "not run: no ledger"}
 	}
-	esc := escalatorOf(runner)
-	if esc == nil {
+	esc := w.runEscalator()
+	if esc == nil || runner == nil {
 		return &escalateBackfillReport{Note: "not run: decide.escalate is on but the llm is disabled this run"}
 	}
 	var note string
@@ -195,7 +192,8 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 		note = "the Jobs marks could not be read: " + oneLine(err.Error(), maxStageNote)
 		mk = nil
 	}
-	todo, _ := warmRecords(w.led.All(), mk, warmOrderFor(cfg, w.stateDir, mk, w.warnf)...)
+	recs := w.led.All()
+	todo, _ := warmRecords(recs, mk, warmOrderFor(cfg, w.stateDir, recs, mk, w.warnf)...)
 	kept := todo[:0:0]
 	for _, r := range todo {
 		// Only kept postings: a closed one's last event day is what the digest footer counts.
@@ -203,7 +201,7 @@ func (w *wired) runEscalateBackfill(ctx context.Context, runner *pipeline.Runner
 			kept = append(kept, r)
 		}
 	}
-	items := backfillItems(kept, esc.belowP, backfillSlots(cfg))
+	items := backfillItems(kept, esc.belowP, esc.model, backfillSlots(cfg))
 	workers := cfg.AdvanceWorkers()
 	if w.tuned.Workers > 0 {
 		workers = w.tuned.Workers

@@ -155,7 +155,6 @@ func TestLoadRefusesDefectiveFiles(t *testing.T) {
 		"runaway calib":    `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{"d1-ultra":{"a":80,"b":0,"uses_p":true}}}`,
 		"negative slope":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","calibration":{"d1-ultra":{"a":-0.5,"b":0,"uses_p":true}}}`,
 		"neg slot slope":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"role_fit":{"a":-0.1,"b":0,"uses_p":true}}}}`,
-		"kb_match slot":    `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"kb_match":{"a":0.5,"b":0,"uses_p":true}}}}`,
 		"unknown slot":     `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"bogus":{"a":0.5,"b":0,"uses_p":true}}}}`,
 		"empty slot map":   `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{}}}`,
 		"unknown slot fld": `{"v":1,"fitted_at":"2026-10-20T12:00:00Z","slot_calibration":{"d1-ultra":{"role_fit":{"a":0.5,"b":0,"uses_p":true,"extra":1}}}}`,

@@ -1,15 +1,19 @@
 // Background service worker: the single writer to the answer bank, and the
 // keyboard shortcut. It makes no network requests.
 import { createLock } from "./guards";
+import { chunkDiagnosticPayload } from "./diagcapture";
 import { type Answer, type Bank, emptyBank, ownAnswer } from "./types";
 import { BASICS_HOST, type CaptureResult, MAX_OPTIONS, MAX_VALUE_CHARS, hostDisabled, mergeCapture, mergeCaptureDelta, parseBank } from "./bank";
 import {
+  BankUnreachableError,
+  VaultDecryptionError,
   VaultLockedError,
   acknowledgeOsDiskProtection,
   disableVault,
   enableVault,
   lockVault,
   clearLocal,
+  exportFillReportsJsonl,
   logActivity,
   logFillReport,
   loadBank,
@@ -20,24 +24,28 @@ import {
   replaceBank,
   resetEncryptedVault,
   resetHome,
+  isMacAppLinked,
   storageMode,
   unlockVault,
   updateBank,
   vaultStatus,
 } from "./store";
+import { CredentialOriginError, createCredentialStore, normalizeOrigin } from "./credentials";
 import { type AttachResumeReply, type FillReply, MAX_JOB_URL, type SenderContext, type ToBackground, similarMessage, type ToContent, UNKNOWN_MESSAGE, checkSender, checkToBackground, isPageKind, pageSentURL, sanitizeDraftPayload, sanitizeJobStartPayload, scrubJobStartIdentifying, senderContext } from "./messages";
 import { loadReviewContacts, readGet } from "./contacts";
-import { bankIdentifyingWords } from "./privacy";
-import { ACCEPT, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
+import { bankIdentifyingWords, credentialSecrets, scrub } from "./privacy";
+import { ACCEPT, AUDIT_TAB_TIMEOUT_MS, type CheckConfirmReply, FILL_BUSY, type FanOut, type FrameStore, MAX_FRAMES_PER_TAB, MAX_TABS, auditTab, createFrameRegistry, fanOut, mergeFill, toFrames } from "./frames";
 import { countsOf } from "./fillpanel";
 import { createSimilarCache, createSimilarTimings, splitSimilarTiming, withSimilarCalls } from "./simcache";
 import { createDrafter, draftHelp } from "./draft";
 import { type OfferStore, type StoredOffer, createBroker, pageKey, parseFindKey, postingKey } from "./applied";
 import { classifyHost } from "./jobsites";
+import { reconcileDynamicHostScripts } from "./customhosts";
 import { parseFindRow } from "./jobrow";
 import { createFindCache } from "./jobfind";
 import { checkResumeFile, checkResumeName, legacyResumeInfo, resumeKey, reuseLegacyResume, runResume } from "./resume";
 import { coverKey, runCover } from "./cover";
+import { createBrowserAttachmentStore } from "./attachmentstore";
 import { askWithin, budgeted } from "./nativewait";
 import { type Exit, type FillReport, type FillReportMeta, type FillReportRow, MAX_MS, type SubmitOutcome, type SubmitReport, validateFillReport, validateFillReportMeta } from "./fillreportwire";
 import {
@@ -54,6 +62,18 @@ import {
   type FillLeaseRecord,
   createFillLeaseStore,
 } from "./filllease";
+import {
+  DEFAULT_STEP_WAIT_MS,
+  FLOW_STORE_KEY,
+  type FlowHaltReason,
+  type FrameStepEvaluation,
+  type MultiStepFlowRecord,
+  aggregateStepEvaluations,
+  combineFrameSignatures,
+  createFlowStore,
+  flowHaltMessage,
+  originOfUrl,
+} from "./multistep";
 import {
   type TabJobEntry,
   originOfURL,
@@ -92,15 +112,34 @@ function bgReport(
   host: string,
   topHost: string,
   submit?: SubmitReport,
+  attemptId?: string,
 ): FillReport | null {
   const portal = classifyHost(host) ?? classifyHost(topHost) ?? "other";
   const raw: Record<string, unknown> = {
-    v: 1, trigger, exit, portal,
+    v: 2, trigger, exit, portal,
     scan: { fields: 0, capped: false, nodesCapped: false, unread: 0 },
     filled: 0, rowsDropped: 0, rows,
   };
   if (submit) raw.submit = submit;
+  if (attemptId) raw.attemptId = attemptId;
   return validateFillReport(raw);
+}
+
+/** Opaque correlation id per tab issued on fillRun; cleared on tab close or cross-origin navigation. */
+const tabAttemptIds = new Map<number, { id: string; origin?: string }>();
+const MAX_TAB_ATTEMPTS = 128;
+
+function setTabAttemptId(tabId: number, id: string, origin?: string): void {
+  tabAttemptIds.delete(tabId);
+  tabAttemptIds.set(tabId, { id, origin });
+  if (tabAttemptIds.size > MAX_TAB_ATTEMPTS) {
+    const oldest = tabAttemptIds.keys().next().value;
+    if (oldest !== undefined) tabAttemptIds.delete(oldest);
+  }
+}
+
+function getTabAttemptId(tabId: number | undefined): string | undefined {
+  return tabId === undefined ? undefined : tabAttemptIds.get(tabId)?.id;
 }
 
 /**
@@ -140,7 +179,7 @@ async function emitBackgroundSubmitReport(
     if (!h) return;
     const topHost = th ?? h;
     if (submit.confirmMs !== undefined) submit.confirmMs = Math.min(MAX_MS, Math.max(0, submit.confirmMs | 0));
-    const report = bgReport("submit", exit, rows, h, topHost, submit);
+    const report = bgReport("submit", exit, rows, h, topHost, submit, getTabAttemptId(tabId));
     if (report) await sendFillReport(report, h, topHost);
   } catch { /* a report is never worth failing a submit */ }
 }
@@ -163,9 +202,11 @@ export type NativeOpBudgetKey =
   | "jobStart"
   | "jobResult"
   | "jobsIngest"
+  | "diagnosticBundle"
   | "similar"
   | "contactsShort"
-  | "contactsChoose";
+  | "contactsChoose"
+  | "credentials";
 
 /**
  * Extension-side native-call deadline budgets (ms). Each budget leaves headroom above the
@@ -177,20 +218,58 @@ export type NativeOpBudgetKey =
  *  - similar:                                      10_000 ms (SimilarOp.xpcCallSeconds = 9 s; SimilarOp.processSeconds = 7 s)
  *  - contactsShort (get, put, list, import):       15_000 ms (ContactsOp.shortXPCSeconds = 13 s; ContactsOp.shortTimeout = 8 s)
  *  - contactsChoose (choose):                      55_000 ms (ContactsOp.chooseXPCSeconds = 50 s; ContactsOp.chooseTimeout = 45 s)
+ *  - credentials (Keychain credPut/Get/List/Del):  10_000 ms
  */
 export const NATIVE_OP_BUDGET_MS: Readonly<Record<NativeOpBudgetKey, number>> = {
   default: 10_000,
   jobStart: 15_000,
   jobResult: 15_000,
   jobsIngest: 40_000,
+  diagnosticBundle: 40_000,
   similar: 10_000,
   contactsShort: 15_000,
   contactsChoose: 55_000,
+  credentials: 10_000,
 };
 
 export const SIMILAR_MS = NATIVE_OP_BUDGET_MS.similar;
 export const CONTACTS_SHORT_MS = NATIVE_OP_BUDGET_MS.contactsShort;
 export const CONTACTS_CHOOSE_MS = NATIVE_OP_BUDGET_MS.contactsChoose;
+export const CREDENTIALS_MS = NATIVE_OP_BUDGET_MS.credentials;
+
+const credentials = createCredentialStore({
+  storageMode,
+  nativeCall: msg => native(msg, CREDENTIALS_MS),
+  local: {
+    get: k => chrome.storage.local.get(k),
+    set: i => chrome.storage.local.set(i),
+    remove: k => chrome.storage.local.remove(k),
+  },
+  get session() {
+    const s = chrome.storage?.session;
+    return s
+      ? {
+          get: (k: string | string[]) => s.get(k),
+          set: (i: Record<string, unknown>) => s.set(i),
+          ...(typeof s.remove === "function" ? { remove: (k: string | string[]) => s.remove(k) } : {}),
+        }
+      : undefined;
+  },
+});
+
+function credErrorReply(e: unknown): { error: string; code: string } {
+  if (e instanceof VaultLockedError) return { error: e.message, code: "vault_locked" };
+  if (e instanceof VaultDecryptionError) return { error: e.message, code: "vault_decrypt_failed" };
+  if (e instanceof BankUnreachableError) return { error: e.message, code: "unreachable" };
+  if (e instanceof CredentialOriginError) return { error: e.message, code: "bad_request" };
+  return { error: e instanceof Error ? e.message : String(e), code: "error" };
+}
+
+/** Target origin for credential operations: pages derive it exclusively from SenderContext; popup supplies an explicit origin. */
+function credentialOrigin(ctx: SenderContext, msg: { origin?: string }): string | null {
+  if (isPageKind(ctx.kind)) return normalizeOrigin(ctx.origin);
+  return normalizeOrigin(msg.origin);
+}
 
 const SIMILAR_KEY = "vani.similarCache";
 /** Replies of the meaning check, kept in memory only (simcache.ts). Exported for the tests to clear. */
@@ -294,6 +373,24 @@ function withResumeKey(info: unknown, key: string): unknown {
   return withoutResumeBytes({ ...o, key });
 }
 
+const browserAttachments = createBrowserAttachmentStore();
+export { browserAttachments };
+
+/**
+ * Attachment transport for resume/cover operations: tries bounded `native(...)` first (avoiding
+ * unbudgeted `ping` probes), and falls back to browser-local `browserAttachments.dispatch` only
+ * when the native host is unreachable AND this install is not linked to the Mac app.
+ */
+async function attachmentOp(budgetMs?: number, timeoutMs = NATIVE_OP_BUDGET_MS.default): Promise<(op: object) => Promise<unknown>> {
+  const call = budgeted(native, budgetMs);
+  return async (op: object) => {
+    const r = await call(op, timeoutMs);
+    if (replyRecord(r)?.code !== "unreachable") return r;
+    try { if (await isMacAppLinked()) return r; } catch { return r; }
+    return browserAttachments.dispatch(op);
+  };
+}
+
 /**
  * Resumes saved for frames of this tab other than the top page. The top page wins when it has one,
  * so this runs only after the top page's own lookup said there is none. One hit is that frame.
@@ -316,9 +413,10 @@ async function probeOtherFrames(tabId: number, topKey: string | null): Promise<
     candidates.push({ url, key });
     if (candidates.length > MAX_FRAME_PROBES) return { kind: "several" };
   }
+  const opFn = await attachmentOp(undefined, FRAME_PROBE_MS);
   const hits: { url: string; key: string; info: unknown }[] = [];
   for (const c of candidates) {
-    const info = await runResume({ type: "resumeInfo", url: c.url }, m => native(m, FRAME_PROBE_MS));
+    const info = await runResume({ type: "resumeInfo", url: c.url }, opFn);
     if (isHostError(info)) return { kind: "error", reply: info };
     if (!replyRecord(info)) return { kind: "error", reply: { error: "the Vani Apply Mac app isn't reachable", code: "unreachable" } };
     if (isFoundResume(info)) {
@@ -376,10 +474,11 @@ async function pdfBadge(tabId: number): Promise<void> {
  * a tab that moved on, or is gone, is not probed and only `expectedUrl` itself is looked up.
  */
 async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unknown> {
+  const opFn = await attachmentOp();
   const expectedKey = expectedUrl !== undefined ? resumeKey(expectedUrl) : null;
   const pinned = async (): Promise<unknown> => {
     if (expectedUrl === undefined) return { found: false };
-    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, native);
+    const info = await runResume({ type: "resumeInfo", url: expectedUrl }, opFn);
     return expectedKey && isFoundResume(info) ? withResumeKey(info, expectedKey) : withoutResumeBytes(info);
   };
   const tab = await namedTab(tabId);
@@ -396,7 +495,7 @@ async function popupResumeInfo(tabId: number, expectedUrl?: string): Promise<unk
     if (!verified) return pinned();
   }
   if (topKey) {
-    const info = await runResume({ type: "resumeInfo", url: tab.url }, native);
+    const info = await runResume({ type: "resumeInfo", url: tab.url }, opFn);
     if (isFoundResume(info)) return withResumeKey(info, topKey);
     if (!isMissingResume(info)) return withoutResumeBytes(info);
   }
@@ -526,6 +625,257 @@ const submitStore: SubmitStore | undefined = chrome.storage.session
   : undefined;
 
 export const submitTracker = createSubmitTracker({ store: submitStore });
+
+// Per-tab multi-step flow state persisted in chrome.storage.session so SPA transitions,
+// full-page reloads, and MV3 service worker restarts resume safely within tab and origin bounds.
+export const flowStore = createFlowStore({
+  store: chromeSessionBacking<MultiStepFlowRecord>(FLOW_STORE_KEY),
+});
+
+/** Tunable timings for multi-step transition waits and reload resume debounce (overridden in tests). */
+export const multiStepConfig = {
+  stepWaitMs: DEFAULT_STEP_WAIT_MS,
+  resumeDelayMs: 250,
+};
+
+const inFlightFlowSteps = new Map<number, string>();
+const flowTransitionTimers = new Map<number, ReturnType<typeof setTimeout>>();
+const flowResumeTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearFlowTimers(tabId: number): void {
+  const t = flowTransitionTimers.get(tabId);
+  if (t !== undefined) { clearTimeout(t); flowTransitionTimers.delete(tabId); }
+  const r = flowResumeTimers.get(tabId);
+  if (r !== undefined) { clearTimeout(r); flowResumeTimers.delete(tabId); }
+}
+
+async function broadcastFlowSync(tabId: number, msg: Extract<ToContent, { type: "flowSync" }>): Promise<void> {
+  try {
+    const ids = await frameRegistry.list(tabId);
+    const targets = ids.length > 0 ? ids : [0];
+    await fanOut(
+      targets,
+      frameId => chrome.tabs.sendMessage(tabId, msg satisfies ToContent, { frameId }),
+      (x: unknown): x is { ok: boolean } => ACCEPT.flowSync(x),
+      STILL_FILLING_MS,
+    );
+  } catch { /* sync notice never fails a flow */ }
+}
+
+async function haltMultiStepFlow(
+  tabId: number,
+  flowId: string | undefined,
+  reason: FlowHaltReason,
+  detail?: string,
+  stepCount?: number,
+  maxSteps?: number,
+): Promise<void> {
+  clearFlowTimers(tabId);
+  await flowStore.clear(tabId, flowId);
+  await broadcastFlowSync(tabId, {
+    type: "flowSync",
+    active: false,
+    ...(flowId ? { flowId } : {}),
+    reason,
+    detail: flowHaltMessage(reason, detail),
+    ...(stepCount !== undefined ? { stepCount } : {}),
+    ...(maxSteps !== undefined ? { maxSteps } : {}),
+  });
+}
+
+async function evaluateFlowFrames(tabId: number, flowId: string): Promise<FrameStepEvaluation[]> {
+  try {
+    const r = await toFrames<Omit<FrameStepEvaluation, "frameId">>(
+      { type: "flowEvaluate", flowId },
+      { registered: id => frameRegistry.list(id), tabId, timeoutMs: 5_000 },
+    );
+    return r.answered.map(a => ({ frameId: a.frameId, ...a.reply }));
+  } catch {
+    return [];
+  }
+}
+
+function scheduleFlowTransitionTimeout(tabId: number, flowId: string, lastSignature: string): void {
+  const prev = flowTransitionTimers.get(tabId);
+  if (prev !== undefined) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    flowTransitionTimers.delete(tabId);
+    void (async () => {
+      const live = await flowStore.get(tabId);
+      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
+      const evals = await evaluateFlowFrames(tabId, flowId);
+      const nextSig = combineFrameSignatures(evals);
+      if (nextSig && nextSig !== lastSignature) {
+        const resumed = await flowStore.markRunning(tabId, flowId, nextSig);
+        if (resumed) void runMultiStepStep(tabId, flowId);
+        return;
+      }
+      await haltMultiStepFlow(tabId, flowId, "stagnation", undefined, live.stepCount, live.maxSteps);
+    })().catch(() => undefined);
+  }, multiStepConfig.stepWaitMs);
+  flowTransitionTimers.set(tabId, timer);
+}
+
+function scheduleFlowResume(tabId: number, flowId: string): void {
+  const prev = flowResumeTimers.get(tabId);
+  if (prev !== undefined) clearTimeout(prev);
+  const timer = setTimeout(() => {
+    flowResumeTimers.delete(tabId);
+    void (async () => {
+      const live = await flowStore.get(tabId);
+      if (!live || live.flowId !== flowId || live.state !== "waiting_transition") return;
+      clearFlowTimers(tabId);
+      const running = await flowStore.markRunning(tabId, flowId);
+      if (running) void runMultiStepStep(tabId, flowId);
+    })().catch(() => undefined);
+  }, multiStepConfig.resumeDelayMs);
+  flowResumeTimers.set(tabId, timer);
+}
+
+async function runMultiStepStep(tabId: number, flowId: string): Promise<void> {
+  if (inFlightFlowSteps.get(tabId) === flowId) return;
+  inFlightFlowSteps.set(tabId, flowId);
+  try {
+    const flow = await flowStore.get(tabId);
+    if (!flow || flow.flowId !== flowId) return;
+    if (flow.stepCount >= flow.maxSteps) {
+      await haltMultiStepFlow(tabId, flowId, "max_steps", undefined, flow.stepCount, flow.maxSteps);
+      return;
+    }
+    await broadcastFlowSync(tabId, {
+      type: "flowSync",
+      active: true,
+      flowId,
+      state: "running",
+      stepCount: flow.stepCount,
+      maxSteps: flow.maxSteps,
+    });
+
+    // Coordinate with fillLeases via runTabFill so two fills never run concurrently in one tab.
+    const fillRes = await runTabFill(tabId, { type: "fill" });
+    if ("error" in fillRes) {
+      const msg = fillRes.error === FILL_BUSY
+        ? "Stopped: a fill is already running in this tab."
+        : `Stopped: ${fillRes.error}`;
+      await haltMultiStepFlow(tabId, flowId, "fill_error", msg, flow.stepCount, flow.maxSteps);
+      return;
+    }
+
+    const afterFill = await flowStore.get(tabId);
+    if (!afterFill || afterFill.flowId !== flowId) return;
+
+    const evals = await evaluateFlowFrames(tabId, flowId);
+    const decision = aggregateStepEvaluations(evals, {
+      stepCount: afterFill.stepCount,
+      maxSteps: afterFill.maxSteps,
+    });
+    if (decision.action === "halt") {
+      await haltMultiStepFlow(tabId, flowId, decision.reason, decision.detail, afterFill.stepCount, afterFill.maxSteps);
+      return;
+    }
+
+    // Persist waiting_transition strictly before clicking Next so full-page reloads resume reliably.
+    let waiting: MultiStepFlowRecord | null = null;
+    try {
+      waiting = await flowStore.markWaiting(tabId, flowId, decision.signature, true);
+    } catch {
+      await haltMultiStepFlow(tabId, flowId, "fill_error", "Stopped: could not save multi-step state.", afterFill.stepCount, afterFill.maxSteps);
+      return;
+    }
+    if (!waiting) return;
+
+    await broadcastFlowSync(tabId, {
+      type: "flowSync",
+      active: true,
+      flowId,
+      state: "waiting_transition",
+      stepCount: waiting.stepCount,
+      maxSteps: waiting.maxSteps,
+    });
+    scheduleFlowTransitionTimeout(tabId, flowId, decision.signature);
+
+    const adv = await fanOut(
+      [decision.frameId],
+      frameId => chrome.tabs.sendMessage(tabId, {
+        type: "flowAdvance",
+        flowId,
+        expectedLabel: decision.label,
+        lastSignature: decision.signature,
+        timeoutMs: multiStepConfig.stepWaitMs,
+      } satisfies ToContent, { frameId }),
+      (x: unknown): x is { clicked: boolean; reason?: FlowHaltReason; detail?: string } => ACCEPT.flowAdvance(x),
+      5_000,
+    );
+    if (adv.answered.length > 0 && adv.answered[0]!.reply.clicked === false) {
+      const r = adv.answered[0]!.reply;
+      await haltMultiStepFlow(tabId, flowId, r.reason ?? "no_advance_button", r.detail, waiting.stepCount, waiting.maxSteps);
+    }
+  } finally {
+    if (inFlightFlowSteps.get(tabId) === flowId) inFlightFlowSteps.delete(tabId);
+  }
+}
+
+// Single-use, short-lived grants armed by the toolbar popup when starting `crawlToVani` with
+// `saveSearch: true`. Persisted in chrome.storage.session so a multi-page crawl survives the
+// popup closing or an MV3 worker restart, and consumed atomically on batch 0 for the exact
+// `(tabId, pageOrigin)`.
+const SAVE_SEARCH_GRANTS_KEY = "vani.saveSearchGrants";
+const SAVE_SEARCH_GRANT_TTL_MS = 15 * 60 * 1000;
+const MAX_SAVE_SEARCH_GRANTS = 32;
+
+interface SaveSearchGrant {
+  origin: string;
+  expires: number;
+}
+
+const saveSearchGrantStore = createSessionMapStore<SaveSearchGrant>({
+  store: chromeSessionBacking<SaveSearchGrant>(SAVE_SEARCH_GRANTS_KEY),
+  maxEntries: MAX_SAVE_SEARCH_GRANTS,
+  sanitize: raw => {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return null;
+    const r = raw as Record<string, unknown>;
+    if (typeof r.origin !== "string" || !r.origin.startsWith("https://")) return null;
+    if (typeof r.expires !== "number" || !Number.isFinite(r.expires) || r.expires <= Date.now()) return null;
+    return { origin: r.origin, expires: r.expires };
+  },
+  sortKey: e => e.expires,
+});
+
+async function armSaveSearchGrant(tabId: number, origin: string): Promise<void> {
+  const key = String(tabId);
+  const expires = Date.now() + SAVE_SEARCH_GRANT_TTL_MS;
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    live[key] = { origin, expires };
+    await io.write(live);
+  });
+}
+
+async function consumeSaveSearchGrant(tabId: number, origin: string): Promise<boolean> {
+  const key = String(tabId);
+  return saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    const entry = live[key];
+    if (!entry || entry.origin !== origin || entry.expires <= Date.now()) return false;
+    delete live[key];
+    await io.write(live);
+    return true;
+  });
+}
+
+async function clearSaveSearchGrant(tabId?: number): Promise<void> {
+  if (tabId === undefined) {
+    await saveSearchGrantStore.clear();
+    return;
+  }
+  const key = String(tabId);
+  await saveSearchGrantStore.withLock(async io => {
+    const live = await io.read();
+    if (!(key in live)) return;
+    delete live[key];
+    await io.write(live);
+  });
+}
 
 interface SubmitWaiter {
   onLoading(): void;
@@ -725,6 +1075,38 @@ async function runTabSubmit(tabId: number): Promise<{ sent: boolean; code?: stri
         : "The last submit was not confirmed, so it will not be clicked again.",
     };
   }
+  // Read-only, bounded tab-wide readiness gate before dispatching any submitPage click across frames.
+  // Fails closed if any frame reports missed fields, visible validation banners, or fails to reply.
+  try {
+    const tabAudit = await auditTab(tabId, {
+      registered: id => frameRegistry.list(id),
+      timeoutMs: AUDIT_TAB_TIMEOUT_MS,
+    });
+    if (!tabAudit.ready) {
+      const timedOut = tabAudit.failed.some(f => /no answer in/.test(f.error));
+      void emitBackgroundSubmitReport(
+        tabId,
+        { outcome: "blocked", gate: "audit" },
+        timedOut ? "timeout" : "done",
+        undefined,
+        undefined,
+        tabAudit.failed.length > 0 ? [FRAME_NO_ANSWER_ROW] : [],
+      );
+      return {
+        sent: false,
+        code: "audit",
+        detail: tabAudit.reason ?? "The page did not pass the tab-wide readiness check.",
+      };
+    }
+  } catch (e) {
+    void emitBackgroundSubmitReport(tabId, { outcome: "blocked", gate: "audit" }, "threw");
+    return {
+      sent: false,
+      code: "audit",
+      detail: e instanceof Error ? e.message : String(e),
+    };
+  }
+
   // Register a waiter before fanning out so a fast redirect completing during toFrames still wakes us.
   // Require a post-submit "loading" event before "complete" marks the redirect finished.
   let sawLoading = false;
@@ -1032,7 +1414,7 @@ async function probeFillLease(tabId: number, lease: FillLeaseRecord): Promise<vo
  * not known, only the frame. The frame's host is the browser-reported URL the frame registry kept for it (matched to
  * the frame by position, and only when the registry holds a URL for every listed frame), else the tab's own URL.
  */
-async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = []): Promise<void> {
+async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["failed"], timedOut: readonly number[] = [], attemptId?: string): Promise<void> {
   try {
     if (failed.length === 0) return;
     const timedOutSet = new Set(timedOut);
@@ -1057,7 +1439,7 @@ async function reportSilentFrames(tabId: number, failed: FanOut<FillReply>["fail
       const host = frameHosts.get(f.frameId) || tabHost;
       if (!host) continue;
       const topHost = tabHost || host;
-      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost);
+      const report = bgReport("frames", timedOutSet.has(f.frameId) || /no answer in/.test(f.error) ? "timeout" : "done", [FRAME_NO_ANSWER_ROW], host, topHost, undefined, attemptId);
       if (report !== null) await sendFillReport(report, host, topHost, held);
     }
   } catch { /* a report is never worth failing a fill */ }
@@ -1152,7 +1534,7 @@ async function dispatchFill(tabId: number, fillId: string, msg: FillMessage, tim
     // `r.busy` (FILL_BUSY) and `r.timedOut` stay leased until fillSettled, frameReady, navigation, or a liveness probe clears them.
     await fillLeases.settleMany(tabId, [...r.answered.map(a => a.frameId), ...r.gone, ...r.transportFailed, ...r.replyFailed], fillId);
     await recordFillFormFrames(tabId, r, gens);
-    void reportSilentFrames(tabId, r.failed, r.timedOut);
+    void reportSilentFrames(tabId, r.failed, r.timedOut, fillId);
     await noticeNoFields(tabId, r);
     return r;
   } catch (e) {
@@ -1174,6 +1556,8 @@ async function runTabFill(tabId: number, msg: FillMessage, timeoutMs?: number, r
     if (!claimed.ok) return { error: FILL_BUSY };
   }
   const { fillId } = claimed;
+  const tabOrigin = await namedTab(tabId).then(t => originOfURL(t?.url), () => undefined);
+  setTabAttemptId(tabId, fillId, tabOrigin ?? undefined);
   try {
     return await dispatchFill(tabId, fillId, msg, timeoutMs, reopenFrame);
   } catch (e) {
@@ -1234,6 +1618,9 @@ async function askTopToShow(tabId: number): Promise<boolean> {
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // Clear an unconfirmed submit lock when the applicant navigates to a different posting.
   if (typeof info.url === "string" && info.url !== "") {
+    const prevAttempt = tabAttemptIds.get(tabId);
+    const nextOrigin = originOfURL(info.url);
+    if (prevAttempt?.origin && nextOrigin && prevAttempt.origin !== nextOrigin) tabAttemptIds.delete(tabId);
     const nextKey = postingKey(info.url);
     void submitTracker.get(tabId).then(rec => {
       const recKey = rec?.appKey ?? (rec ? postingKey(rec.tabURL ?? rec.url) : null);
@@ -1243,6 +1630,23 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
       return undefined;
     }, () => undefined);
     void tabJobResolver.invalidate(tabId, info.url);
+    const nextFlowOrigin = originOfUrl(info.url);
+    if (nextFlowOrigin) {
+      void flowStore.clearIfOriginMismatch(tabId, nextFlowOrigin).then(cleared => {
+        if (cleared) {
+          clearFlowTimers(tabId);
+          void broadcastFlowSync(tabId, {
+            type: "flowSync",
+            active: false,
+            flowId: cleared.flowId,
+            reason: "origin_changed",
+            detail: flowHaltMessage("origin_changed"),
+            stepCount: cleared.stepCount,
+            maxSteps: cleared.maxSteps,
+          });
+        }
+      }, () => undefined);
+    }
   }
   // A top-level navigation ends every document the tab's frames were registered for; the new page registers its own.
   if (info.status === "loading") {
@@ -1274,11 +1678,16 @@ chrome.tabs.onRemoved.addListener(tabId => {
   const waiter = pendingSubmitWaiters.get(tabId);
   if (waiter) { pendingSubmitWaiters.delete(tabId); waiter.onRemoved(); }
   noFieldsTabs.delete(tabId);
+  tabAttemptIds.delete(tabId);
   void applied.dismiss(tabId);
   void frameRegistry.forget(tabId);
   void deferredBoot.forget(tabId);
   void submitTracker.clear(tabId);
   void clearTabJobContext(tabId);
+  void clearSaveSearchGrant(tabId);
+  clearFlowTimers(tabId);
+  inFlightFlowSteps.delete(tabId);
+  void flowStore.clear(tabId);
 });
 
 /**
@@ -1473,6 +1882,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     }
     case "clearLocal": {
       await clearLocal(msg.includeVault === true ? { includeVault: true } : undefined);
+      await Promise.resolve(browserAttachments.clear()).catch(() => undefined);
       await Promise.resolve(chrome.storage?.local?.remove("vaniContactsCopied")).catch(() => undefined);
       return { ok: true };
     }
@@ -1529,8 +1939,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
+      const pageOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      const activeSecrets = credentialSecrets(await credentials.hydrateActiveSecrets(pageOrigin));
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
-      const r = await draft(safe.question, safe.job,
+      const scrubbedDraft = hasSecrets ? scrub(safe, [], activeSecrets) : safe;
+      const r = await draft(scrubbedDraft.question, scrubbedDraft.job,
         typeof msg.maxWords === "number" ? msg.maxWords : undefined,
         typeof msg.attempt === "number" ? msg.attempt : 0,
         held,
@@ -1542,6 +1956,9 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
+      const pageOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      const activeSecrets = credentialSecrets(await credentials.hydrateActiveSecrets(pageOrigin));
+      const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
         try {
@@ -1554,11 +1971,12 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           return { error: `${msg.kind === "draft" ? "Draft" : "Suggest"} cancelled: could not read your Jarvis contacts (${loadedContacts.note}).`, code: "unavailable" };
         }
         const idents = bankIdentifyingWords(held, loadedContacts.contacts);
-        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents);
+        const scrubbed = scrubJobStartIdentifying(msg.kind, msg.request, idents, hasSecrets ? activeSecrets : undefined);
         if (!scrubbed.ok) return { error: scrubbed.error, code: scrubbed.code };
         return native({ op: "jobStart", kind: msg.kind, request: scrubbed.request }, NATIVE_OP_BUDGET_MS.jobStart);
       }
-      return native({ op: "jobStart", kind: msg.kind, request: sanitizeJobStartPayload(msg.kind, msg.request) }, NATIVE_OP_BUDGET_MS.jobStart);
+      const sanitized = sanitizeJobStartPayload(msg.kind, msg.request);
+      return native({ op: "jobStart", kind: msg.kind, request: hasSecrets && msg.kind !== "resumeJob" ? scrub(sanitized, [], activeSecrets) : sanitized }, NATIVE_OP_BUDGET_MS.jobStart);
     }
     case "jobPoll":
       if (typeof msg.job !== "string" || msg.job.length === 0 || msg.job.length > 64) return { error: "bad job id", code: "bad_request" };
@@ -1650,6 +2068,120 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credCheck":
+      try {
+        return await credentials.checkOrigin(ctx.origin);
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credStatus":
+      return { ok: true, credentials: await credentials.status() };
+    case "credListOrigins":
+      try {
+        const items = await credentials.listSummaries();
+        return { ok: true, origins: items.map(item => item.origin), items };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credUnlock":
+      try {
+        await credentials.unlock(msg.passphrase);
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credLock":
+      try {
+        await credentials.lock();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credReset":
+      try {
+        await credentials.reset();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credMigrate":
+      try {
+        const result = await credentials.migrate(msg.passphrase);
+        return { ok: true, ...result, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    case "credGet": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const cred = await credentials.get(origin);
+        return cred ? { found: true, ...cred } : { found: false };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credPut": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const saved = await credentials.put(origin, msg.username, msg.password);
+        return { ok: true, ...saved };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "credDelete": {
+      const origin = credentialOrigin(ctx, msg as { origin?: string });
+      if (!origin) return { error: "credential origin could not be determined", code: "bad_request" };
+      try {
+        const deleted = await credentials.delete(origin);
+        return { ok: true, ...deleted };
+      } catch (e) {
+        return credErrorReply(e);
+      }
+    }
+    case "exportDiagnosticBundle": {
+      const tab = ctx.tabId !== undefined
+        ? await namedTab(ctx.tabId)
+        : (await chrome.tabs.query({ active: true, currentWindow: true }))[0];
+      let host = "";
+      try {
+        const u = new URL(tab?.url ?? "");
+        if (u.protocol === "http:" || u.protocol === "https:") host = u.hostname.toLowerCase();
+      } catch { /* refused below */ }
+      if (!tab?.id || !host) return { error: "No active web tab to capture.", code: "bad_request" };
+      // Fresh read from the Mac app BEFORE touching any frame DOM.
+      const snap = await loadSnapshot({ fresh: true });
+      if (!snap.native) return { error: "Connect Vani Apply (Mac app) to export a diagnostic bundle.", code: "offline" };
+      const pages = await frameRegistry.pages(tab.id).catch(() => [] as string[]);
+      const hosts = new Set([host]);
+      for (const p of pages) { try { const h = new URL(p).hostname.toLowerCase(); if (h) hosts.add(h); } catch { /* ignore */ } }
+      for (const h of hosts) if (hostDisabled(snap.bank, h)) return { error: `Diagnostic capture is disabled for ${h}.`, code: "disabled" };
+
+      const cap = await toFrames<Record<string, unknown>>(
+        { type: "captureDiagnostic" },
+        { registered: id => frameRegistry.list(id), tabId: tab.id, frameId: 0, timeoutMs: 10_000 },
+      );
+      const ans = cap.answered[0]?.reply;
+      if (!ans || typeof ans.html !== "string" || !Array.isArray(ans.inventory)) {
+        return { error: (typeof ans?.error === "string" && ans.error) || cap.failed[0]?.error || "Could not capture page.", code: "capture" };
+      }
+      let chunks: string[];
+      try { chunks = chunkDiagnosticPayload(JSON.stringify(ans)); } catch (e) {
+        return { error: e instanceof Error ? e.message : String(e), code: "too_large" };
+      }
+      const uploadId = `diag_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+      for (let i = 0; i < chunks.length; i++) {
+        const ack = await native({ op: "diagnosticBundleChunk", uploadId, chunkIndex: i, chunkCount: chunks.length, chunk: chunks[i] }, NATIVE_OP_BUDGET_MS.default);
+        if (!ack || typeof ack !== "object" || ("error" in ack && ack.error)) {
+          const rec = ack as { error?: unknown; code?: unknown } | null;
+          return { error: typeof rec?.error === "string" ? rec.error : "Chunk upload failed.", code: typeof rec?.code === "string" ? rec.code : "native" };
+        }
+      }
+      return native({ op: "diagnosticBundleFinish", uploadId, chunkCount: chunks.length }, NATIVE_OP_BUDGET_MS.diagnosticBundle);
+
+    }
     case "bootContent": {
       if (ctx.tabId === undefined || ctx.frameId === undefined) return { error: "not from a frame", code: "bad_request" };
       if (ctx.hosts !== null) {
@@ -1689,13 +2221,53 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           void checkPostRedirectConfirm(ctx.tabId, pending.attemptId).catch(() => undefined);
         }
       }
+      // Resume an active multi-step flow after a full-page reload or cross-frame wizard step.
+      const activeFlow = await flowStore.get(ctx.tabId);
+      if (activeFlow) {
+        const topOrigin = ctx.frameId === 0 ? ctx.origin : (originOfUrl(ctx.tabURL) ?? ctx.origin);
+        if (topOrigin && topOrigin !== activeFlow.origin) {
+          void haltMultiStepFlow(ctx.tabId, activeFlow.flowId, "origin_changed", undefined, activeFlow.stepCount, activeFlow.maxSteps);
+        } else if (activeFlow.state === "waiting_transition") {
+          scheduleFlowResume(ctx.tabId, activeFlow.flowId);
+        }
+      }
       return { ok: true };
     }
     case "frames": {
       const tabId = ctx.tabId;
       return { frames: tabId === undefined ? [] : await frameRegistry.list(tabId) };
     }
-    case "ingestJobs":
+    case "armSaveSearch": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      let tabId = ctx.tabId;
+      let tabUrl: string | undefined;
+      if (tabId === undefined) {
+        const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+        tabId = tab?.id;
+        tabUrl = tab?.url;
+      } else {
+        try { tabUrl = (await chrome.tabs.get(tabId)).url; } catch { /* tab may not exist */ }
+      }
+      if (tabId === undefined || !Number.isSafeInteger(tabId) || tabId < 0) return { error: "no active tab", code: "bad_request" };
+      let origin = msg.origin;
+      if (origin === undefined && typeof tabUrl === "string") {
+        try {
+          const u = new URL(tabUrl);
+          if (u.protocol === "https:") origin = u.origin;
+        } catch { /* refused below */ }
+      }
+      if (origin === undefined || !origin.startsWith("https://")) {
+        return { error: "saveSearch requires an https page origin", code: "bad_request" };
+      }
+      await armSaveSearchGrant(tabId, origin);
+      return { ok: true };
+    }
+    case "ingestJobs": {
+      if ((typeof VANI_STORE_BUILD === "boolean" && VANI_STORE_BUILD)) return { error: "Job scraping is not part of this build.", code: "unavailable" };
+      if (ctx.kind === "topFrame" && msg.saveSearch) {
+        const granted = ctx.tabId !== undefined && ctx.origin !== null && await consumeSaveSearchGrant(ctx.tabId, ctx.origin);
+        if (!granted) return { error: "saveSearch from a page requires popup authorization", code: "bad_request" };
+      }
       // Only the contract's fields go to the host, whatever else the message carried.
       return ingested(await native({
         op: "jobsIngest",
@@ -1706,32 +2278,31 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
           ...(j.posted === undefined ? {} : { posted: j.posted }),
         })),
       }, NATIVE_OP_BUDGET_MS.jobsIngest));
+    }
     case "coverGet":
     case "coverInfo":
     case "coverOpen": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const call = budgeted(native, msg.type === "coverGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await runCover({ type: msg.type, url }, nativeOp);
+      const opFn = await attachmentOp(msg.type === "coverGet" ? msg.budgetMs : undefined);
+      const r = await runCover({ type: msg.type, url }, opFn);
       if (msg.type === "coverGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && coverKey(ctx.tabURL)) {
-        return runCover({ type: "coverGet", url: ctx.tabURL }, nativeOp);
+        return runCover({ type: "coverGet", url: ctx.tabURL }, opFn);
       }
       return r;
     }
     case "resumeRecent":
       // The newest binding's name and date for the page's offer; the page names no job, and no bytes are in the reply.
-      return runResume({ type: "resumeRecent" }, native);
+      return runResume({ type: "resumeRecent" }, await attachmentOp());
     case "resumeLegacyInfo": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      return withoutResumeBytes(await legacyResumeInfo(url, native));
+      return withoutResumeBytes(await legacyResumeInfo(url, await attachmentOp()));
     }
     case "resumeUseLegacy": {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
-      const nativeOp = (op: object): Promise<unknown> => native(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await reuseLegacyResume(url, nativeOp);
+      const r = await reuseLegacyResume(url, await attachmentOp());
       // PDF bytes go only to a page content script so it can attach immediately; the popup never receives the file.
       return isPageKind(ctx.kind) ? r : withoutResumeBytes(r);
     }
@@ -1746,12 +2317,11 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       const url = pageURL(ctx, msg);
       if (url === undefined) return { error: "no page URL", code: "bad_request" };
       // A Fill's resumeGet carries the time the Fill has left: its legacy-key lookup and the tab's lookup below draw on the same budget.
-      const call = budgeted(native, msg.type === "resumeGet" ? msg.budgetMs : undefined);
-      const nativeOp = (op: object): Promise<unknown> => call(op, NATIVE_OP_BUDGET_MS.default);
-      const r = await runResume({ ...msg, url }, nativeOp);
+      const opFn = await attachmentOp(msg.type === "resumeGet" ? msg.budgetMs : undefined);
+      const r = await runResume({ ...msg, url }, opFn);
       // A form in a frame has a URL of its own; the resume may be bound to the page around it (as for appliedSignal).
       if (msg.type === "resumeGet" && ctx.kind === "subframe" && ctx.tabURL && (r as { found?: unknown } | null)?.found === false && resumeKey(ctx.tabURL)) {
-        return runResume({ type: "resumeGet", url: ctx.tabURL }, nativeOp);
+        return runResume({ type: "resumeGet", url: ctx.tabURL }, opFn);
       }
       return r;
     }
@@ -1761,7 +2331,7 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // pinned to one job: its URL is only a claim that popupResumeInfo checks against the live tab before probing
       // frames. With no tab id the popup still names the page, which is how the row worked before frames were recorded.
       if (ctx.tabId !== undefined) return popupResumeInfo(ctx.tabId, ctx.kind === "extensionTab" ? msg.url : undefined);
-      return runResume({ type: "resumeInfo", url: msg.url }, native);
+      return runResume({ type: "resumeInfo", url: msg.url }, await attachmentOp());
     }
     case "resumePreview": {
       // A content script is its own frame. A key or tab id it sends is ignored, so it cannot name
@@ -1799,13 +2369,35 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       // The meaning check's calls are this background's to report: a page-supplied ms.similar is dropped, and a fill
       // report with timing takes the calls its frame made during it (simcache.ts withSimilarCalls).
       const key = frameKey(ctx);
-      const report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
+      let report = withSimilarCalls(checked, key !== null && checked.trigger === "fill" && checked.ms ? similarTimings.take(key, checked.ms.total) : []);
       const hosts = ctx.hosts;
       if (hosts === null) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
       const [own, tabHost] = hosts;
       if (own === undefined) return { error: "fill report refused: the page's host could not be determined", code: "bad_request" };
+      if (report.v === 2) {
+        const { attemptId: _pageAttempt, ...restReport } = report;
+        const attemptId = getTabAttemptId(ctx.tabId);
+        let frameTopology = report.frameTopology;
+        if (report.trigger === "fill" && ctx.tabId !== undefined) {
+          try {
+            const [ids, pages] = await Promise.all([frameRegistry.list(ctx.tabId), frameRegistry.pages(ctx.tabId)]);
+            const frames = Math.max(1, ids.length);
+            const topOrigin = originOfURL(ctx.tabURL) ?? ctx.origin;
+            let crossOrigin = 0;
+            if (topOrigin && ids.length === pages.length) {
+              for (const p of pages) { const o = originOfURL(p); if (o && o !== topOrigin) crossOrigin++; }
+            }
+            frameTopology = { frames, crossOrigin, shadowRoots: frameTopology?.shadowRoots ?? 0 };
+          } catch { /* keep page shadowRoots */ }
+        }
+        const enriched = validateFillReport({ ...restReport, ...(attemptId ? { attemptId } : {}), ...(frameTopology ? { frameTopology } : {}) });
+        if (enriched !== null) report = enriched;
+      }
       await sendFillReport(report, own, tabHost ?? own);
       return { ok: true };
+    }
+    case "exportFillReports": {
+      return exportFillReportsJsonl();
     }
     case "fillHeartbeat": {
       const tabId = ctx.tabId;
@@ -1898,6 +2490,55 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       );
       return { ok };
     }
+    case "flowStart": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false, error: "no tab" };
+      const origin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (!origin) return { ok: false, error: "no origin" };
+      clearFlowTimers(tabId);
+      const rec = await flowStore.start({
+        tabId,
+        origin,
+        portalId: msg.portalId,
+        maxSteps: msg.maxSteps,
+      });
+      if (!rec) return { ok: false, error: "could not start multi-step flow" };
+      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
+      return { ok: true, flow: rec };
+    }
+    case "flowStop": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false, error: "no tab" };
+      const existing = await flowStore.get(tabId);
+      await haltMultiStepFlow(tabId, msg.flowId ?? existing?.flowId, "user_stopped", undefined, existing?.stepCount, existing?.maxSteps);
+      return { ok: true };
+    }
+    case "flowStatus": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { flow: null };
+      const rec = await flowStore.get(tabId);
+      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (!rec || (topOrigin && rec.origin !== topOrigin)) return { flow: null };
+      return { flow: rec };
+    }
+    case "flowStepChanged": {
+      const tabId = ctx.tabId;
+      if (tabId === undefined) return { ok: false };
+      const rec = await flowStore.get(tabId);
+      if (!rec || rec.state !== "waiting_transition") return { ok: false };
+      if (msg.flowId && rec.flowId !== msg.flowId) return { ok: false };
+      const topOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      if (topOrigin && rec.origin !== topOrigin) {
+        await haltMultiStepFlow(tabId, rec.flowId, "origin_changed", undefined, rec.stepCount, rec.maxSteps);
+        return { ok: false };
+      }
+      if (msg.stepSignature === rec.lastStepSignature) return { ok: false };
+      clearFlowTimers(tabId);
+      const running = await flowStore.markRunning(tabId, rec.flowId, msg.stepSignature);
+      if (!running) return { ok: false };
+      void runMultiStepStep(tabId, rec.flowId).catch(() => undefined);
+      return { ok: true };
+    }
     case "attachResume": {
       // Only a content script sends this (sender policy), and it acts for its own tab: never the active one,
       // which may be a different page by the time this runs.
@@ -1927,9 +2568,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return reply;
     }
     default:
-      // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
-      return { error: UNKNOWN_MESSAGE };
+      // Compile-time exhaustiveness check: fails typechecking if any ToBackground["type"] case is missing.
+      return assertNever(msg);
   }
+}
+
+function assertNever(x: never): { error: string } {
+  void x;
+  return { error: UNKNOWN_MESSAGE };
 }
 
 chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
@@ -1958,3 +2604,13 @@ chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {
 chrome.commands.onCommand.addListener(command => {
   if (command === "fill-form") void fillActiveTab().catch(() => undefined);
 });
+
+// Keep dynamically registered content-boot.js scripts in sync with browser-granted custom origins.
+const syncCustomHostScripts = (): void => {
+  void reconcileDynamicHostScripts().catch(() => undefined);
+};
+syncCustomHostScripts();
+chrome.runtime.onStartup?.addListener(syncCustomHostScripts);
+chrome.runtime.onInstalled?.addListener(syncCustomHostScripts);
+chrome.permissions?.onRemoved?.addListener(syncCustomHostScripts);
+chrome.permissions?.onAdded?.addListener(syncCustomHostScripts);

@@ -24,9 +24,13 @@ type recInfo struct {
 	urls []string
 	// last is the record's last event time (clockEvidence).
 	last time.Time
-	// reqs are the record's requisition ids (requisitionIDs): what a record
-	// under another ATS must share with it to be the same job.
-	reqs []string
+	// reqs are the record's classified requisition ids (classifyRequisitions):
+	// what a record under another ATS must share or not conflict with to be
+	// the same job.
+	reqs classifiedRequisitions
+	// board is the canonical job-board name (boardOfPosting); "" for employer
+	// records.
+	board string
 	// dupOf is the survivor key when status is Duplicate, else "".
 	dupOf posting.Key
 	// sourceHost is Posting.SourceHost for scraped Page postings.
@@ -36,11 +40,21 @@ type recInfo struct {
 	countries []string
 }
 
-// ledgerIndex is the ledger as reconcile reads it at the start of a board:
-// every key in order, and the company|title|location tuples it dedupes on.
-// It is built from one l.All() and then kept current from the keys each
-// board wrote, so a run of B boards reads the ledger once instead of B times
-// and hashes each record's tuple once instead of once per board.
+// deferredSlice records the pre-refresh sorted-slice state for a key whose
+// lookup maps have already been updated live during a board listing, so
+// ledgerIndex.refresh can still apply one O(N + M log M) pass to keys and
+// events between boards without losing the pre-board timestamp.
+type deferredSlice struct {
+	isNew   bool      // true when the key was absent from keys before this board
+	oldLast time.Time // pre-board LastEvent present in events (zero when none)
+}
+
+// ledgerIndex indexes the ledger for reconcile: every key in order, sorted
+// event timestamps for clockEvidence, and lookup maps for deduplication and
+// reparenting. It is built from one l.All() and kept current across boards:
+// lookup maps (info, ats, weak, byURL, dupChildren) update immediately after
+// each successful write via touching, while the sorted keys and events slices
+// update in one batched O(N + M log M) refresh between boards.
 type ledgerIndex struct {
 	keys []posting.Key // sorted, as l.All() returns them
 	info map[posting.Key]recInfo
@@ -50,7 +64,10 @@ type ledgerIndex struct {
 	byURL map[string][]posting.Key
 	// dupChildren: survivor key -> Duplicate records whose duplicate_of names it, sorted.
 	dupChildren map[posting.Key][]posting.Key
-	// touched holds the keys written since the index was last refreshed.
+	// pending holds keys whose lookup maps were updated live since the last
+	// refresh and whose keys/events slice changes are deferred until refresh.
+	pending map[posting.Key]deferredSlice
+	// touched holds keys marked for refresh without a prior live map update.
 	touched map[posting.Key]bool
 	// events is every record's last event time (zero ones left out), sorted:
 	// the history a clock is judged against (clockEvidence). Kept current like
@@ -60,7 +77,8 @@ type ledgerIndex struct {
 }
 
 func infoOf(r ledger.Record) recInfo {
-	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: requisitionIDs(r.Key, r.Posting), sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
+	_, board := boardOfPosting(r.Key, r.Posting.SourceHost)
+	in := recInfo{status: r.Status, weak: weakKey(r.Key), firstSeen: r.FirstSeen, urls: urlKeys(r.Posting), last: r.LastEvent, reqs: classifyRequisitions(r.Key, r.Posting), board: board, sourceHost: r.Posting.SourceHost, countries: postingCountries(r.Posting)}
 	if r.Status == posting.Duplicate {
 		in.dupOf = posting.Key(r.Annotations[DuplicateOfKey])
 	}
@@ -77,7 +95,7 @@ func buildIndex(l ledger.Ledger) *ledgerIndex {
 	x := &ledgerIndex{
 		keys: make([]posting.Key, 0, len(all)), info: make(map[posting.Key]recInfo, len(all)),
 		ats: map[posting.Key][]posting.Key{}, weak: map[posting.Key][]posting.Key{}, byURL: map[string][]posting.Key{},
-		dupChildren: map[posting.Key][]posting.Key{}, touched: map[posting.Key]bool{},
+		dupChildren: map[posting.Key][]posting.Key{}, pending: map[posting.Key]deferredSlice{}, touched: map[posting.Key]bool{},
 	}
 	for _, r := range all { // sorted by key, so each tuple list is built sorted
 		x.keys = append(x.keys, r.Key)
@@ -140,37 +158,57 @@ func dropKey[K comparable](m map[K][]posting.Key, id K, k posting.Key) {
 	}
 }
 
-// refresh re-reads every key written since the last refresh, so the index
-// again equals a fresh scan of the ledger. The keys and event times it adds
-// and drops are applied to the sorted slices in one merge each, not one
-// slices.Insert/Delete per key: a board that touches M of N records costs
-// O(N + M log M) here, not O(M·N).
+// applyKey updates the lookup maps (info, byURL, ats, weak, dupChildren) for k
+// from the ledger's folded record while deferring the sorted-slice updates for
+// keys and events to refresh. On the first live update to k since the last
+// refresh, it records whether k is new or what LastEvent timestamp currently
+// sits in x.events so repeated intra-board writes to k never lose the pre-board
+// slice state.
+func (x *ledgerIndex) applyKey(l ledger.Ledger, k posting.Key) {
+	r, ok := l.Get(k)
+	if !ok {
+		return // the write failed and the ledger never had it
+	}
+	old, had := x.info[k]
+	if _, queued := x.pending[k]; !queued {
+		if had {
+			x.pending[k] = deferredSlice{oldLast: old.last}
+		} else {
+			x.pending[k] = deferredSlice{isNew: true}
+		}
+	}
+	if had {
+		x.remove(k)
+	}
+	x.add(k, infoOf(r))
+}
+
+// refresh flushes deferred sorted-slice updates (and any keys marked in
+// touched without a prior live update) so the index again equals a fresh scan
+// of the ledger. The keys and event times it adds and drops are applied to the
+// sorted slices in one merge each, not one slices.Insert/Delete per key: a
+// board that touches M of N records costs O(N + M log M) here, not O(M·N).
 func (x *ledgerIndex) refresh(l ledger.Ledger) {
-	if len(x.touched) == 0 {
+	for k := range x.touched {
+		x.applyKey(l, k)
+	}
+	clear(x.touched)
+	if len(x.pending) == 0 {
 		return
 	}
 	var newKeys []posting.Key
 	var dropEvents, addEvents []time.Time
-	for k := range x.touched {
-		r, ok := l.Get(k)
-		if !ok {
-			continue // the write failed and the ledger never had it
-		}
-		if old, had := x.info[k]; had {
-			x.remove(k)
-			if !old.last.IsZero() {
-				dropEvents = append(dropEvents, old.last)
-			}
-		} else {
+	for k, d := range x.pending {
+		if d.isNew {
 			newKeys = append(newKeys, k)
+		} else if !d.oldLast.IsZero() {
+			dropEvents = append(dropEvents, d.oldLast)
 		}
-		in := infoOf(r)
-		x.add(k, in)
-		if !in.last.IsZero() {
+		if in, ok := x.info[k]; ok && !in.last.IsZero() {
 			addEvents = append(addEvents, in.last)
 		}
 	}
-	clear(x.touched)
+	clear(x.pending)
 	x.events = dropSorted(x.events, dropEvents, time.Time.Compare)
 	x.events = mergeSorted(x.events, addEvents, time.Time.Compare)
 	x.keys = mergeSorted(x.keys, newKeys, cmp.Compare[posting.Key])
@@ -259,26 +297,32 @@ func insertSorted(ks []posting.Key, k posting.Key) []posting.Key {
 	return slices.Insert(ks, i, k)
 }
 
-// touching notes every key written through it, so the index can refresh
-// exactly those.
+// touching updates ledgerIndex lookup maps immediately after every successful
+// write while queuing deferred sorted-slice updates for the next board refresh.
 type touching struct {
 	ledger.Ledger
-	touched map[posting.Key]bool
+	idx *ledgerIndex
 }
 
 func (t touching) Append(ctx context.Context, e ledger.Event) error {
-	t.touched[e.Key] = true
-	return t.Ledger.Append(ctx, e)
+	if err := t.Ledger.Append(ctx, e); err != nil {
+		return err
+	}
+	t.idx.applyKey(t.Ledger, e.Key)
+	return nil
 }
 
-// AppendBatch marks every key touched before delegating, so a batch refreshes
-// the index exactly as the same events appended one by one would. Embedding's
-// promoted AppendBatch would skip the touch and leave the index stale.
+// AppendBatch updates the index maps for every event in evs once the underlying
+// batch succeeds, matching sequential Append calls. Embedding's promoted
+// AppendBatch would skip the update and leave the index stale.
 func (t touching) AppendBatch(ctx context.Context, evs []ledger.Event) error {
-	for _, e := range evs {
-		t.touched[e.Key] = true
+	if err := t.Ledger.AppendBatch(ctx, evs); err != nil {
+		return err
 	}
-	return t.Ledger.AppendBatch(ctx, evs)
+	for _, e := range evs {
+		t.idx.applyKey(t.Ledger, e.Key)
+	}
+	return nil
 }
 
 // Reconciler reconciles the boards of one run against one ledger, indexing
@@ -304,11 +348,20 @@ type Reconciler struct {
 	// revived Digested job-board duplicate onto an open Digested employer twin
 	// before direct retargeting (reviveDuplicate).
 	carryOver func(copy, survivor posting.Key) bool
+	// reanchor, when set, is called after a board's ledger group commits and
+	// fsyncs for each posting whose stored fields updated while its triage stood
+	// (keepAcrossEdit, rendered, refreshFields, re-dated, and triage-preserving
+	// reappeared). It receives the posting key with its prior and updated
+	// posting structs.
+	reanchor func(key posting.Key, old, cur posting.Posting)
 	// live tunes the mass-absence rule (liveness.go); zero is the defaults.
 	live Liveness
 	// reopen, when set, applies pending reopens as full listings show their
 	// postings again.
 	reopen *SightingReopen
+	// dropped, when set, tracks dropped-posting absence across clean full
+	// board listings in a bounded sidecar index without writing ledger events.
+	dropped *DroppedLiveness
 }
 
 // ReopenOnSighting has Reconcile apply the pending reopens in s when a full
@@ -316,6 +369,11 @@ type Reconciler struct {
 // out for PendingReopenExpiry. A partial listing applies and clears nothing.
 // The caller saves s.Pending when s.Changed().
 func (r *Reconciler) ReopenOnSighting(s *SightingReopen) { r.reopen = s }
+
+// TrackDroppedLiveness has Reconcile record dropped-posting absence during
+// clean full board listings and clear re-sighted dropped keys in d. A partial
+// listing updates nothing. The caller saves d when d.Changed().
+func (r *Reconciler) TrackDroppedLiveness(d *DroppedLiveness) { r.dropped = d }
 
 // Protect sets the records Reconcile never demotes to Duplicate once they
 // exist: markWeakTwins, markURLTwins and markCrossTwins skip them, and
@@ -340,6 +398,11 @@ func (r *Reconciler) CanCarryOver(f func(copy, survivor posting.Key) bool) { r.c
 // Digested employer twin (reviveDuplicate). When unset or returning false,
 // revival keeps the copy open as Digested fail-closed.
 func (r *Reconciler) CarryOver(f func(copy, survivor posting.Key) bool) { r.carryOver = f }
+
+// Reanchor sets the callback Reconcile invokes after a board's ledger group
+// commits and fsyncs without error, for each posting whose stored fields
+// updated while its ledger triage stood.
+func (r *Reconciler) Reanchor(f func(key posting.Key, old, cur posting.Posting)) { r.reanchor = f }
 
 func (r *Reconciler) survivorPolicy() survivorPolicy {
 	return survivorPolicy{

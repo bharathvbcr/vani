@@ -124,7 +124,13 @@ final class JobsModel {
     var actionError: String?
     private(set) var actionUserError: UserFacingError?
     @ObservationIgnored var actionRetry: (@MainActor () async -> Void)?
-    @ObservationIgnored var feedback: FeedbackCoordinator?
+    @ObservationIgnored var feedback: FeedbackCoordinator? {
+        didSet {
+            retriage.feedback = feedback
+            batch.feedback = feedback
+            cover.feedback = feedback
+        }
+    }
     /// An export is being written.
     private(set) var exporting = false
     /// The workbook the last export wrote and what it holds, shown as an alert.

@@ -99,7 +99,7 @@ struct InsightsPanel: View {
                 }
                 .foregroundStyle(.secondary)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
+                AccessibleSpinner("Loading insights").frame(maxWidth: .infinity, minHeight: 120)
             }
         }
         .padding(.horizontal, 12)
@@ -718,7 +718,7 @@ private struct PayBars: View {
             } else {
                 Chart(salary.buckets) { b in
                     BarMark(x: .value("Pay", b.label), y: .value("Roles", b.n))
-                        .foregroundStyle(Color.teal)
+                        .foregroundStyle(SemanticTone.info.foreground)
                 }
                 .accessibilityLabel("Pay: " + salary.buckets.map { "\($0.label) \($0.n)" }.joined(separator: ", "))
             }
@@ -751,7 +751,7 @@ private struct KeywordBars: View {
                 return BarRow(
                     id: $0.term,
                     label: $0.term,
-                    segments: [($0.n, isTarget ? Color.green : Color.secondary.opacity(0.5))],
+                    segments: [($0.n, isTarget ? SemanticTone.healthy.foreground : Color.secondary.opacity(0.5))],
                     badge: isTarget ? "Target" : nil,
                     accessibilityDetail: isTarget ? "in target summary" : nil
                 )
@@ -773,7 +773,7 @@ private struct CompanyBars: View {
                 BarRow(
                     id: $0.company,
                     label: $0.company,
-                    segments: [($0.strong, Color.green), ($0.n - $0.strong, Color.secondary.opacity(0.4))],
+                    segments: [($0.strong, SemanticTone.healthy.foreground), ($0.n - $0.strong, Color.secondary.opacity(0.4))],
                     detailText: "\($0.strong) strong",
                     accessibilityDetail: "\($0.strong) strong \($0.strong == 1 ? "fit" : "fits")"
                 )
@@ -842,16 +842,21 @@ private struct WhereBars: View {
 
 // MARK: - Shared tints
 
+/// Semantic tone for a role_fit option value ("none" for no reading).
+func fitTone(code: String) -> SemanticTone {
+    switch code {
+    case "strong_fit": .healthy
+    case "partial_fit": .info
+    case "adjacent": .accent
+    case "mismatch_seniority": .warning
+    case "mismatch_domain": .neutral
+    default: .neutral
+    }
+}
+
 /// Tint for a role_fit option value ("none" for no reading).
 func fitColor(code: String) -> Color {
-    switch code {
-    case "strong_fit": .green
-    case "partial_fit": .teal
-    case "adjacent": .blue
-    case "mismatch_seniority": .orange
-    case "mismatch_domain": .gray
-    default: .secondary
-    }
+    fitTone(code: code).foreground
 }
 
 private func fitColor(label: String) -> Color {

@@ -306,13 +306,130 @@ func TestRenderMarkdownSliceWithNothingToMeasureIsNA(t *testing.T) {
 // A live rework turn can outlast the browser's default waits (25 s for the Review preview, 60 s
 // for the /autofill post), so the runner is told the turn budget; replay runs keep the defaults.
 func TestEvalRunnerArgsCarryTheLiveTurnBudget(t *testing.T) {
-	live := evalRunnerArgs("fx", "live", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 150*time.Second)
+	live := evalRunnerArgs("fx", "live", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, false, 150*time.Second)
 	i := slices.Index(live, "--rework-turn-ms")
 	if i < 0 || i+1 >= len(live) || live[i+1] != "150000" {
 		t.Fatalf("live args = %v, want --rework-turn-ms 150000", live)
 	}
-	replay := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, 0)
+	replay := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, false, 0)
 	if slices.Contains(replay, "--rework-turn-ms") {
 		t.Fatalf("replay args = %v, want no turn budget", replay)
+	}
+	withScenarios := evalRunnerArgs("fx", "replay", "out", "http://127.0.0.1:1/similar", "http://127.0.0.1:1/autofill", "", false, true, 0)
+	si := slices.Index(withScenarios, "--with-scenarios")
+	if si < 0 || si+1 >= len(withScenarios) || withScenarios[si+1] != "true" {
+		t.Fatalf("withScenarios args = %v, want --with-scenarios true", withScenarios)
+	}
+}
+
+func TestRunWithScenariosGatingAndMarkdown(t *testing.T) {
+	t.Setenv("CI", "")
+	t.Setenv("GITHUB_ACTIONS", "")
+	payloadsDir, fixturesDir := writeMinimalEvalFixture(t)
+
+	// Without scenarios.json referenced in index.json, --with-scenarios fails the gate.
+	err := run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--with-scenarios",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+	})
+	if err == nil || !strings.Contains(err.Error(), "scenarios required") {
+		t.Fatalf("expected missing scenarios gate failure, got %v", err)
+	}
+
+	// Write a failing scenarios.json and reference it in index.json -> gate must fail.
+	writeJSON := func(path string, v any) {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeJSON(filepath.Join(payloadsDir, "index.json"), eval.PayloadIndex{
+		Version:       1,
+		Mode:          eval.ModeReplay,
+		Portals:       []eval.PayloadIndexEntry{{Portal: "workday", PayloadFile: "workday.json", LabelsFile: "workday.labels.json"}},
+		ScenariosFile: "scenarios.json",
+	})
+	writeJSON(filepath.Join(payloadsDir, "scenarios.json"), eval.ScenarioReport{
+		Version:   1,
+		Total:     1,
+		Passed:    0,
+		Failed:    1,
+		AllPassed: false,
+		Scenarios: []eval.ScenarioResult{
+			{
+				ID:     "rerender-persistence",
+				Name:   "Re-render persistence",
+				Host:   "spa.acme-careers.invalid",
+				Passed: false,
+				Checks: []eval.ScenarioCheck{
+					{Name: "values_persisted_after_rerender", Passed: false, Detail: "firstName reset to empty"},
+				},
+			},
+		},
+	})
+	err = run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--with-scenarios",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+	})
+	if err == nil || !strings.Contains(err.Error(), "scenario=rerender-persistence failed") {
+		t.Fatalf("expected scenario failure gate error, got %v", err)
+	}
+
+	// Passing scenarios.json with widget breakdown -> gate passes and renders markdown sections.
+	writeJSON(filepath.Join(payloadsDir, "scenarios.json"), eval.ScenarioReport{
+		Version:   1,
+		Total:     1,
+		Passed:    1,
+		Failed:    0,
+		AllPassed: true,
+		Scenarios: []eval.ScenarioResult{
+			{
+				ID:     "unknown-career-site",
+				Name:   "Unknown site",
+				Host:   "careers.northstar-labs.invalid",
+				Passed: true,
+				Checks: []eval.ScenarioCheck{{Name: "custom_combobox_filled", Passed: true}},
+			},
+		},
+		WidgetBreakdown: map[string]eval.WidgetMetrics{
+			"combobox": {Fillable: 1, Correct: 1, Accuracy: 1.0},
+		},
+	})
+	mdPath := filepath.Join(t.TempDir(), "summary.md")
+	err = run([]string{
+		"--payloads", payloadsDir,
+		"--fixtures", fixturesDir,
+		"--with-scenarios",
+		"--min-det-recall", "0.30",
+		"--min-portal-det-recall", "0.30",
+		"--min-file-attach-recall", "0",
+		"--min-complex-widget-accuracy", "0",
+		"--summary-md", mdPath,
+	})
+	if err != nil {
+		t.Fatalf("expected passing scenarios run, got %v", err)
+	}
+	mdRaw, err := os.ReadFile(mdPath)
+	if err != nil {
+		t.Fatalf("read summary: %v", err)
+	}
+	md := string(mdRaw)
+	for _, want := range []string{"### Stateful Scenarios", "unknown-career-site", "### Complex Widget Breakdown", "| combobox | 1 | 1 | 1.00 |"} {
+		if !strings.Contains(md, want) {
+			t.Errorf("summary markdown missing %q:\n%s", want, md)
+		}
 	}
 }

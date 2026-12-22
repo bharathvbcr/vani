@@ -13,7 +13,7 @@ struct DoctorSection: View {
     var body: some View {
         @Bindable var doctor = doctor
         Panel(title: "Pipeline doctor") {
-            Text("Opus reads the last 30 runs' records and logs for boards that read nothing without failing, and a sample of 40 dropped postings for drops made for the wrong reason. It only reports: no posting, rule or board changes.")
+            Text("The language model reads the last 30 runs' records and logs for boards that read nothing without failing, and a sample of 40 dropped postings for drops made for the wrong reason. It only reports: no posting, rule or board changes.")
                 .font(.callout).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             phaseView
@@ -23,7 +23,7 @@ struct DoctorSection: View {
                          ? "The newest report could not be read, so the one below may be out of date: \(err)"
                          : "The newest report could not be read: \(err)")
                 } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 .font(.callout).textSelection(.enabled)
             }
@@ -58,15 +58,16 @@ struct DoctorSection: View {
             }
         case .estimating:
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("Reading the run history and pricing a review…")
+                InlineLoadingStatus("Reading the run history and pricing a review…", secondary: false)
                 Spacer()
                 Button("Cancel") { doctor.cancel() }
             }
         case let .running(cancelling):
             HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(cancelling ? "Stopping…" : "Opus is reading the boards and drops. This can take up to 20 minutes.")
+                InlineLoadingStatus(
+                    cancelling ? "Stopping…" : "The language model is reading the boards and drops. This can take up to 20 minutes.",
+                    secondary: false
+                )
                 Spacer()
                 Button("Stop", role: .destructive) { doctor.cancel() }.disabled(cancelling)
             }
@@ -97,9 +98,10 @@ private struct DoctorNote: View {
     let dismiss: () -> Void
 
     var body: some View {
+        let semanticTone = doctorTone(tone)
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: tone == .problem ? "exclamationmark.octagon.fill" : tone == .watch ? "pause.circle.fill" : "checkmark.circle.fill")
-                .foregroundStyle(doctorColor(tone))
+                .semanticForeground(semanticTone)
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).fontWeight(.semibold)
                 Text(verbatim: message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
@@ -110,7 +112,7 @@ private struct DoctorNote: View {
             Button("Dismiss", action: dismiss).buttonStyle(.link)
         }
         .padding(10)
-        .background(doctorColor(tone).opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+        .semanticSurface(semanticTone, in: RoundedRectangle(cornerRadius: 8))
     }
 }
 
@@ -124,7 +126,7 @@ private struct DoctorHeadline: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
                 Image(systemName: report.complete ? "stethoscope" : "exclamationmark.triangle.fill")
-                    .foregroundStyle(report.complete ? Color.secondary : Color.orange)
+                    .foregroundStyle(report.complete ? Color.secondary : Color.warning)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(DoctorPresentation.headline(report)).fontWeight(.medium)
                     Text("Report of \(report.at.formatted(date: .abbreviated, time: .shortened)) by \(report.model)")
@@ -143,7 +145,7 @@ private struct DoctorHeadline: View {
                 }
             }
             ForEach(DoctorPresentation.gaps(report), id: \.self) { gap in
-                Text(verbatim: gap).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                Text(verbatim: gap).font(.callout).foregroundStyle(.problem).textSelection(.enabled)
             }
         }
     }
@@ -169,7 +171,7 @@ struct DoctorConfirmSheet: View {
         ) {
             ForEach(DoctorPresentation.warnings(plan), id: \.self) { w in
                 Label { Text(w).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
             }
             Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
@@ -194,7 +196,7 @@ struct DoctorConfirmSheet: View {
                 HStack {
                     Text("Spend at most")
                     TextField("Budget", value: $doctor.budget, format: .currency(code: "USD").locale(Locale(identifier: "en_US")))
-                        .frame(width: 100).monospacedDigit()
+                        .scaledNumericFieldWidth(100).monospacedDigit()
                         .accessibilityIdentifier("pipeline.doctor.budget")
                     Stepper("Adjust maximum budget", value: $doctor.budget, in: 0.25...DoctorClient.maxBudgetUSD, step: 0.25)
                         .labelsHidden()
@@ -204,7 +206,7 @@ struct DoctorConfirmSheet: View {
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if let blocker {
-                Text(blocker).foregroundStyle(plan.nothingToAsk ? Color.secondary : Color.red).fixedSize(horizontal: false, vertical: true)
+                Text(blocker).foregroundStyle(plan.nothingToAsk ? Color.secondary : Color.problem).fixedSize(horizontal: false, vertical: true)
             }
         } primaryAction: {
             Button("Run Review") { doctor.confirm() }
@@ -250,7 +252,7 @@ struct DoctorReportBody: View {
         VStack(alignment: .leading, spacing: 18) {
             ForEach(DoctorPresentation.gaps(report), id: \.self) { gap in
                 Label { Text(verbatim: gap).textSelection(.enabled) } icon: {
-                    Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red)
+                    Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.problem)
                 }
             }
             boards
@@ -272,7 +274,7 @@ struct DoctorReportBody: View {
             }
             if !report.boardsNotExamined.isEmpty {
                 Text(verbatim: "Not examined: \(report.boardsNotExamined.joined(separator: ", "))")
-                    .font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    .font(.callout).foregroundStyle(.problem).textSelection(.enabled)
             }
             DoctorPatterns(patterns: report.boards.patterns)
             if let raw = report.boards.rawReply { DoctorRaw(raw: raw) }
@@ -289,7 +291,7 @@ struct DoctorReportBody: View {
                 DoctorDropRow(finding: f, sampled: report.sampled(f.key))
             }
             if !report.dropsNotExamined.isEmpty {
-                Text("Not examined: \(count(report.dropsNotExamined.count, "sampled drop")).").font(.callout).foregroundStyle(.red)
+                Text("Not examined: \(count(report.dropsNotExamined.count, "sampled drop")).").font(.callout).foregroundStyle(.problem)
             }
             let missing = report.dropsSent.filter(\.bodyMissing).count
             if missing > 0 {
@@ -312,10 +314,10 @@ struct DoctorReportBody: View {
             }
             if l.withheld > 0 { Text("\(count(l.withheld, "trouble line")) \(l.withheld == 1 ? "was" : "were") withheld for an identifying word (not sent).") }
             if l.tooLong > 0 { Text("\(count(l.tooLong, "log line")) \(l.tooLong == 1 ? "was" : "were") too long to read.") }
-            if !l.unreadable.isEmpty { Text(verbatim: "Unreadable logs: \(l.unreadable.joined(separator: ", "))").foregroundStyle(.orange) }
+            if !l.unreadable.isEmpty { Text(verbatim: "Unreadable logs: \(l.unreadable.joined(separator: ", "))").foregroundStyle(.warning) }
             if !l.tailOnlyFor.isEmpty { Text("\(count(l.tailOnlyFor.count, "log")) \(l.tailOnlyFor.count == 1 ? "was" : "were") read from their end only.") }
             if !report.runProblems.isEmpty {
-                Text(verbatim: "Unreadable run records: \(report.runProblems.joined(separator: "; "))").foregroundStyle(.orange)
+                Text(verbatim: "Unreadable run records: \(report.runProblems.joined(separator: "; "))").foregroundStyle(.warning)
             }
         }
         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -425,21 +427,32 @@ private struct DoctorRaw: View {
 
 private struct DoctorBadge: View {
     let label: String
-    let tone: DoctorPresentation.Tone
+    let tone: SemanticTone
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+
+    init(label: String, tone: SemanticTone) {
+        self.label = label
+        self.tone = tone
+    }
+
+    init(label: String, tone: DoctorPresentation.Tone) {
+        self.label = label
+        self.tone = doctorTone(tone)
+    }
 
     var body: some View {
         Text(label).font(.caption).fontWeight(.semibold)
             .padding(.horizontal, 6).padding(.vertical, 2)
-            .foregroundStyle(doctorColor(tone))
-            .background(doctorColor(tone).opacity(0.15), in: Capsule())
+            .foregroundStyle(tone.foreground(for: colorSchemeContrast))
+            .semanticSurface(tone, in: Capsule())
     }
 }
 
-private func doctorColor(_ t: DoctorPresentation.Tone) -> Color {
+private func doctorTone(_ t: DoctorPresentation.Tone) -> SemanticTone {
     switch t {
-    case .problem: .red
-    case .watch: .orange
-    case .fine: .green
+    case .problem: .problem
+    case .watch: .warning
+    case .fine: .healthy
     }
 }
 

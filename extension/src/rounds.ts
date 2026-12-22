@@ -74,6 +74,8 @@ export interface RoundsDeps<R extends RoundRef, O extends RoundOutcome> {
   pastDeadline?(): boolean;
   /** The refs of a scan the caller already made; round 1 uses them instead of calling scan() again. */
   initial?: R[];
+  /** Optional shared set of already-attempted elements (populated by runRounds and readable by callers such as the post-fill guard). */
+  attempted?: WeakSet<Element>;
   /** Called once per round, after its fill and the wait and rescan that follow it, with how the round went. */
   onRound?(stats: RoundStats): void;
 }
@@ -92,6 +94,12 @@ export interface RoundStats {
   settleMs: number;
   /** How many of this round's fields were filled. */
   filled: number;
+  /** Total fields scanned going into this round. */
+  scanned?: number;
+  /** Untried fields handed to fill() in this round. */
+  untried?: number;
+  /** Whether any outcome reported page mutation in this round. */
+  mutated?: boolean;
   /** Set on the last round only. */
   stop?: RoundStop;
 }
@@ -123,10 +131,12 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
   const budgetMs = limits.budgetMs ?? ROUNDS_BUDGET_MS;
   const quietCapMs = limits.quietCapMs ?? QUIET_CAP_MS;
   const started = deps.now();
-  const attempted = new WeakSet<Element>();
+  const attempted = deps.attempted ?? new WeakSet<Element>();
   const all: O[] = [];
   let todo = deps.initial ?? deps.scan();
+  let scanned = todo.length;
   for (let round = 1; ; round++) {
+    const untried = todo.length;
     const fillStart = deps.now();
     const outcomes = await deps.fill(todo, round);
     const fillMs = Math.max(0, deps.now() - fillStart);
@@ -135,7 +145,7 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     const filled = outcomes.filter(o => o.filled).length;
     const mutated = outcomes.some(o => o.mutated === true);
     let settleMs = 0;
-    const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, stop }); return all; };
+    const end = (stop: RoundStop): O[] => { deps.onRound?.({ round, fillMs, settleMs, filled, scanned, untried, mutated, stop }); return all; };
     // A round that neither filled anything nor mutated the page changed nothing, so nothing new can have appeared.
     if (round >= maxRounds) return end("max_rounds");
     if (filled === 0 && !mutated) return end("quiet");
@@ -145,9 +155,11 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
     await deps.settle(Math.min(quietCapMs, left));
     settleMs = Math.max(0, deps.now() - settleStart);
     if (deps.now() - started >= budgetMs || deps.pastDeadline?.()) return end("budget");
-    todo = untriedRefs(attempted, deps.scan());
+    const rescanned = deps.scan();
+    todo = untriedRefs(attempted, rescanned);
     if (todo.length === 0) return end("nothing_new");
-    deps.onRound?.({ round, fillMs, settleMs, filled });
+    deps.onRound?.({ round, fillMs, settleMs, filled, scanned, untried, mutated });
+    scanned = rescanned.length;
   }
 }
 
@@ -158,6 +170,17 @@ export async function runRounds<R extends RoundRef, O extends RoundOutcome>(deps
  */
 export const MAX_OBSERVED_ROOTS = 64;
 
+/** Filtered visibility and enablement attributes that can reveal or activate conditional fields without DOM insertion. */
+export const VISIBILITY_ATTRS = ["hidden", "disabled", "aria-hidden", "inert", "class", "style"] as const;
+
+/** Default MutationObserverInit for observeRoots: watches childList and filtered visibility/enablement attributes. */
+export const DEFAULT_OBSERVE_INIT: MutationObserverInit = {
+  childList: true,
+  subtree: true,
+  attributes: true,
+  attributeFilter: [...VISIBILITY_ATTRS],
+};
+
 /**
  * One MutationObserver per root (the document and every open shadow root the scan walked): a node
  * added inside a shadow root is not reported to an observer on the document. Returns the function
@@ -167,7 +190,7 @@ export const MAX_OBSERVED_ROOTS = 64;
 export function observeRoots(
   roots: readonly Node[],
   onChange: () => void,
-  init: MutationObserverInit = { childList: true, subtree: true },
+  init: MutationObserverInit = DEFAULT_OBSERVE_INIT,
 ): () => void {
   const started: MutationObserver[] = [];
   const stop = (): void => { for (const o of started.splice(0)) o.disconnect(); };

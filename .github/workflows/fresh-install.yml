@@ -6,25 +6,29 @@
 # .github/workflows/extension-ci.yml; signed app packaging and --ui tests stay local. It calls no model and holds no secret.
 name: fresh-install
 
+# No pull_request trigger here: a job skipped by `if:` reports success, so a standalone PR run could turn a
+# required check green without running. Pull requests reach this through ci-gate.yml (paths: .github/ci-paths.json).
 on:
   push:
     branches: [main]
-  pull_request:
+  workflow_call:
+  schedule:
+    - cron: "0 7 * * *"
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: fresh-install-${{ github.ref }}
-  cancel-in-progress: true
+  group: fresh-install-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   fresh-install:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-latest"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
@@ -52,6 +56,17 @@ jobs:
           GOWORK=off go -C rkb vet ./...
 
       - name: Go gate (root module, decide, rkb)
+        env:
+          VANI_DEDUP_EVAL_SUMMARY: ${{ runner.temp }}/eval-reports/dedup-replay-summary.md
+          VANI_DEDUP_EVAL_JSON: ${{ runner.temp }}/eval-reports/dedup-replay-scorecard.json
+          VANI_SEMANTIC_DEDUP_EVAL_SUMMARY: ${{ runner.temp }}/eval-reports/dedup-semantic-summary.md
+          VANI_SEMANTIC_DEDUP_EVAL_JSON: ${{ runner.temp }}/eval-reports/dedup-semantic-scorecard.json
+          VANI_OFFLINE_EVAL_SUMMARY: ${{ runner.temp }}/eval-reports/offline-harness-summary.md
+          VANI_OFFLINE_EVAL_JSON: ${{ runner.temp }}/eval-reports/offline-harness-scorecard.json
+          VANI_RELEVANCE_EVAL_SUMMARY: ${{ runner.temp }}/eval-reports/digest-relevance-summary.md
+          VANI_RELEVANCE_EVAL_JSON: ${{ runner.temp }}/eval-reports/digest-relevance-scorecard.json
+          VANI_DROPRECALL_EVAL_SUMMARY: ${{ runner.temp }}/eval-reports/drop-recall-summary.md
+          VANI_DROPRECALL_EVAL_JSON: ${{ runner.temp }}/eval-reports/drop-recall-scorecard.json
         run: scripts/test.sh --suite go --fresh
 
       - name: Checks that may skip must run here
@@ -75,3 +90,27 @@ jobs:
           # go test -v prints a test's messages above its --- FAIL line, so show both sides.
           grep -h -B 25 -A 5 -E '^\s*--- FAIL|^panic:' tmp/test-runs/latest/go*.log || true
           tail -n 20 tmp/test-runs/latest/go*.log || true
+
+      - name: Publish Go evaluation summary
+        if: always() && matrix.os == 'ubuntu-latest'
+        run: |
+          for f in \
+            "$RUNNER_TEMP/eval-reports/offline-harness-summary.md" \
+            "$RUNNER_TEMP/eval-reports/digest-relevance-summary.md" \
+            "$RUNNER_TEMP/eval-reports/drop-recall-summary.md" \
+            "$RUNNER_TEMP/eval-reports/dedup-replay-summary.md" \
+            "$RUNNER_TEMP/eval-reports/dedup-semantic-summary.md"; do
+            if [ -f "$f" ]; then
+              cat "$f" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n' >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Upload Go evaluation scorecards
+        if: always() && matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: go-eval-scorecards
+          path: ${{ runner.temp }}/eval-reports/*.json
+          if-no-files-found: ignore
+          retention-days: 14

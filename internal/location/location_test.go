@@ -377,3 +377,122 @@ func TestParseDistributed(t *testing.T) {
 		t.Errorf(`Parse("Hybrid - Distributed", false) = %+v, want Remote=false Places=nil`, hyb)
 	}
 }
+
+func TestParseShareTailCrossCountry(t *testing.T) {
+	cases := []struct {
+		raw       string
+		places    []Place
+		countries []string
+		inUS      bool
+	}{
+		{
+			raw:       "San Francisco / Toronto, Canada",
+			places:    []Place{{Area: "San Francisco"}, {Area: "Toronto", Region: "Canada"}},
+			countries: []string{"United States", "Canada"},
+			inUS:      true,
+		},
+		{
+			raw:       "San Francisco / Canada",
+			places:    []Place{{Area: "San Francisco"}, {Region: "Canada"}},
+			countries: []string{"United States", "Canada"},
+			inUS:      true,
+		},
+		{
+			raw:       "Austin / London, UK",
+			places:    []Place{{Area: "Austin"}, {Area: "London", Region: "UK"}},
+			countries: []string{"United States", "United Kingdom"},
+			inUS:      true,
+		},
+		{
+			raw:       "London / Berlin, Germany",
+			places:    []Place{{Area: "London"}, {Area: "Berlin", Region: "Germany"}},
+			countries: []string{"United Kingdom", "Germany"},
+			inUS:      false,
+		},
+		{
+			raw:       "Germany / Austin, TX",
+			places:    []Place{{Area: "Germany"}, {Area: "Austin", State: "TX"}},
+			countries: []string{"Germany", "United States"},
+			inUS:      true,
+		},
+		{
+			raw:       "India / San Francisco, CA",
+			places:    []Place{{Area: "India"}, {Area: "San Francisco", State: "CA"}},
+			countries: []string{"India", "United States"},
+			inUS:      true,
+		},
+		{
+			raw:       "Germany / Berlin, Germany",
+			places:    []Place{{Area: "Germany"}, {Area: "Berlin", Region: "Germany"}},
+			countries: []string{"Germany"},
+			inUS:      false,
+		},
+		// Same-country controls keep tail sharing.
+		{
+			raw:       "Dallas/Fort Worth, TX",
+			places:    []Place{{Area: "Dallas", State: "TX"}, {Area: "Fort Worth", State: "TX"}},
+			countries: []string{"United States"},
+			inUS:      true,
+		},
+		{
+			raw:       "Toronto/Vancouver, Canada",
+			places:    []Place{{Area: "Toronto", Region: "Canada"}, {Area: "Vancouver", Region: "Canada"}},
+			countries: []string{"Canada"},
+			inUS:      false,
+		},
+		{
+			raw:       "Tbilisi/Kutaisi, Georgia",
+			places:    []Place{{Area: "Tbilisi", Region: "Georgia"}, {Area: "Kutaisi", Region: "Georgia"}},
+			countries: []string{"Georgia"},
+			inUS:      false,
+		},
+		// Ambiguous and unrecognized bare areas continue to inherit the tail.
+		{
+			raw:       "Cambridge / Boston, MA",
+			places:    []Place{{Area: "Cambridge", State: "MA"}, {Area: "Boston", State: "MA"}},
+			countries: []string{"United States"},
+			inUS:      true,
+		},
+		{
+			raw:       "Smallville / Austin, TX",
+			places:    []Place{{Area: "Smallville", State: "TX"}, {Area: "Austin", State: "TX"}},
+			countries: []string{"United States"},
+			inUS:      true,
+		},
+	}
+	for _, c := range cases {
+		got := Parse(c.raw, false)
+		if !reflect.DeepEqual(got.Places, c.places) {
+			t.Errorf("Parse(%q).Places = %+v, want %+v", c.raw, got.Places, c.places)
+		}
+		if gotCountries := Countries(got); !reflect.DeepEqual(gotCountries, c.countries) {
+			t.Errorf("Countries(Parse(%q)) = %v, want %v", c.raw, gotCountries, c.countries)
+		}
+		if gotInUS := InUS(got); gotInUS != c.inUS {
+			t.Errorf("InUS(Parse(%q)) = %v, want %v", c.raw, gotInUS, c.inUS)
+		}
+	}
+}
+
+func TestParseCollidingTrailingStateMultiOffice(t *testing.T) {
+	for _, tc := range []struct {
+		raw    string
+		places []Place
+	}{
+		{"Toronto, San Francisco, CA", []Place{{Area: "Toronto, San Francisco", State: "CA"}}},
+		{"Toronto, ON, San Francisco, CA", []Place{{Area: "Toronto, ON, San Francisco", State: "CA"}}},
+		{"Pune, MH, IN", []Place{{Area: "Pune", Region: "MH, IN"}}},
+		{"Munich, Bavaria, DE", []Place{{Area: "Munich", Region: "Bavaria, DE"}}},
+		{"Halifax, Nova Scotia, CA", []Place{{Area: "Halifax", Region: "Nova Scotia, CA"}}},
+		{"Ontario, CA", []Place{{Area: "Ontario", State: "CA"}}},
+		{"Downtown, San Jose, CA", []Place{{Area: "Downtown, San Jose", State: "CA"}}},
+		{"Berlin, DE, USA", []Place{{Area: "Berlin", State: "DE"}}},
+	} {
+		t.Run(tc.raw, func(t *testing.T) {
+			got := Parse(tc.raw, false)
+			if !reflect.DeepEqual(got.Places, tc.places) {
+				t.Errorf("Parse(%q).Places = %+v, want %+v", tc.raw, got.Places, tc.places)
+			}
+		})
+	}
+}

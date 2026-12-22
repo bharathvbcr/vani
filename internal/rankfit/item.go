@@ -48,12 +48,15 @@ type Item struct {
 	Grade  int
 	Judged bool
 	Signal SignalKind
-	// Source and PSelect are the audit stratum and inclusion probability of a
-	// judgment (Target). Fit post-stratifies sampled items by cell() (Cell if
-	// set, else CellOf(Source)) and normalizes their mean weight to 1.0;
-	// PSelect is still validated at the boundary by checkInclusion.
-	Source  string
-	PSelect float64
+	// Source, PSelect, and DrawPool are the audit stratum, inclusion
+	// probability, and draw-time stratum pool size of a judgment (Target).
+	// Fit post-stratifies sampled items by cell() (Cell if set, else
+	// CellOf(Source)), preferring recorded DrawPool per cell over current
+	// Options.PoolCounts, and normalizes their mean weight to 1.0; PSelect
+	// is still validated at the boundary by checkInclusion.
+	Source   string
+	PSelect  float64
+	DrawPool int `json:"draw_pool,omitempty"`
 	// Cell optionally overrides CellOf(Source) for post-stratification when a
 	// sampled audit label's drop class was renamed after the label was drawn.
 	// Empty falls back to CellOf(Source). Must be empty on unsampled items.
@@ -75,7 +78,7 @@ func (it *Item) cell() string {
 // posting: its Factors hold every part the fit needs, unknown ones included,
 // so the Item is exactly what ScoreWith ranked.
 func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, Cell: t.Cell, Gate: math.NaN(), Fresh: math.NaN()}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, DrawPool: t.DrawPool, Cell: t.Cell, Gate: math.NaN(), Fresh: math.NaN()}
 	index := map[string]int{}
 	for i, n := range PartNames {
 		index[n] = i
@@ -127,7 +130,7 @@ func ItemFrom(key string, r jobinsight.Result, t Target) (Item, error) {
 // reads each known part's as 1.
 func ItemFromScores(key string, s feedback.Scores, base jobinsight.Weights, t Target) (Item, error) {
 	prior := blendOf(base).prior
-	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, Cell: t.Cell}
+	it := Item{Key: key, Grade: t.Grade, Judged: t.Judged, Signal: t.Signal, Source: t.Source, PSelect: t.PSelect, DrawPool: t.DrawPool, Cell: t.Cell}
 	for i, n := range PartNames {
 		v, ok := s.Factors[n]
 		c, hasConf := s.Factors[n+feedback.ConfSuffix]

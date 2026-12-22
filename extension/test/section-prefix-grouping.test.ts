@@ -401,13 +401,154 @@ describe("read-only DOM heuristic grouping on non-Workday portals", () => {
   });
 });
 
-describe("runEntries Workday host restriction", () => {
-  test("makes zero DOM clicks on non-Workday hosts even when Add/Delete buttons and repeated containers exist", async () => {
+describe("heading-based sectionPrefix on non-Workday multi-section forms", () => {
+  test("multi-section non-Workday form sharing Location, Description, From, and To gets distinct sectionPrefix bank keys and zero cross-section green matches", () => {
+    const body = el("body");
+    const form = body.append(el("form"));
+
+    const workSec = form.append(el("section"));
+    workSec.append(el("h2", {}, "Work Experience"));
+    for (let i = 0; i < 2; i++) {
+      const card = workSec.append(el("fieldset", { class: "entry" }));
+      card.append(el("input", { "data-label": "Job Title", name: `work_${i}_title` }));
+      card.append(el("input", { "data-label": "Location", name: `work_${i}_loc` }));
+      card.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: `work_${i}_desc` }));
+      card.append(el("input", { "data-label": "From", "data-kind": "date", name: `work_${i}_from` }));
+      card.append(el("input", { "data-label": "To", "data-kind": "date", name: `work_${i}_to` }));
+    }
+
+    const eduSec = form.append(el("section"));
+    eduSec.append(el("h2", {}, "Education"));
+    for (let i = 0; i < 2; i++) {
+      const card = eduSec.append(el("fieldset", { class: "entry" }));
+      card.append(el("input", { "data-label": "School", name: `edu_${i}_school` }));
+      card.append(el("input", { "data-label": "Location", name: `edu_${i}_loc` }));
+      card.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: `edu_${i}_desc` }));
+      card.append(el("input", { "data-label": "From", "data-kind": "date", name: `edu_${i}_from` }));
+      card.append(el("input", { "data-label": "To", "data-kind": "date", name: `edu_${i}_to` }));
+    }
+
+    const refs = makeRefs(body);
+    const keys = refs.map(r => answerKey(r.info));
+    expect(new Set(keys).size).toBe(20);
+
+    const workLoc1 = refs.find(r => r.info.name === "work_0_loc")!.info;
+    const workDesc1 = refs.find(r => r.info.name === "work_0_desc")!.info;
+    const workFrom1 = refs.find(r => r.info.name === "work_0_from")!.info;
+    const workTo1 = refs.find(r => r.info.name === "work_0_to")!.info;
+    const eduLoc1 = refs.find(r => r.info.name === "edu_0_loc")!.info;
+    const eduDesc1 = refs.find(r => r.info.name === "edu_0_desc")!.info;
+    const eduFrom1 = refs.find(r => r.info.name === "edu_0_from")!.info;
+    const eduTo1 = refs.find(r => r.info.name === "edu_0_to")!.info;
+
+    expect(workLoc1.sectionPrefix).toBe("Work Experience");
+    expect(eduLoc1.sectionPrefix).toBe("Education");
+    expect(answerKey(workLoc1)).toBe("work experience location");
+    expect(answerKey(eduLoc1)).toBe("education location");
+    expect(answerKey(workDesc1)).toBe("work experience description");
+    expect(answerKey(eduDesc1)).toBe("education description");
+    expect(answerKey(workFrom1)).toBe("work experience from");
+    expect(answerKey(eduFrom1)).toBe("education from");
+    expect(answerKey(workTo1)).toBe("work experience to");
+    expect(answerKey(eduTo1)).toBe("education to");
+
+    // Bank contains only Work Experience answers: Education fields must NOT get green matches.
+    const workOnlyBank = bankOf(
+      ans("work experience location", "Austin, TX"),
+      ans("work experience description", "Built distributed systems"),
+      ans("work experience from", "2021-03", { kind: "date" }),
+      ans("work experience to", "2024-05", { kind: "date" }),
+    );
+    expect(matchField(workLoc1, workOnlyBank, "boards.greenhouse.io", NOW)).toMatchObject({ score: 0.9, review: false, value: ["Austin, TX"] });
+    expect(matchField(workDesc1, workOnlyBank, "boards.greenhouse.io", NOW)).toMatchObject({ score: 0.9, review: false, value: ["Built distributed systems"] });
+    expect(matchField(eduLoc1, workOnlyBank, "boards.greenhouse.io", NOW)).toBeNull();
+    expect(matchField(eduDesc1, workOnlyBank, "boards.greenhouse.io", NOW)).toBeNull();
+
+    // Legacy unprefixed answers fall back at yellow review confidence (< CONFIDENT).
+    const legacyBank = bankOf(ans("location", "Denver, CO"), ans("description", "Legacy summary"));
+    const legacyLoc = matchField(workLoc1, legacyBank, "boards.greenhouse.io", NOW);
+    expect(legacyLoc).not.toBeNull();
+    expect(legacyLoc!.review).toBe(true);
+    expect(legacyLoc!.score).toBeLessThan(CONFIDENT);
+  });
+
+  test("infers sectionPrefix from legend, aria-labelledby, aria-label, and preceding h3 in flat forms, capped at 40 chars", () => {
+    const body = el("body");
+    const form = body.append(el("form"));
+
+    // 1. <fieldset><legend>
+    const fs = form.append(el("fieldset"));
+    fs.append(el("legend", {}, "Certifications"));
+    for (let i = 0; i < 2; i++) {
+      const item = fs.append(el("div", { class: "cert-row" }));
+      item.append(el("input", { "data-label": "Name", name: `cert_${i}_name` }));
+      item.append(el("input", { "data-label": "Location", name: `cert_${i}_loc` }));
+    }
+
+    // 2. aria-labelledby
+    const region = form.append(el("div", { role: "region", "aria-labelledby": "lang-hdr" }));
+    region.append(el("h4", { id: "lang-hdr" }, "Languages"));
+    for (let i = 0; i < 2; i++) {
+      const item = region.append(el("div", { class: "lang-row" }));
+      item.append(el("input", { "data-label": "Name", name: `lang_${i}_name` }));
+      item.append(el("input", { "data-label": "Proficiency", name: `lang_${i}_prof` }));
+    }
+
+    // 3. aria-label (over 40 chars -> capped)
+    const longName = "Professional Employment History And Prior Roles In Detail";
+    const ariaSec = form.append(el("div", { "aria-label": longName }));
+    for (let i = 0; i < 2; i++) {
+      const item = ariaSec.append(el("div", { class: "role-row" }));
+      item.append(el("input", { "data-label": "Location", name: `role_${i}_loc` }));
+      item.append(el("input", { "data-label": "Description", name: `role_${i}_desc` }));
+    }
+
+    // 4. Flat form with preceding <h3> before sibling <fieldset>s
+    form.append(el("h3", {}, "Education"));
+    for (let i = 0; i < 2; i++) {
+      const card = form.append(el("fieldset", { class: "edu-card" }));
+      card.append(el("input", { "data-label": "School", name: `flat_edu_${i}_school` }));
+      card.append(el("input", { "data-label": "Location", name: `flat_edu_${i}_loc` }));
+    }
+
+    const refs = makeRefs(body);
+    expect(refs.find(r => r.info.name === "cert_0_loc")!.info.sectionPrefix).toBe("Certifications");
+    expect(refs.find(r => r.info.name === "lang_0_name")!.info.sectionPrefix).toBe("Languages");
+    const roleLoc = refs.find(r => r.info.name === "role_0_loc")!.info;
+    expect(roleLoc.sectionPrefix!.length).toBeLessThanOrEqual(40);
+    expect(roleLoc.sectionPrefix).toBe(longName.slice(0, 40).trim());
+    expect(refs.find(r => r.info.name === "flat_edu_0_loc")!.info.sectionPrefix).toBe("Education");
+  });
+
+  test("single-entry non-Workday Work Experience and Education sections sharing Location and Description get distinct sectionPrefix keys", () => {
+    const body = el("body");
+    const form = body.append(el("form"));
+    const workSec = form.append(el("section"));
+    workSec.append(el("h2", {}, "Work Experience"));
+    workSec.append(el("input", { "data-label": "Location", name: "w_loc" }));
+    workSec.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: "w_desc" }));
+
+    const eduSec = form.append(el("section"));
+    eduSec.append(el("h2", {}, "Education"));
+    eduSec.append(el("input", { "data-label": "Location", name: "e_loc" }));
+    eduSec.append(el("textarea", { "data-label": "Description", "data-kind": "textarea", name: "e_desc" }));
+
+    const refs = makeRefs(body);
+    expect(refs.map(r => answerKey(r.info))).toEqual([
+      "work experience location",
+      "work experience description",
+      "education location",
+      "education description",
+    ]);
+  });
+});
+
+describe("runEntries host gating", () => {
+  test("makes zero DOM clicks on unclassified non-form hosts and unread job sites even when Add/Delete buttons exist", async () => {
     resetEntries();
-    for (const host of ["boards.greenhouse.io", "jobs.lever.co", "jobs.ashbyhq.com", "careers.example.com"]) {
+    for (const host of ["careers.example.com", "www.glassdoor.com", "www.naukri.com", "127.0.0.1"]) {
       const body = el("body");
       const clicks: string[] = [];
-      // Both Workday-shaped markers and generic repeated fieldsets with Add/Delete buttons
       const sec = addWorkdaySection(body, "Work Experience", ["Job Title", "Company"], 1);
       const addBtn = sec.append(el("button", { "data-automation-id": "add-button" }, "Add"));
       addBtn.onclick = () => clicks.push("add");

@@ -13,7 +13,6 @@ import (
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/eval"
-	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/decide"
@@ -26,9 +25,9 @@ import (
 // testTierModel is the model id the test escalator's tier answers as.
 const testTierModel = "claude-haiku-5-5"
 
-// On the real wiring, an escalated slot's shadow reading names the model the
-// tier asked (llm.triage_model, which may change between runs), and the triage
-// event names the raw text the question was built from.
+// On the real wiring, Stage 1 triage writes the raw text hashes without asking
+// Claude, and Stage 2 escalation backfill records the tier's model
+// (llm.triage_model, which may change between runs) on each escalated slot.
 func TestWiredEscalationRecordsTheTierModelAndTheText(t *testing.T) {
 	for _, model := range []string{"claude-haiku-5-5", "claude-sonnet-5-5"} {
 		t.Run(model, func(t *testing.T) {
@@ -37,18 +36,17 @@ func TestWiredEscalationRecordsTheTierModelAndTheText(t *testing.T) {
 			if err := rig.r.Advance(context.Background(), "gh:acme:1"); err != nil {
 				t.Fatal(err)
 			}
+			if len(*rig.claudeBody) != 0 {
+				t.Fatalf("Stage 1 sent %d Claude request(s), want 0", len(*rig.claudeBody))
+			}
+			rig.w.runEscalateBackfill(context.Background(), rig.r)
 			bodies := *rig.claudeBody
 			if len(bodies) != 1 || requestModel(t, bodies[0]) != model {
 				t.Fatalf("Claude requests: %d", len(bodies))
 			}
-			var triage *ledger.Event
-			for i, e := range rig.l.events {
-				if e.Annotations["triage.role_fit.reading"] != "" {
-					triage = &rig.l.events[i]
-				}
-			}
-			if triage == nil {
-				t.Fatal("no triage event")
+			rec, ok := rig.l.Get("gh:acme:1")
+			if !ok {
+				t.Fatal("missing record")
 			}
 			src := liveEvent("gh:acme:1").Posting
 			want := map[string]string{
@@ -59,12 +57,12 @@ func TestWiredEscalationRecordsTheTierModelAndTheText(t *testing.T) {
 				"triage.location_sha256":         eval.HashText(src.Location),
 			}
 			for k, v := range want {
-				if triage.Annotations[k] != v {
-					t.Errorf("triage event %s = %q, want %q", k, triage.Annotations[k], v)
+				if rec.Annotations[k] != v {
+					t.Errorf("record %s = %q, want %q", k, rec.Annotations[k], v)
 				}
 			}
 			for _, slot := range []string{"sponsorship", "work_mode", "seniority"} {
-				if v, has := triage.Annotations["triage."+slot+".shadow_model"]; has {
+				if v, has := rec.Annotations["triage."+slot+".shadow_model"]; has {
 					t.Errorf("%s was not escalated but names a shadow model %q", slot, v)
 				}
 			}

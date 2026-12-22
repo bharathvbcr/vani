@@ -17,7 +17,7 @@ import { personalShape, personalValueText, personalWording } from "./legal";
 import { mapChoiceFor, reviewHeld } from "./match";
 import { autocompleteKey, normalizeLabel } from "./normalize";
 import {
-  CONTACT_KINDS, camelWords, holdsIdentifying, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, ownNameWording,
+  CONTACT_KINDS, type CredentialSecretInput, camelWords, credentialSecrets, holdsIdentifying, holdsSecret, identifyingWording, identifyingWords, jarvisContactAnswers, leaks, leaksNamed, ownNameWording,
   residenceWording, scrub, scrubPostingLines,
 } from "./privacy";
 export { camelWords, holdsIdentifying, identifyingWording, identifyingWords, ownNameWording, residenceWording };
@@ -27,21 +27,54 @@ import { type Answer, type Bank, CHOICE_KINDS, type FieldInfo, type FieldKind, t
 
 // --- the provider -------------------------------------------------------------------------------------
 
-/** "" is Vani's configured default (autofill.provider in Vani's config). */
-export type Provider = "" | "claude-code" | "antigravity" | "manvi";
-export const PROVIDERS: readonly Provider[] = ["", "claude-code", "antigravity", "manvi"];
+/** "" is Vani's configured autofill route (workflows.autofill_review, else autofill.provider). */
+export type Provider =
+  | ""
+  | "claude-code"
+  | "antigravity"
+  | "manvi"
+  | "anthropic"
+  | "gemini"
+  | "subq"
+  | "openrouter"
+  | "gemini-decision";
+export const PROVIDERS: readonly Provider[] = [
+  "",
+  "claude-code",
+  "antigravity",
+  "manvi",
+  "anthropic",
+  "gemini",
+  "subq",
+  "openrouter",
+  "gemini-decision",
+];
 /** The extension-local preference (chrome.storage.local), not the bank's Settings, which the Mac app validates. */
 export const PROVIDER_KEY = "vaniAutofillProvider";
 
 /** The popup's option text for each choice. */
 export const PROVIDER_OPTIONS: Readonly<Record<Provider, string>> = {
-  "": "Vani's default",
+  "": "Vani's configured autofill route",
   "claude-code": "Claude Code (your Claude login)",
   antigravity: "Antigravity (your Google login)",
   manvi: "Manvi (Vani's configured model, metered)",
+  anthropic: "Claude via Manvi (Anthropic, metered)",
+  gemini: "Gemini via Manvi (Google AI Studio, metered)",
+  subq: "SubQ Snap (dedicated decision model, metered)",
+  openrouter: "Liquid via OpenRouter (dedicated decision model, metered)",
+  "gemini-decision": "Gemini Decision (dedicated decision model, metered)",
 };
 
-const NAMES: Readonly<Record<string, string>> = { "claude-code": "Claude Code", antigravity: "Antigravity", manvi: "Manvi" };
+const NAMES: Readonly<Record<string, string>> = {
+  "claude-code": "Claude Code",
+  antigravity: "Antigravity",
+  manvi: "Manvi",
+  anthropic: "Claude (Manvi)",
+  gemini: "Google AI Studio (Gemini)",
+  subq: "SubQ Snap",
+  openrouter: "Liquid (OpenRouter)",
+  "gemini-decision": "Gemini Decision",
+};
 
 /** A stored preference as a provider; anything else (absent, unknown, not a string) is Vani's default. */
 export function parseProvider(x: unknown): Provider {
@@ -347,6 +380,8 @@ export interface BuildOptions {
   pageKey?: string | null;
   /** Jarvis-stored contact values keyed by Jarvis catalog key; used only for local PII containment and never emitted on the wire. */
   contacts?: Readonly<Record<string, string>>;
+  /** Active credential values used only for local secret scrubbing; never emitted on the wire. */
+  credentials?: readonly CredentialSecretInput[];
 }
 
 /** The largest n in [0, max] for which fits(n) holds, given fits is monotone (true then false). */
@@ -376,6 +411,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const all = Object.values(o.bank.answers ?? {}).filter((a): a is Answer => typeof a === "object" && a !== null);
   trimmed.excludedAnswers += Object.values(o.bank.answers ?? {}).length - all.length;
   const jarvisAnswers = jarvisContactAnswers(o.contacts);
+  const secrets = o.credentials?.length ? credentialSecrets(o.credentials) : undefined;
   // A name or contact detail is looked for inside every other value, question and option, wherever it is saved (bank or Jarvis).
   const idents = identifyingWords([...all, ...jarvisAnswers].filter(a => personalAnswer(a)));
   for (const a of jarvisAnswers) {
@@ -399,10 +435,10 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     if (reviewHeld(a, o.pageKey ?? null)) { trimmed.excludedAnswers++; continue; }
     // A key that names a person or a contact detail would carry it into the request: the answer is left out whole (the provider
     // cannot name it; Fill still fills it by its own match).
-    if (typeof a.key === "string" && leaksNamed(a.key, idents)) { leftOut.add(a.key); continue; }
+    if (typeof a.key === "string" && leaksNamed(a.key, idents, secrets)) { leftOut.add(a.key); continue; }
     const w = wireAnswer(a, personal, idents);
     if (!w) { trimmed.excludedAnswers++; continue; }
-    answers.push(scrub(w, idents));
+    answers.push(scrub(w, idents, secrets));
     local.set(a.key, a.value.filter(v => typeof v === "string" && v.trim() !== ""));
   }
   // Newest first, so trimming drops the oldest answers.
@@ -419,8 +455,8 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   sources.forEach((src, i) => {
     const info = src.info;
     if (fieldExcluded(info, selfId)) { trimmed.excludedFields++; return; }
-    // A question, name attribute or option that holds the person's name or contact detail is not sent at all.
-    if ([info.label, info.name, info.autocomplete, ...(Array.isArray(info.options) ? info.options : [])].some(t => typeof t === "string" && holdsIdentifying(t, idents))) {
+    // A question, name attribute or option that holds the person's name, contact detail, or active credential secret is not sent at all.
+    if ([info.label, info.name, info.autocomplete, ...(Array.isArray(info.options) ? info.options : [])].some(t => typeof t === "string" && (holdsIdentifying(t, idents) || holdsSecret(t, secrets)))) {
       trimmed.excludedFields++;
       omitted++;
       return;
@@ -436,7 +472,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
     const held = src.value.map(v => (typeof v === "string" ? clip(v, MAX_VALUE_CHARS) : v));
     const fillKey = src.filledBy?.key ?? src.match?.answer.key;
     const withheld = personalField(info, held, fillKey, personalKeys, heldValues) || (fillKey !== undefined && leftOut.has(fillKey))
-      || held.some(v => typeof v === "string" && holdsIdentifying(v, idents));
+      || held.some(v => typeof v === "string" && (holdsIdentifying(v, idents) || holdsSecret(v, secrets)));
     const options = single ? ["yes", "no"] : choice ? sendOptions(info.options ?? [], withheld ? [] : held, wanted) : [];
     const value = withheld ? [] : wireValues(held);
     const max = info.maxChars;
@@ -457,7 +493,7 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
       fill,
       ...(autocomplete ? { autocomplete } : {}),
       ...(name ? { name } : {}),
-    }, idents));
+    }, idents, secrets));
     // Every option the page lists, not only those sent: a withheld answer the reply names is matched against these.
     if (choice && !single) localOptions.set(`a${fields.length - 1}`, pageOptions(info.options ?? []));
     at.push(i);
@@ -469,9 +505,9 @@ export function buildAutofillRequest(sources: readonly ReviewSource[], o: BuildO
   const job = scrub({
     company: clip(clean(o.job.company), 200),
     title: clip(clean(o.job.title), 300),
-    description: scrubPostingLines(o.job.description, idents, MAX_DESCRIPTION_CHARS),
+    description: scrubPostingLines(o.job.description, idents, MAX_DESCRIPTION_CHARS, secrets),
     url: pageUrl(o.href),
-  }, idents);
+  }, idents, secrets);
   const make = (nf: number, nb: number): AutofillRequest => ({
     v: 1,
     ...(o.provider ? { provider: o.provider } : {}),

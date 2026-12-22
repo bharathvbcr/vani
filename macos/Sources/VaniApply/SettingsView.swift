@@ -77,7 +77,7 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Vani (Jobs and Claude drafting)") {
+            Section("Vani (Jobs and drafting)") {
                 PathRow(label: "Vani config", path: $draftConfig, bookmark: $draftConfigBookmark, directory: false)
                 PathRow(label: "Vani state folder", path: $draftState, bookmark: $draftStateBookmark, directory: true)
                 Picker("Anthropic account", selection: $draftAccount) {
@@ -94,7 +94,7 @@ struct SettingsView: View {
                             .multilineTextAlignment(.trailing)
                             .monospacedDigit()
                             .textFieldStyle(.roundedBorder)
-                            .frame(width: 72)
+                            .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Freshness half-life, days")
                         Text("days")
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
@@ -134,15 +134,28 @@ struct SettingsView: View {
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
+                let byteCount = collapsedBytes(notes)
+                let notesOverLimit = savedNotes.map { byteCount > $0.maxBytes } ?? false
                 HStack {
                     if let savedNotes {
-                        Text("\(collapsedBytes(notes)) of \(savedNotes.maxBytes) bytes")
-                            .font(.caption).foregroundStyle(collapsedBytes(notes) > savedNotes.maxBytes ? .red : .secondary)
+                        if notesOverLimit {
+                            Label(
+                                "\(byteCount) of \(savedNotes.maxBytes) bytes — over limit by \(byteCount - savedNotes.maxBytes) bytes. Shorten to save.",
+                                systemImage: "exclamationmark.triangle.fill"
+                            )
+                            .font(.caption)
+                            .foregroundStyle(.problem)
+                            .fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            Text("\(byteCount) of \(savedNotes.maxBytes) bytes")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                     Button("Reload", action: loadNotes).disabled(notesBusy)
                     Button("Save", action: saveNotes)
-                        .disabled(notesBusy || savedNotes == nil || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
+                        .disabled(notesBusy || savedNotes == nil || notesOverLimit || notes.trimmingCharacters(in: .whitespacesAndNewlines) == savedNotes?.text)
                 }
                 if let notesProblem {
                     InlineErrorBanner(
@@ -189,10 +202,9 @@ struct SettingsView: View {
                 .disabled(exclusions.saved == nil)
                 HStack {
                     if exclusions.busy {
-                        ProgressView().controlSize(.small)
-                        Text("Saving…").font(.caption).foregroundStyle(.secondary)
+                        InlineLoadingStatus("Saving…", font: .caption)
                     } else if exclusions.unsaved {
-                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.red)
+                        Label("Not saved", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.problem)
                     } else if exclusions.saved != nil {
                         Label("Saved", systemImage: "checkmark.circle").font(.caption).foregroundStyle(.secondary)
                     }
@@ -205,7 +217,7 @@ struct SettingsView: View {
                     }
                 }
                 if let problem = exclusions.problem {
-                    Text(problem).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    InlineErrorBanner(message: problem, announce: false)
                 }
                 Text("Type an entry and press Return; paste several lines to add each. Any case. Each change is saved at once, and Jobs hides the roles it matches; the next run drops them, and removing an entry brings its roles back. Roles you saved, applied to or hid are never dropped. The line under each list says how it matches. `vani prefilter --list` shows what the next run will do. Saved as exclude in the Vani config above.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -218,7 +230,7 @@ struct SettingsView: View {
                     Button("Register again") { model.registerAgent(repair: true) }
                     Button("Open Login Items") { model.openLoginItems() }
                 }
-                Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has Claude draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
+                Text("Suggest in the browser panel sends the page's new free-text questions (labels only) to the decision model, then has the configured language model draft the ones it reads as essays, using the config above. Visa, consent and self-identification questions never reach a model. Safari can only reach Vani through this agent.")
                     .font(.caption).foregroundStyle(.secondary)
             }
 
@@ -278,7 +290,7 @@ struct SettingsView: View {
                     Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
                 }
                 LabeledContent("Disclosure version", value: "2026-12-14.1")
-                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, OpenRouter decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
+                Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -404,12 +416,24 @@ struct SettingsView: View {
                         Button("Add", action: add)
                             .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         if let cap {
-                            Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
-                                .foregroundStyle(entries.count > cap ? .red : .secondary)
+                            if entries.count > cap {
+                                Label(
+                                    "\(entries.count) of \(cap) — over limit by \(entries.count - cap)",
+                                    systemImage: "exclamationmark.triangle.fill"
+                                )
+                                .font(.caption)
+                                .monospacedDigit()
+                                .foregroundStyle(.problem)
+                            } else {
+                                Text("\(entries.count) of \(cap)").font(.caption).monospacedDigit()
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                     }
                     if let refused {
-                        Text(refused).font(.caption).foregroundStyle(.red)
+                        InlineErrorBanner(message: refused) {
+                            self.refused = nil
+                        }
                     }
                     Text(help)
                         .font(.caption)

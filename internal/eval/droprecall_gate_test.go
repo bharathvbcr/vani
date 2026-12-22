@@ -23,9 +23,65 @@ import (
 )
 
 const (
-	goldenFixturePath = "testdata/drop_recall_golden.json"
-	heldOutSplitName  = "d1-vani-jdtriage-2026-10-18"
+	goldenFixturePath         = "testdata/drop_recall_golden.json"
+	heldOutSplitName          = "d1-vani-jdtriage-2026-10-18"
+	dropRecallScorecardSchema = "drop-recall-eval-scorecard.v1"
 )
+
+type dropRecallScorecard struct {
+	Schema         string          `json:"schema"`
+	Passed         bool            `json:"passed"`
+	DropClassCount int             `json:"drop_class_count"`
+	Failures       []string        `json:"failures,omitempty"`
+	DropRecall     eval.DropRecall `json:"drop_recall"`
+}
+
+func formatDropRecallMarkdown(sc dropRecallScorecard) string {
+	var b strings.Builder
+	status := "PASS"
+	if !sc.Passed {
+		status = "FAIL"
+	}
+	dr := sc.DropRecall
+	fmt.Fprintf(&b, "## Drop Recall Replay Evaluation — %s\n\n", status)
+	fmt.Fprintf(&b, "- **Status**: `%s`", dr.Status)
+	if dr.Reason != "" {
+		fmt.Fprintf(&b, " (%s)", dr.Reason)
+	}
+	b.WriteByte('\n')
+	fmt.Fprintf(&b, "- **Drop classes covered**: %d (min 10)\n", sc.DropClassCount)
+	if dr.Missed != nil && dr.MissedYes != nil {
+		fmt.Fprintf(&b, "- **Observed false-drop share**: wanted `%.4f` (posterior median `%.4f`, 95%% CI `[%.4f, %.4f]`), yes-only `%.4f` (posterior median `%.4f`, 95%% CI `[%.4f, %.4f]`)\n",
+			dr.Missed.Observed, dr.Missed.Share, dr.Missed.Lo, dr.Missed.Hi,
+			dr.MissedYes.Observed, dr.MissedYes.Share, dr.MissedYes.Lo, dr.MissedYes.Hi)
+	}
+	fmt.Fprintf(&b, "- **Excluded labels**: moved=%d, out_of_pool=%d, manual=%d, not_audit=%d\n\n",
+		dr.Moved, dr.OutOfPool, dr.Manual, dr.NotAudit)
+
+	b.WriteString("| Cell | Pool | Judged | Wanted Misses (K) | Yes Misses (K) | 95% Upper Bound | Status |\n")
+	b.WriteString("|---|---:|---:|---:|---:|---:|---|\n")
+	for _, c := range dr.Cells {
+		cellStatus := "PASS"
+		if strings.HasPrefix(c.Cell, eval.DroppedPrefix) {
+			if c.Judged < eval.MinRecallCellJudged || c.Wanted.K != 0 || c.Yes.K != 0 {
+				cellStatus = "**FAIL**"
+			}
+			fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | %.4f | %s |\n",
+				c.Cell, c.Pool, c.Judged, c.Wanted.K, c.Yes.K, c.UpperBound, cellStatus)
+		} else {
+			fmt.Fprintf(&b, "| `%s` | %d | %d | %d | %d | — | %s |\n",
+				c.Cell, c.Pool, c.Judged, c.Wanted.K, c.Yes.K, cellStatus)
+		}
+	}
+
+	if len(sc.Failures) > 0 {
+		b.WriteString("\n### Gate Failures\n\n")
+		for _, f := range sc.Failures {
+			fmt.Fprintf(&b, "- %s\n", f)
+		}
+	}
+	return b.String()
+}
 
 type dropRecallFixture struct {
 	SchemaVersion  int                  `json:"schema_version"`
@@ -434,18 +490,21 @@ func TestDropRecallReplayGate(t *testing.T) {
 		}
 
 		dr := eval.BuildDropRecall(auditLabels, members)
+		var gateFailures []string
+		fatalGate := false
 		if dr.Status != eval.RecallEstimated {
-			t.Fatalf("BuildDropRecall status = %q (%s), want %q", dr.Status, dr.Reason, eval.RecallEstimated)
+			fatalGate = true
+			gateFailures = append(gateFailures, fmt.Sprintf("BuildDropRecall status = %q (%s), want %q", dr.Status, dr.Reason, eval.RecallEstimated))
 		}
 		if dr.Missed == nil || dr.MissedYes == nil {
-			t.Fatalf("BuildDropRecall missed shares nil: missed=%v missedYes=%v", dr.Missed, dr.MissedYes)
-		}
-		if dr.Missed.Observed != 0 || dr.MissedYes.Observed != 0 {
-			t.Errorf("observed false-drop share = (wanted=%v, yes=%v), want (0, 0)", dr.Missed.Observed, dr.MissedYes.Observed)
+			fatalGate = true
+			gateFailures = append(gateFailures, fmt.Sprintf("BuildDropRecall missed shares nil: missed=%v missedYes=%v", dr.Missed, dr.MissedYes))
+		} else if dr.Missed.Observed != 0 || dr.MissedYes.Observed != 0 {
+			gateFailures = append(gateFailures, fmt.Sprintf("observed false-drop share = (wanted=%v, yes=%v), want (0, 0)", dr.Missed.Observed, dr.MissedYes.Observed))
 		}
 		if dr.Moved != 0 || dr.OutOfPool != 0 || dr.Manual != 0 || dr.NotAudit != 0 {
-			t.Errorf("unexpected excluded labels: moved=%d outOfPool=%d manual=%d notAudit=%d",
-				dr.Moved, dr.OutOfPool, dr.Manual, dr.NotAudit)
+			gateFailures = append(gateFailures, fmt.Sprintf("unexpected excluded labels: moved=%d outOfPool=%d manual=%d notAudit=%d",
+				dr.Moved, dr.OutOfPool, dr.Manual, dr.NotAudit))
 		}
 
 		dropClassCount := 0
@@ -455,18 +514,57 @@ func TestDropRecallReplayGate(t *testing.T) {
 			}
 			dropClassCount++
 			if c.Judged < eval.MinRecallCellJudged {
-				t.Errorf("drop class %s has %d judged, want >= %d", c.Cell, c.Judged, eval.MinRecallCellJudged)
+				gateFailures = append(gateFailures, fmt.Sprintf("drop class %s has %d judged, want >= %d", c.Cell, c.Judged, eval.MinRecallCellJudged))
 			}
 			if c.Wanted.K != 0 || c.Yes.K != 0 {
-				t.Errorf("drop class %s has false drops: wanted=%d yes=%d", c.Cell, c.Wanted.K, c.Yes.K)
+				gateFailures = append(gateFailures, fmt.Sprintf("drop class %s has false drops: wanted=%d yes=%d", c.Cell, c.Wanted.K, c.Yes.K))
 			}
 			wantUB := 1 - math.Pow(0.05, 1/float64(c.Judged))
 			if math.Abs(c.UpperBound-wantUB) > 1e-12 {
-				t.Errorf("drop class %s UpperBound = %.15f, want %.15f (n=%d)", c.Cell, c.UpperBound, wantUB, c.Judged)
+				gateFailures = append(gateFailures, fmt.Sprintf("drop class %s UpperBound = %.15f, want %.15f (n=%d)", c.Cell, c.UpperBound, wantUB, c.Judged))
 			}
 		}
 		if dropClassCount < 10 {
-			t.Errorf("covered %d drop classes, want at least 10", dropClassCount)
+			gateFailures = append(gateFailures, fmt.Sprintf("covered %d drop classes, want at least 10", dropClassCount))
+		}
+
+		sc := dropRecallScorecard{
+			Schema:         dropRecallScorecardSchema,
+			Passed:         len(gateFailures) == 0,
+			DropClassCount: dropClassCount,
+			Failures:       gateFailures,
+			DropRecall:     dr,
+		}
+		md := formatDropRecallMarkdown(sc)
+		t.Log("\n" + md)
+
+		if summaryPath := os.Getenv("VANI_DROPRECALL_EVAL_SUMMARY"); summaryPath != "" {
+			if err := os.MkdirAll(filepath.Dir(summaryPath), 0o755); err != nil {
+				t.Fatalf("mkdir drop recall summary dir: %v", err)
+			}
+			if err := os.WriteFile(summaryPath, []byte(md), 0o644); err != nil {
+				t.Fatalf("write drop recall summary %s: %v", summaryPath, err)
+			}
+		}
+		if jsonPath := os.Getenv("VANI_DROPRECALL_EVAL_JSON"); jsonPath != "" {
+			rawJSON, err := json.MarshalIndent(sc, "", "  ")
+			if err != nil {
+				t.Fatalf("marshal drop recall scorecard: %v", err)
+			}
+			rawJSON = append(rawJSON, '\n')
+			if err := os.MkdirAll(filepath.Dir(jsonPath), 0o755); err != nil {
+				t.Fatalf("mkdir drop recall scorecard dir: %v", err)
+			}
+			if err := os.WriteFile(jsonPath, rawJSON, 0o644); err != nil {
+				t.Fatalf("write drop recall scorecard %s: %v", jsonPath, err)
+			}
+		}
+
+		if fatalGate {
+			t.Fatalf("drop recall gate failed: %s", strings.Join(gateFailures, "; "))
+		}
+		for _, f := range gateFailures {
+			t.Errorf("%s", f)
 		}
 
 		if again := eval.BuildDropRecall(auditLabels, members); !reflect.DeepEqual(dr, again) {

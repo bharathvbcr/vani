@@ -174,65 +174,132 @@ func TestZeroItemBoardSucceeds(t *testing.T) {
 	}
 }
 
-func TestTotalDriftAcrossPagesFailsTheBoard(t *testing.T) {
+func TestBoundedDriftAndShortfall(t *testing.T) {
 	item := func(n int) string {
 		return fmt.Sprintf(`{"id":"job_%d","title":"Role %d","hosted_url":"https://amcsgroup.hirehive.com/%d","description":{"html":"<p>Body %d</p>"}}`, n, n, n, n)
 	}
-	cases := map[string]map[string]string{
-		"decreasing matches read": {
+	serve := func(pages map[string]string) *srctest.Doer {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, err := url.Parse(r.URL)
+			if err != nil || u.Host != "amcsgroup.hirehive.com" || u.Path != "/api/v2/jobs" {
+				return srctest.Reply{}, false
+			}
+			body, found := pages[u.Query().Get("page")]
+			if !found {
+				return srctest.Reply{}, false
+			}
+			return ok(body), true
+		})
+	}
+	t.Run("1-row count decrease succeeds and holds shortfall", func(t *testing.T) {
+		d := serve(map[string]string{
 			"1": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(1) + `]}`,
 			"2": `{"meta":{"total_items":2,"has_next_page":false},"items":[` + item(2) + `]}`,
-		},
-		"decreasing with more pages": {
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := New(d).List(ctx, board())
+		if err != nil || len(got) != 2 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 2, nil, 1", len(got), err, held)
+		}
+	})
+	t.Run("1-row count decrease with more pages succeeds and holds shortfall", func(t *testing.T) {
+		d := serve(map[string]string{
 			"1": `{"meta":{"total_items":4,"has_next_page":true},"items":[` + item(1) + `]}`,
 			"2": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(2) + `]}`,
 			"3": `{"meta":{"total_items":3,"has_next_page":false},"items":[` + item(3) + `]}`,
-		},
-		"increasing": {
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := New(d).List(ctx, board())
+		if err != nil || len(got) != 3 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 3, nil, 1", len(got), err, held)
+		}
+	})
+	t.Run("1-row count increase succeeds with zero shortfall", func(t *testing.T) {
+		d := serve(map[string]string{
 			"1": `{"meta":{"total_items":2,"has_next_page":true},"items":[` + item(1) + `]}`,
 			"2": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(2) + `]}`,
 			"3": `{"meta":{"total_items":3,"has_next_page":false},"items":[` + item(3) + `]}`,
-		},
-	}
-	for name, pages := range cases {
-		t.Run(name, func(t *testing.T) {
-			d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
-				u, err := url.Parse(r.URL)
-				if err != nil || u.Host != "amcsgroup.hirehive.com" || u.Path != "/api/v2/jobs" {
-					return srctest.Reply{}, false
-				}
-				body, found := pages[u.Query().Get("page")]
-				if !found {
-					return srctest.Reply{}, false
-				}
-				return ok(body), true
-			})
-			got, err := New(d).List(context.Background(), board())
-			if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
-				t.Fatalf("got %v, %v", got, err)
-			}
-			if !strings.Contains(err.Error(), "count changed") {
-				t.Errorf("err %q does not report count change", err)
-			}
-			if len(d.URLs()) != 2 {
-				t.Errorf("%d requests (%v), want 2", len(d.URLs()), d.URLs())
-			}
 		})
-	}
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := New(d).List(ctx, board())
+		if err != nil || len(got) != 3 || held != 0 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 3, nil, 0", len(got), err, held)
+		}
+	})
+	t.Run("empty final page within shortfall succeeds", func(t *testing.T) {
+		d := serve(map[string]string{
+			"1": `{"meta":{"total_items":3,"has_next_page":true},"items":[` + item(1) + `,` + item(2) + `]}`,
+			"2": `{"meta":{"total_items":2,"has_next_page":false},"items":[]}`,
+		})
+		var held int
+		ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, _ string) { held += n })
+		got, err := New(d).List(ctx, board())
+		if err != nil || len(got) != 2 || held != 1 {
+			t.Fatalf("got %d postings, err=%v, held=%d; want 2, nil, 1", len(got), err, held)
+		}
+	})
+	t.Run("count drop past shortfall fails", func(t *testing.T) {
+		d := serve(map[string]string{
+			"1": `{"meta":{"total_items":10,"has_next_page":true},"items":[` + item(1) + `,` + item(2) + `]}`,
+			"2": `{"meta":{"total_items":4,"has_next_page":false},"items":[` + item(3) + `,` + item(4) + `]}`,
+		})
+		got, err := New(d).List(context.Background(), board())
+		if !errors.Is(err, srcutil.ErrPageIncomplete) || got != nil {
+			t.Fatalf("got %v, err=%v; want ErrPageIncomplete", got, err)
+		}
+	})
 }
 
-func TestADuplicateAcrossPagesFailsTheBoard(t *testing.T) {
-	d := srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
-		u, _ := url.Parse(r.URL)
-		item := `{"id":"job_1","title":"Role","hosted_url":"https://amcsgroup.hirehive.com/1","description":{"html":"<p>Body</p>"}}`
-		if u.Query().Get("page") == "1" {
-			return ok(`{"meta":{"total_items":2,"has_next_page":true},"items":[` + item + `]}`), true
-		}
-		return ok(`{"meta":{"total_items":2,"has_next_page":false},"items":[` + item + `]}`), true
+func TestShiftedDuplicateAcrossPages(t *testing.T) {
+	item1 := `{"id":"job_1","title":"Role","hosted_url":"https://amcsgroup.hirehive.com/1","description":{"html":"<p>Body</p>"}}`
+	item2 := `{"id":"job_2","title":"Role 2","hosted_url":"https://amcsgroup.hirehive.com/2","description":{"html":"<p>Body 2</p>"}}`
+	item1Conflict := `{"id":"job_1","title":"Different Role","hosted_url":"https://amcsgroup.hirehive.com/1","description":{"html":"<p>Body</p>"}}`
+
+	makeDoer := func(p1, p2 string) *srctest.Doer {
+		return srctest.NewFunc(func(r srctest.Request) (srctest.Reply, bool) {
+			u, _ := url.Parse(r.URL)
+			if u.Query().Get("page") == "1" {
+				return ok(p1), true
+			}
+			return ok(p2), true
+		})
+	}
+
+	// Without a sink, a repeat cannot be held and still fails.
+	d := makeDoer(
+		`{"meta":{"total_items":2,"has_next_page":true},"items":[`+item1+`]}`,
+		`{"meta":{"total_items":2,"has_next_page":false},"items":[`+item1+`]}`,
+	)
+	if got, err := New(d).List(context.Background(), board()); err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
+		t.Fatalf("no sink: got %v, %v", got, err)
+	}
+
+	// With a sink, an identical shifted duplicate on a zero-growth final page within ApproxShortfall succeeds and is held.
+	var held int
+	var why string
+	ctx := srcutil.WithBadRowSink(context.Background(), func(_ sources.Board, n int, first string) {
+		held += n
+		why = first
 	})
-	got, err := New(d).List(context.Background(), board())
-	if err == nil || got != nil || errors.Is(err, ErrBoardNotFound) {
-		t.Fatalf("got %v, %v", got, err)
+	d = makeDoer(
+		`{"meta":{"total_items":2,"has_next_page":true},"items":[`+item1+`]}`,
+		`{"meta":{"total_items":2,"has_next_page":false},"items":[`+item1+`]}`,
+	)
+	got, err := New(d).List(ctx, board())
+	if err != nil || len(got) != 1 || held != 1 || !strings.Contains(why, "sent twice") {
+		t.Fatalf("with sink: got %d, err=%v, held=%d, why=%q", len(got), err, held, why)
+	}
+
+	// Conflicting payload under the same key fails even with a sink.
+	d = makeDoer(
+		`{"meta":{"total_items":3,"has_next_page":true},"items":[`+item1+`,`+item2+`]}`,
+		`{"meta":{"total_items":3,"has_next_page":false},"items":[`+item1Conflict+`]}`,
+	)
+	if got, err := New(d).List(ctx, board()); err == nil || got != nil || !strings.Contains(err.Error(), "share key") {
+		t.Fatalf("conflicting key: got %v, %v", got, err)
 	}
 }
 

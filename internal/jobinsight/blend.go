@@ -284,7 +284,19 @@ func BlendOf(in Inputs, w Weights) Blend {
 		gate *= f
 	}
 	if mismatch {
-		gate *= min(level, 1-clamp01(w.Mismatch)*fitConf)
+		mismatchFactor := 1 - clamp01(w.Mismatch)*fitConf
+		fitSlotName := "role_fit"
+		if usingDomainFit {
+			fitSlotName = "domain_fit"
+		}
+		if _, calibrated := w.calibrated(fitSlotName, fitSlot); !calibrated && !excluded {
+			if temper := clamp01(w.UncalibratedMismatchTemper); temper > 0 {
+				if corrob := mismatchCorroboration(parts); corrob > 0 {
+					mismatchFactor = 1 - clamp01(w.Mismatch)*fitConf*(1-temper*corrob)
+				}
+			}
+		}
+		gate *= min(level, mismatchFactor)
 	}
 	if excluded {
 		gate *= clamp01(w.ExcludedTitle)
@@ -393,8 +405,53 @@ func (b *Blend) fresh(c Closing, w Weights) (float64, string) {
 			assumed = unknownAgeHalfLives * half
 		}
 		fresh = floor + (1-floor)*math.Exp2(-(float64(max(c.SeenDays, 0))+assumed)/half)
+	case c.UndatedBoard:
+		// Board omits posted dates and neither FirstSeen nor a board FirstCrawl
+		// timestamp is available: apply a conservative undated-board prior
+		// strictly between FreshFloor and day-0 SeenKnown undated-board freshness.
+		fresh = floor + (1-floor)*math.Exp2(-undatedBoardNoSeenHalfLives)
 	}
 	return clamp01(fresh), freshNote
+}
+
+// corroborationWeights are the parts (indexes of BlendOf's parts) that can
+// corroborate a mismatch, with their DefaultWeights shares.
+var corroborationWeights = func() [3]struct {
+	part   int
+	weight float64
+} {
+	d := DefaultWeights()
+	return [3]struct {
+		part   int
+		weight float64
+	}{{1, d.Coverage}, {2, d.Semantic}, {4, d.Title}}
+}()
+
+// mismatchCorroboration returns a bounded [0,1] corroboration score from the
+// known non-fit signals (coverage, semantic similarity, and title signals),
+// weighted by the hand weights (corroborationWeights) and explicitly excluding
+// fit, keyword, employer, and kb_match. The weights are not w's: rankfit fits
+// the shares with the gate held fixed (rankfit.Item.Gate), so the gate must not
+// move with them. At least two independent known signals are required so a
+// single inflated signal cannot soften a mismatch gate.
+func mismatchCorroboration(parts *[7]blendPart) float64 {
+	var wSum, vSum float64
+	var n int
+	for _, c := range corroborationWeights {
+		if parts[c.part].known {
+			wSum += c.weight
+			vSum += c.weight * clamp01(parts[c.part].value)
+			n++
+		}
+	}
+	if n < 2 || !(wSum > 0) {
+		return 0
+	}
+	avg := vSum / wSum
+	if avg <= mismatchCorroborationFloor {
+		return 0
+	}
+	return clamp01((avg - mismatchCorroborationFloor) / (1 - mismatchCorroborationFloor))
 }
 
 // company is the company factor. Saves and applies lift the company's other

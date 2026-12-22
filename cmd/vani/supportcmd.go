@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -51,6 +52,8 @@ var supportExcludedCategories = []string{
 type supportBundleReply struct {
 	Version  int      `json:"version"`
 	Path     string   `json:"path,omitempty"`
+	Dir      string   `json:"dir,omitempty"`
+	Files    []string `json:"files,omitempty"`
 	Bytes    int      `json:"bytes"`
 	Warnings []string `json:"warnings,omitempty"`
 	// Bundle is echoed only when no file was written (--json without --out);
@@ -60,15 +63,16 @@ type supportBundleReply struct {
 
 // supportBundle is the redacted diagnostic archive written by `vani support bundle`.
 type supportBundle struct {
-	Version       int                   `json:"version"`
-	GeneratedAt   string                `json:"generated_at"`
-	Environment   supportEnvInfo        `json:"environment"`
-	Config        supportConfigSection  `json:"config"`
-	Runs          supportRunsSection    `json:"runs"`
-	LatestFailure supportFailureSection `json:"latest_failure"`
-	FillIssues    supportFillSection    `json:"fill_issues"`
-	Redaction     supportRedactionInfo  `json:"redaction"`
-	Excluded      []string              `json:"excluded"`
+	Version           int                       `json:"version"`
+	GeneratedAt       string                    `json:"generated_at"`
+	Environment       supportEnvInfo            `json:"environment"`
+	Config            supportConfigSection      `json:"config"`
+	Runs              supportRunsSection        `json:"runs"`
+	LatestFailure     supportFailureSection     `json:"latest_failure"`
+	FillIssues        supportFillSection        `json:"fill_issues"`
+	DiagnosticCapture *supportDiagnosticSection `json:"diagnostic_capture,omitempty"`
+	Redaction         supportRedactionInfo      `json:"redaction"`
+	Excluded          []string                  `json:"excluded"`
 }
 
 type supportEnvInfo struct {
@@ -162,6 +166,8 @@ func (e *env) cmdSupport(args []string) error {
 func (e *env) cmdSupportBundle(args []string) error {
 	fs := e.newFlags("support bundle")
 	outPath := fs.String("out", "", "write the redacted diagnostic bundle JSON to PATH")
+	outDir := fs.String("out-dir", "", "write the unified diagnostic archive directory to PATH (used with --diagnostic-stdin)")
+	diagStdin := fs.Bool("diagnostic-stdin", false, "read a pre-stripped browser diagnostic payload from stdin, sanitize and screen it, and emit a versioned bundle directory")
 	runsLimit := fs.Int("runs", supportDefaultRuns, fmt.Sprintf("include up to N recent run records (1-%d)", maxRunHistoryScan))
 	asJSON := e.jsonFlag(fs, "one JSON object on stdout")
 	if err := parse(fs, args); err != nil {
@@ -170,8 +176,17 @@ func (e *env) cmdSupportBundle(args []string) error {
 	if *runsLimit < 1 || *runsLimit > maxRunHistoryScan {
 		return usagef("support bundle: --runs must be within 1..%d", maxRunHistoryScan)
 	}
+	if *diagStdin && strings.TrimSpace(*outPath) != "" {
+		return usagef("support bundle: --out cannot be combined with --diagnostic-stdin (use --out-dir)")
+	}
+	if !*diagStdin && strings.TrimSpace(*outDir) != "" {
+		return usagef("support bundle: --out-dir requires --diagnostic-stdin")
+	}
 
 	at := now().UTC()
+	if *diagStdin {
+		return e.runDiagnosticSupportBundle(context.Background(), at, *runsLimit, *outDir, *asJSON)
+	}
 	bundle := e.buildSupportBundle(at, *runsLimit)
 
 	data, err := json.MarshalIndent(bundle, "", "  ")

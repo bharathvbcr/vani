@@ -262,6 +262,9 @@ public enum AgentConstants {
     /// `vani contacts` on one request (the JSON `vani contacts` reads): Safari's sandboxed appex cannot start vani or
     /// Jarvis. Replies (the op's reply JSON, error). Contact values are never logged.
     func contacts(request: Data, reply: @escaping (Data?, String?) -> Void)
+    /// `vani support bundle --diagnostic-stdin --json`: Safari's sandboxed appex cannot start vani.
+    /// Replies (vani's JSON reply, error).
+    func exportDiagnosticBundle(payload: Data, reply: @escaping (Data?, String?) -> Void)
     /// The app bundle this agent runs from (AgentIdentity.bundlePath), whose `vani` it starts.
     func identity(reply: @escaping (String) -> Void)
 }
@@ -361,15 +364,21 @@ public enum JobKind: String, CaseIterable, Sendable {
     /// resume, untailored).
     public var usesModel: Bool { true }
 
-    /// Whether this request reaches Vani's own model. An autofill request that names
-    /// Claude Code or Antigravity runs on that CLI's own login and needs no key or
-    /// account launcher; one that names Manvi, names none (the config decides) or
-    /// cannot be read gets them, as every other job does.
-    public func usesModel(input: Data) -> Bool {
+    /// Whether this request reaches Vani's own model. An autofill request whose effective
+    /// provider (its `"provider"` field, or `defaultAutofillProvider` when absent or empty)
+    /// is `"manvi"` needs Vani's model keys and account launcher; CLI providers
+    /// (`"claude-code"`, `"antigravity"`) run on their own login. Unreadable non-JSON input
+    /// returns `true` conservatively, as every other job kind does.
+    public func usesModel(input: Data, defaultAutofillProvider: String = "claude-code") -> Bool {
         guard self == .autofill else { return usesModel }
-        guard let obj = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any],
-              let provider = obj["provider"] as? String else { return true }
-        return provider != "claude-code" && provider != "antigravity"
+        guard let obj = (try? JSONSerialization.jsonObject(with: input)) as? [String: Any] else { return true }
+        let effective: String
+        if let provider = obj["provider"] as? String, !provider.isEmpty {
+            effective = provider
+        } else {
+            effective = defaultAutofillProvider
+        }
+        return effective == "manvi"
     }
 }
 

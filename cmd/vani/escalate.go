@@ -7,8 +7,9 @@ import (
 	"sync/atomic"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
+	"github.com/bharathvbcr/Vani/internal/egress"
 	"github.com/bharathvbcr/Vani/internal/jobinsight"
 	"github.com/bharathvbcr/Vani/internal/pipeline"
 	"github.com/bharathvbcr/decide"
@@ -21,46 +22,80 @@ import (
 // gives an escalation's disagreement on it, so the two cannot drift.
 const escalateName = jobinsight.ShadowEscalate
 
-// escalateBackend is the escalation tier's backend: the Claude model
-// llm.triage_model (llm.model when empty) behind errorLogged, so its calls,
-// readings and errors land in the run's backend_stats under "escalate" and a
-// dead tier trips the same breaker as any backend.
-//
-// It is built on p, the metered provider the triage fallback already uses, never
-// a second w.provider(): that opens the day's budget ledger again, and two
-// ledgers on one file would each bound only themselves. With one provider the
-// llm daily_usd cap bounds every LLM token this run spends. It returns nil when
-// decide.escalate is off.
-func (w *wired) escalateBackend(p llm.Provider) (decide.Backend, error) {
+// escalateRouter builds the escalation tier's *decide.Router through the
+// central factory. When p is non-nil it routes to the metered LLM provider
+// (never opening a second budget ledger); callers may also supply a secondary
+// decision model via escalateProfile. It returns nil when decide.escalate is off.
+func (w *wired) escalateRouter(ctx context.Context, p llm.Provider, d egress.Doer) (*decide.Router, error) {
 	if !w.cfg.Decide.EscalateEnabled() {
 		return nil, nil
 	}
-	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.escalateModel(), Name: escalateName})
+	if p == nil {
+		return nil, nil
+	}
+	prof := w.escalateProfile(p, d)
+	rt, err := w.buildDecisionRouter(ctx, prof)
 	if err != nil {
 		return nil, fmt.Errorf("escalate backend: %w", err)
 	}
-	return logErrors(lb, w.warnf, w.backendErrs), nil
+	return rt, nil
 }
 
-// escalating is the Decider the triager asks: router itself unless
-// decide.escalate is on, so a disabled run is exactly the plain router.
-func (w *wired) escalating(router decide.Decider, esc decide.Backend) decide.Decider {
-	if !w.cfg.Decide.EscalateEnabled() {
-		return router
+// escalateProfile builds the declarative profile for low-confidence escalation.
+// By default it targets the metered LLM tier on p; if p is nil and a secondary
+// decision model is requested, it can target tierDecision under the shared cap.
+func (w *wired) escalateProfile(p llm.Provider, d egress.Doer) decisionProfile {
+	if p != nil {
+		return decisionProfile{
+			Name:              "escalate",
+			Tiers:             []decisionTier{tierLLM},
+			Provider:          p,
+			LLMModel:          w.escalateModel(),
+			LLMName:           escalateName,
+			LogErrors:         true,
+			RecordBackendErrs: true,
+		}
 	}
-	if esc == nil {
-		msg := "decide.escalate is on but the llm is disabled this run; no slot is escalated"
-		w.warnf("%s", msg)
-		w.noteShadow(msg)
-		return router
+	return decisionProfile{
+		Name:              "escalate",
+		Tiers:             []decisionTier{tierDecision},
+		Descriptions:      triageDescriptions(w.cfg.Decide),
+		Instructions:      triageInstructions(w.cfg.Decide),
+		Doer:              d,
+		LogErrors:         true,
+		RecordBackendErrs: true,
 	}
-	return newEscalator(router, decide.NewRouter(esc), w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf)
 }
 
-// escalateModel is the model the escalation tier asks: llm.triage_model, or
-// llm.model when that is empty. One definition, so the backend asks the model
-// the readings are tagged with.
-func (w *wired) escalateModel() string { return w.cfg.LLM.EffectiveTriageModel() }
+// buildEscalator is the run's Stage 2 escalator (runEscalateBackfill asks it), on
+// the escalate workflow's own provider when it names one, else the shared one.
+// It is nil, after a warning, when no provider can be built.
+func (w *wired) buildEscalator(ctx context.Context, d egress.Doer) (*escalator, error) {
+	wf := w.cfg.ResolveLLMWorkflow(config.WorkflowEscalate)
+	if !wf.Configured() {
+		return nil, nil
+	}
+	build := w.sharedProvider
+	if wf.Overridden {
+		build = func(ctx context.Context) (llm.Provider, error) { return w.providerFor(ctx, config.WorkflowEscalate) }
+	}
+	p, err := build(ctx)
+	if err != nil {
+		w.warnf("llm disabled: %v", err)
+		return nil, nil
+	}
+	rt, err := w.escalateRouter(ctx, p, d)
+	if err != nil || rt == nil {
+		return nil, err
+	}
+	return newEscalator(nil, rt, w.escalateModel(), w.cfg.Decide.EscalateBelowP(), w.cfg.Decide.EscalateMaxPerRun(), w.warnf), nil
+}
+
+// escalateModel is the model the escalation tier asks: workflows.escalate
+// when configured, else llm.triage_model, or llm.model when that is empty.
+func (w *wired) escalateModel() string {
+	return w.cfg.ResolveLLMWorkflow(config.WorkflowEscalate).Model
+}
 
 // escalator is the decide.Decider that measures a cheaper Claude tier against
 // the primary's low-confidence readings (decide.escalate). MEASURE MODE: it only
@@ -134,9 +169,23 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 	if err != nil || ctx.Err() != nil {
 		return a, err
 	}
-	slots := e.reserve(e.candidates(q, a))
+	return e.escalate(ctx, q, a), nil
+}
+
+// escalate runs the escalation tier against an existing primary answer a
+// (either freshly returned by primary.Decide or served from ReadCache).
+func (e *escalator) escalate(ctx context.Context, q decide.Question, a decide.Answer) decide.Answer {
+	if ctx.Err() != nil {
+		return a
+	}
+	cands := e.candidates(q, a)
+	slots := e.reserve(cands)
+	if len(slots) < len(cands) {
+		a.EscalationCapped = true
+		a.Uncacheable = true
+	}
 	if len(slots) == 0 {
-		return a, nil
+		return a
 	}
 	got := e.askSlots(ctx, q, slots)
 
@@ -150,7 +199,7 @@ func (e *escalator) Decide(ctx context.Context, q decide.Question) (decide.Answe
 		shadow[name] = rd
 	}
 	a.Shadow = shadow
-	return a, nil
+	return a
 }
 
 // askSlots asks the escalation tier slots of q (already reserved from max_per_run)

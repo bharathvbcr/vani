@@ -385,7 +385,7 @@ func TestTriageFailureReleasesWaiters(t *testing.T) {
 	}
 }
 
-func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
+func TestReadCacheCachesPrimaryReadingsOnlyAndRunsEscalateHook(t *testing.T) {
 	ans := decide.Answer{
 		Backend: "d1-ultra",
 		Slots: map[string]decide.SlotReading{
@@ -396,23 +396,22 @@ func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
 			"work_mode":   jev("remote", 0.9),
 		},
 		Shadow: map[string]decide.SlotReading{
-			// Answered escalate shadow that disagrees with primary: must inherit.
+			// Escalation shadows must NOT be copied by ReadCache (escalation runs
+			// independently via Funnel.Escalate on cache hits).
 			"role_fit": {
 				Reading: decide.Answered,
 				Value:   "mismatch_domain",
 				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
 			},
-			// Abstained escalate shadow: must inherit (no .shadow or .disagree).
 			"seniority": {
 				Reading: decide.Abstained,
 				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
 			},
-			// Outage escalate shadow: must NOT inherit so backfill retries it.
 			"sponsorship": {
 				Reading: decide.Unavailable,
 				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
 			},
-			// Non-escalation evaluation shadow: must NOT inherit.
+			// Non-escalation evaluation shadow: must NOT inherit either.
 			"work_mode": {
 				Reading: decide.Answered,
 				Value:   "onsite",
@@ -421,52 +420,28 @@ func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
 		},
 	}
 
-	checkInherited := func(t *testing.T, label string, got ledger.Record, from posting.Key) {
+	checkNoInheritedShadows := func(t *testing.T, label string, got ledger.Record, from posting.Key) {
 		t.Helper()
 		ann := got.Annotations
 		if ann[AnnTriageInheritedFrom] != string(from) {
 			t.Fatalf("%s: inherited_from = %q, want %q", label, ann[AnnTriageInheritedFrom], from)
 		}
-		want := map[string]string{
-			"triage.role_fit.shadow":          "mismatch_domain",
-			"triage.role_fit.shadow_reading":  "answered",
-			"triage.role_fit.shadow_backend":  "escalate",
-			"triage.role_fit.shadow_model":    "claude-haiku-5-5",
-			"triage.role_fit.disagree":        "true",
-			"triage.seniority.shadow_reading": "abstained",
-			"triage.seniority.shadow_backend": "escalate",
-			"triage.seniority.shadow_model":   "claude-haiku-5-5",
+		if ann["triage.role_fit"] != "strong_fit" || ann["triage.work_mode"] != "remote" {
+			t.Fatalf("%s: primary slots not inherited: %v", label, ann)
 		}
-		for k, v := range want {
-			if ann[k] != v {
-				t.Errorf("%s: %s = %q, want %q", label, k, ann[k], v)
-			}
-		}
-		for _, k := range []string{
-			"triage.seniority.shadow",
-			"triage.seniority.disagree",
-			"triage.sponsorship.shadow",
-			"triage.sponsorship.shadow_reading",
-			"triage.sponsorship.shadow_backend",
-			"triage.sponsorship.shadow_model",
-			"triage.sponsorship.disagree",
-			"triage.work_mode.shadow",
-			"triage.work_mode.shadow_reading",
-			"triage.work_mode.shadow_backend",
-			"triage.work_mode.disagree",
-		} {
-			if v, ok := ann[k]; ok {
-				t.Errorf("%s: unexpected %s = %q", label, k, v)
+		for k, v := range ann {
+			if strings.Contains(k, "shadow") || strings.HasSuffix(k, ".disagree") {
+				t.Errorf("%s: unexpected shadow annotation %s = %q", label, k, v)
 			}
 		}
 	}
 
 	l := openLedger(t)
-	a, b, c := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc)
-	reconcileFunnel(t, l, a, b, c)
+	a, b, c, d := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc), dupPost(t, "4", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c, d)
 	tr := &seqTriager{answers: []decide.Answer{ans}}
 
-	// In-run cache hit (b inherits from a via ReadCache.finish).
+	// In-run cache hit without Escalate hook (b inherits primary only from a via ReadCache.finish).
 	r1 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
 	for _, k := range []posting.Key{a.Key, b.Key} {
 		if err := r1.Advance(ctx, k); err != nil {
@@ -476,9 +451,9 @@ func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
 	if tr.calls != 1 {
 		t.Fatalf("in-run: %d triage calls, want 1", tr.calls)
 	}
-	checkInherited(t, "in-run", rec(t, l, b.Key), a.Key)
+	checkNoInheritedShadows(t, "in-run", rec(t, l, b.Key), a.Key)
 
-	// Cross-run cache hit (c inherits from a via ReadCache.seed -> answerFromAnnotations).
+	// Cross-run cache hit without Escalate hook (c inherits primary only via ReadCache.seed -> answerFromAnnotations).
 	r2 := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"})
 	if err := r2.Advance(ctx, c.Key); err != nil {
 		t.Fatal(err)
@@ -486,7 +461,291 @@ func TestReadCachePreservesEscalationShadowsOnly(t *testing.T) {
 	if tr.calls != 1 {
 		t.Fatalf("cross-run: %d triage calls, want 1", tr.calls)
 	}
-	checkInherited(t, "cross-run", rec(t, l, c.Key), a.Key)
+	checkNoInheritedShadows(t, "cross-run", rec(t, l, c.Key), a.Key)
+
+	// Cache hit WITH Escalate hook (d reuses primary from ReadCache and runs Escalate).
+	escCalls := 0
+	r3 := newRunner(l, tr, Funnel{
+		Cache:   NewReadCache(),
+		ModelID: "m1",
+		Escalate: func(_ context.Context, _ posting.Posting, a decide.Answer) decide.Answer {
+			escCalls++
+			a.Shadow = map[string]decide.SlotReading{
+				"role_fit": {
+					Reading: decide.Answered,
+					Value:   "mismatch_domain",
+					Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+				},
+			}
+			return a
+		},
+	})
+	if err := r3.Advance(ctx, d.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 || escCalls != 1 {
+		t.Fatalf("hooked cache hit: triage calls %d, escalate calls %d, want 1 and 1", tr.calls, escCalls)
+	}
+	gotD := rec(t, l, d.Key)
+	if gotD.Annotations[AnnTriageInheritedFrom] != string(a.Key) ||
+		gotD.Annotations["triage.role_fit.shadow"] != "mismatch_domain" ||
+		gotD.Annotations["triage.role_fit.shadow_backend"] != "escalate" ||
+		gotD.Annotations["triage.role_fit.disagree"] != "true" {
+		t.Fatalf("hooked cache hit missing expected annotations: %v", gotD.Annotations)
+	}
+}
+
+func TestReadCacheSkipsEscalationCappedAnswersInRunAndAcrossRuns(t *testing.T) {
+	capped := decide.Answer{
+		Backend:          "d1-ultra",
+		Slots:            map[string]decide.SlotReading{"remote": jev("remote", 0.95), "role_fit": jev("strong_fit", 0.35)},
+		EscalationCapped: true,
+	}
+	escalated := decide.Answer{
+		Backend: "d1-ultra",
+		Slots:   map[string]decide.SlotReading{"remote": jev("remote", 0.95), "role_fit": jev("strong_fit", 0.35)},
+		Shadow: map[string]decide.SlotReading{
+			"role_fit": {
+				Reading: decide.Answered,
+				Value:   "mismatch_domain",
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+		},
+	}
+
+	l := openLedger(t)
+	a, b, c, d := dupPost(t, "1", "Remote", longDesc), dupPost(t, "2", "Remote", longDesc), dupPost(t, "3", "Remote", longDesc), dupPost(t, "4", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c, d)
+
+	// Run 1: a and b both receive cap-suppressed answers; b must not inherit a in-run.
+	tr1 := &seqTriager{answers: []decide.Answer{capped, capped}}
+	r1 := newRunner(l, tr1, Funnel{Cache: NewReadCache(), ModelID: "m1;escalate=0.5"})
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		if err := r1.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tr1.calls != 2 {
+		t.Fatalf("in-run capped: %d triage calls, want 2", tr1.calls)
+	}
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		got := rec(t, l, k)
+		if got.Annotations[ledger.AnnTriageEscalationCapped] != "true" {
+			t.Fatalf("%s missing %s: %v", k, ledger.AnnTriageEscalationCapped, got.Annotations)
+		}
+		if got.Annotations[AnnTriageInheritedFrom] != "" {
+			t.Fatalf("%s unexpectedly inherited: %v", k, got.Annotations)
+		}
+	}
+
+	// Run 2: ReadCache.seed must skip capped records a and b so c asks live and gets escalated.
+	tr2 := &seqTriager{answers: []decide.Answer{escalated}}
+	r2 := newRunner(l, tr2, Funnel{Cache: NewReadCache(), ModelID: "m1;escalate=0.5"})
+	if err := r2.Advance(ctx, c.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr2.calls != 1 {
+		t.Fatalf("cross-run after cap: %d triage calls, want 1", tr2.calls)
+	}
+	if got := rec(t, l, c.Key); got.Annotations[ledger.AnnTriageEscalationCapped] != "" || got.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+		t.Fatalf("run 2 record unexpected: %v", got.Annotations)
+	}
+
+	// Run 3: ReadCache.seed inherits from clean record c (skipping capped a and b).
+	tr3 := &seqTriager{answers: []decide.Answer{capped}}
+	r3 := newRunner(l, tr3, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1;escalate=0.5",
+		EscalateEnabled: true,
+		EscalateBelowP:  0.5,
+		EscalateModel:   "claude-haiku-5-5",
+	})
+	if err := r3.Advance(ctx, d.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr3.calls != 0 {
+		t.Fatalf("cross-run clean inherit: %d triage calls, want 0", tr3.calls)
+	}
+	if got := rec(t, l, d.Key); got.Annotations[AnnTriageInheritedFrom] != string(c.Key) || got.Annotations["triage.role_fit.shadow"] != "mismatch_domain" {
+		t.Fatalf("run 3 did not inherit from c: %v", got.Annotations)
+	}
+}
+
+func TestReadCacheFiltersEscalateShadowsByEnabledModelAndThreshold(t *testing.T) {
+	ans := decide.Answer{
+		Backend: "d1-ultra",
+		Slots: map[string]decide.SlotReading{
+			"remote":      jev("remote", 0.95),
+			"role_fit":    jev("strong_fit", 0.35),
+			"seniority":   jev("mid", 0.55),
+			"sponsorship": jev("sponsors", 0.30),
+			"work_mode":   jev("remote", 0.40),
+		},
+		Shadow: map[string]decide.SlotReading{
+			// Matching non-outage escalate shadow (p=0.35 < 0.50).
+			"role_fit": {
+				Reading: decide.Answered,
+				Value:   "mismatch_domain",
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Non-outage escalate shadow whose primary p=0.55 is >= 0.50, < 0.70.
+			"seniority": {
+				Reading: decide.Abstained,
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Outage escalate shadow: must never be copied.
+			"sponsorship": {
+				Reading: decide.Unavailable,
+				Detail:  TagModel("backend=escalate", "claude-haiku-5-5"),
+			},
+			// Non-escalation evaluation shadow: must never be copied.
+			"work_mode": {
+				Reading: decide.Answered,
+				Value:   "onsite",
+				Detail:  "backend=lappi",
+			},
+		},
+	}
+
+	l := openLedger(t)
+	a := dupPost(t, "1", "Remote", longDesc)
+	b := dupPost(t, "2", "Remote", longDesc)
+	c := dupPost(t, "3", "Remote", longDesc)
+	d := dupPost(t, "4", "Remote", longDesc)
+	e := dupPost(t, "5", "Remote", longDesc)
+	f := dupPost(t, "6", "Remote", longDesc)
+	reconcileFunnel(t, l, a, b, c, d, e, f)
+	tr := &seqTriager{answers: []decide.Answer{ans}}
+
+	// Run 1 (in-run hit): EscalateEnabled=true, BelowP=0.5, Model=claude-haiku-5-5.
+	// a asks backend; b inherits primary + role_fit shadow only (seniority p>=0.5,
+	// sponsorship is outage, work_mode is lappi).
+	r1 := newRunner(l, tr, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1",
+		EscalateEnabled: true,
+		EscalateBelowP:  0.5,
+		EscalateModel:   "claude-haiku-5-5",
+	})
+	for _, k := range []posting.Key{a.Key, b.Key} {
+		if err := r1.Advance(ctx, k); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if tr.calls != 1 {
+		t.Fatalf("in-run: %d primary calls, want 1", tr.calls)
+	}
+	gotB := rec(t, l, b.Key).Annotations
+	if gotB[AnnTriageInheritedFrom] != string(a.Key) ||
+		gotB["triage.role_fit.shadow"] != "mismatch_domain" ||
+		gotB["triage.role_fit.shadow_model"] != "claude-haiku-5-5" ||
+		gotB["triage.role_fit.shadow_backend"] != "escalate" {
+		t.Fatalf("in-run b missing expected role_fit shadow: %v", gotB)
+	}
+	for _, k := range []string{"triage.seniority.shadow_reading", "triage.sponsorship.shadow_reading", "triage.work_mode.shadow_reading"} {
+		if gotB[k] != "" {
+			t.Errorf("in-run b unexpectedly inherited %s = %q", k, gotB[k])
+		}
+	}
+
+	// Run 2 (cross-run hit, raised BelowP=0.7): reuses primary from a with zero
+	// primary calls, and now inherits both role_fit (p=0.35) and seniority (p=0.55).
+	r2 := newRunner(l, tr, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1",
+		EscalateEnabled: true,
+		EscalateBelowP:  0.7,
+		EscalateModel:   "claude-haiku-5-5",
+	})
+	if err := r2.Advance(ctx, c.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("raised below_p: %d primary calls, want 1", tr.calls)
+	}
+	gotC := rec(t, l, c.Key).Annotations
+	if gotC[AnnTriageInheritedFrom] != string(a.Key) ||
+		gotC["triage.role_fit.shadow"] != "mismatch_domain" ||
+		gotC["triage.seniority.shadow_reading"] != "abstained" ||
+		gotC["triage.seniority.shadow_model"] != "claude-haiku-5-5" {
+		t.Fatalf("cross-run c missing expected shadows: %v", gotC)
+	}
+	if gotC["triage.sponsorship.shadow_reading"] != "" || gotC["triage.work_mode.shadow_reading"] != "" {
+		t.Fatalf("cross-run c copied outage or lappi shadow: %v", gotC)
+	}
+
+	// Run 3 (cross-run hit, different EscalateModel): reuses primary from a with
+	// zero primary calls, but omits all stale shadows.
+	r3 := newRunner(l, tr, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1",
+		EscalateEnabled: true,
+		EscalateBelowP:  0.7,
+		EscalateModel:   "claude-sonnet-5-5",
+	})
+	if err := r3.Advance(ctx, d.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("different model: %d primary calls, want 1", tr.calls)
+	}
+	gotD := rec(t, l, d.Key).Annotations
+	if gotD[AnnTriageInheritedFrom] != string(a.Key) || gotD["triage.role_fit"] != "strong_fit" {
+		t.Fatalf("different model d did not inherit primary: %v", gotD)
+	}
+	for k, v := range gotD {
+		if strings.Contains(k, "shadow") || strings.HasSuffix(k, ".disagree") {
+			t.Errorf("different model d unexpectedly inherited %s = %q", k, v)
+		}
+	}
+
+	// Run 4 (cross-run hit, EscalateEnabled=false): reuses primary from a with
+	// zero primary calls and zero shadow annotations.
+	r4 := newRunner(l, tr, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1",
+		EscalateEnabled: false,
+	})
+	if err := r4.Advance(ctx, e.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("disabled escalation: %d primary calls, want 1", tr.calls)
+	}
+	gotE := rec(t, l, e.Key).Annotations
+	if gotE[AnnTriageInheritedFrom] != string(a.Key) || gotE["triage.role_fit"] != "strong_fit" {
+		t.Fatalf("disabled escalation e did not inherit primary: %v", gotE)
+	}
+	for k, v := range gotE {
+		if strings.Contains(k, "shadow") || strings.HasSuffix(k, ".disagree") {
+			t.Errorf("disabled escalation e unexpectedly inherited %s = %q", k, v)
+		}
+	}
+
+	// Run 5 (cross-run hit, lowered BelowP=0.3): primary reused, role_fit (p=0.35)
+	// is no longer below threshold so zero shadows are inherited.
+	r5 := newRunner(l, tr, Funnel{
+		Cache:           NewReadCache(),
+		ModelID:         "m1",
+		EscalateEnabled: true,
+		EscalateBelowP:  0.3,
+		EscalateModel:   "claude-haiku-5-5",
+	})
+	if err := r5.Advance(ctx, f.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 1 {
+		t.Fatalf("lowered below_p: %d primary calls, want 1", tr.calls)
+	}
+	gotF := rec(t, l, f.Key).Annotations
+	if gotF[AnnTriageInheritedFrom] != string(a.Key) || gotF["triage.role_fit"] != "strong_fit" {
+		t.Fatalf("lowered below_p f did not inherit primary: %v", gotF)
+	}
+	for k, v := range gotF {
+		if strings.Contains(k, "shadow") || strings.HasSuffix(k, ".disagree") {
+			t.Errorf("lowered below_p f unexpectedly inherited %s = %q", k, v)
+		}
+	}
 }
 
 func TestReadCachePreservesNearThresholdScorePrecision(t *testing.T) {
@@ -767,5 +1026,47 @@ func TestBlankDescriptionIsNotScored(t *testing.T) {
 	}
 	if got := rec(t, l, p.Key); log.String() != "" || got.Annotations[ledger.AnnRank] != "" {
 		t.Fatalf("calls %q ann %v", log.String(), got.Annotations)
+	}
+}
+
+func TestReadCacheSeedSkipsLocationMovedLegacyRecord(t *testing.T) {
+	l := openLedger(t)
+	a := dupPost(t, "1", "Remote", longDesc)
+	b := dupPost(t, "2", "New York, NY", longDesc)
+	reconcileFunnel(t, l, a, b)
+
+	// Triaging a binds triage.location_sha256 to "Remote" and records remote work_mode.
+	tr := &seqTriager{answers: []decide.Answer{
+		okAns("remote", 0.95),
+		okAns("onsite", 0.95),
+	}}
+	if err := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"}).Advance(ctx, a.Key); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate a legacy ledger record whose Posting.Location was overwritten in place
+	// to "New York, NY" while keeping Triaged status and the old triage.* annotations
+	// (including triage.location_sha256 bound to "Remote").
+	aMoved := a
+	aMoved.Location = "New York, NY"
+	if err := l.Append(ctx, ledger.Event{
+		V: ledger.SchemaVersion, At: t0.Add(time.Hour), Key: a.Key, Status: posting.Triaged,
+		Posting: &aMoved, Reason: "legacy-refresh",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// A fresh ReadCache.seed must skip legacy record a because Posting.Location
+	// mismatches triage.location_sha256, so b is triaged fresh instead of inheriting
+	// stale "remote" work_mode.
+	if err := newRunner(l, tr, Funnel{Cache: NewReadCache(), ModelID: "m1"}).Advance(ctx, b.Key); err != nil {
+		t.Fatal(err)
+	}
+	if tr.calls != 2 {
+		t.Fatalf("triage calls = %d, want 2 (legacy location-moved record must not seed ReadCache)", tr.calls)
+	}
+	gotB := rec(t, l, b.Key)
+	if gotB.Annotations[AnnTriageInheritedFrom] != "" {
+		t.Fatalf("b inherited stale reading from %q: %v", gotB.Annotations[AnnTriageInheritedFrom], gotB.Annotations)
 	}
 }

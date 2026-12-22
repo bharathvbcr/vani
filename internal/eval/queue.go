@@ -42,17 +42,30 @@ func LegacyDropClass(r ledger.Record, rules []DropRule) string {
 	return dropClass(r, rules, false)
 }
 
-// LegacyDropCell is the audit cell a dropped record had under LegacyDropClass,
-// or "" when that is the cell it has now (RecallMember.LegacyCell).
+// LegacyDropCell is the audit cell a record had under LegacyDropClass before
+// exclusions had a class of their own, or "" when that is the cell it has now
+// (RecallMember.LegacyCell). It inspects annotations and drop rules regardless
+// of r.Status so historical labels on postings that later closed or reopened
+// still resolve to their canonical exclusion cell.
 func LegacyDropCell(r ledger.Record, rules []DropRule) string {
-	if r.Status != posting.Dropped {
-		return ""
-	}
-	was, now := droppedSource(LegacyDropClass(r, rules)), droppedSource(DropClass(r, rules))
+	was := droppedSource(dropClassFromAnnotations(r.Annotations, rules, false))
+	now := droppedSource(dropClassFromAnnotations(r.Annotations, rules, true))
 	if was == now {
 		return ""
 	}
 	return was
+}
+
+// CanonicalDropCell is the canonical exclusion drop cell a record maps to from
+// its annotations and drop rules regardless of r.Status, or "" when
+// LegacyDropCell(r, rules) is empty (no rename occurred).
+func CanonicalDropCell(r ledger.Record, rules []DropRule) string {
+	was := droppedSource(dropClassFromAnnotations(r.Annotations, rules, false))
+	now := droppedSource(dropClassFromAnnotations(r.Annotations, rules, true))
+	if was == now {
+		return ""
+	}
+	return now
 }
 
 // ResolveAuditCell maps a historical label's audit source to its posting's
@@ -67,24 +80,54 @@ func ResolveAuditCell(source, currentCell, legacyCell string) (cell string, rena
 	return source, false
 }
 
+// ExclusionDropClass names why an exclusion dropped r ("exclude:<field>",
+// including "exclude:location_unrecognised" and "exclude:other") and reports
+// whether r was dropped by an exclusion (at triage or by ApplyExclusions).
+// It returns ("", false) when r is not dropped or not an exclusion drop.
+// The matched rule value is never kept in the returned class.
+func ExclusionDropClass(r ledger.Record) (string, bool) {
+	if r.Status != posting.Dropped {
+		return "", false
+	}
+	return exclusionClassFromAnnotations(r.Annotations)
+}
+
+// exclusionClassFromAnnotations is ExclusionDropClass whatever the record's
+// status.
+func exclusionClassFromAnnotations(ann map[string]string) (string, bool) {
+	why := strings.TrimSpace(ann[AnnExcludeMatched])
+	backend := strings.TrimSpace(ann[ledger.AnnTriagePrefix+"backend"])
+	if why == "" && backend != ExcludeBackend {
+		return "", false
+	}
+	return "exclude:" + excludeField(why), true
+}
+
 func dropClass(r ledger.Record, rules []DropRule, exclusions bool) string {
 	if r.Status != posting.Dropped {
 		return ""
 	}
-	backend := r.Annotations[ledger.AnnTriagePrefix+"backend"]
+	return dropClassFromAnnotations(r.Annotations, rules, exclusions)
+}
+
+// dropClassFromAnnotations is dropClass whatever the record's status.
+func dropClassFromAnnotations(ann map[string]string, rules []DropRule, exclusions bool) string {
 	// An exclusion is checked first: ApplyExclusions keeps the readings a
 	// model made before it, and those must not be credited with its drop.
-	if why := strings.TrimSpace(r.Annotations[AnnExcludeMatched]); exclusions && (why != "" || strings.TrimSpace(backend) == ExcludeBackend) {
-		return "exclude:" + excludeField(why)
+	if exclusions {
+		if cls, ok := exclusionClassFromAnnotations(ann); ok {
+			return cls
+		}
 	}
+	backend := ann[ledger.AnnTriagePrefix+"backend"]
 	for _, rule := range rules {
-		v := strings.TrimSpace(r.Annotations[ledger.AnnTriagePrefix+rule.Slot])
+		v := strings.TrimSpace(ann[ledger.AnnTriagePrefix+rule.Slot])
 		if v == "" {
 			continue
 		}
 		for _, want := range rule.Values {
 			if v == want {
-				if b := r.Annotations[ledger.AnnTriagePrefix+rule.Slot+ledger.AnnTriageSuffixBackend]; b != "" {
+				if b := ann[ledger.AnnTriagePrefix+rule.Slot+ledger.AnnTriageSuffixBackend]; b != "" {
 					backend = b
 				}
 				return dropWho(backend) + ":" + classToken(rule.Slot)

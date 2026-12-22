@@ -18,6 +18,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/rankfit"
+	"github.com/bharathvbcr/Vani/internal/track"
 )
 
 // maxPrecisionK bounds one -k value.
@@ -35,6 +36,7 @@ func (e *env) cmdRelevance(args []string) error {
 	whatIfTriage := fs.Bool("what-if-triage", false, "with --what-if-summary: opt in to a bounded triage sample on judged postings under the draft summary to measure before-and-after role_fit sensitivity and AUC")
 	whatIfTriageCap := fs.Int("what-if-triage-cap", defaultWhatIfTriageCap, fmt.Sprintf("with --what-if-triage: max judged postings to triage (1..%d)", maxWhatIfTriageCap))
 	whatIfTriageBudget := fs.Float64("what-if-triage-budget-usd", defaultWhatIfTriageBudgetUSD, fmt.Sprintf("with --what-if-triage: max USD spend for this run, also bounded by the daily cap (0..%.2f)", maxWhatIfTriageBudgetUSD))
+	allowMissingWords := fs.Bool(kbAllowMissingFlag, false, "with --what-if-triage: triage when the tracks directory has no "+track.WordsFile+", or one with no terms (the built-in, letterhead and Jarvis checks still apply)")
 	asJSON := e.jsonFlag(fs, `{"relevance","drop_recall","teacher_proxy","drop_agreement","readers","part_auc"} on stdout: the raw counts the tables are built from`)
 	if err := parse(fs, args); err != nil {
 		return err
@@ -90,6 +92,11 @@ func (e *env) cmdRelevance(args []string) error {
 		agree, err := e.dropAgreement(done)
 		recall := eval.InsufficientDropRecall("no judged would_apply labels yet (run `vani audit`)")
 		out := relevanceReply{Relevance: rep, DropAgreement: agree, DropRecall: &recall, YesYield: &yield}
+		if recs, rerr := e.ledgerRecords(); rerr == nil {
+			if rd, rderr := e.buildReadiness(recs, done); rderr == nil {
+				out.Readiness = &rd
+			}
+		}
 		if err != nil {
 			out.DropAgreement, out.DropAgreementError = nil, err.Error()
 		}
@@ -101,6 +108,9 @@ func (e *env) cmdRelevance(args []string) error {
 				fmt.Fprintf(e.stdout, "\n## Drop candidates\n\nnot computed: %v\n", err)
 			} else {
 				fmt.Fprint(e.stdout, agree.Markdown())
+			}
+			if out.Readiness != nil {
+				fmt.Fprint(e.stdout, out.Readiness.Markdown())
 			}
 		})
 	}
@@ -144,6 +154,9 @@ func (e *env) cmdRelevance(args []string) error {
 	readers := eval.BuildReaderAgreement(done, b.snap.Records, store, status, names)
 	readers.TeacherDetail = detail
 	out := relevanceReply{Relevance: rep, DropAgreement: &agree, DropRecall: &recall, TeacherProxy: &proxy, Readers: &readers, YesYield: &yield}
+	if rd, rderr := e.buildReadiness(b.snap.Records, done); rderr == nil {
+		out.Readiness = &rd
+	}
 	// The doctor's drop verdicts against the owner's answers: a log that cannot
 	// be read is said, never an empty comparison.
 	silverSkipped := 0
@@ -175,10 +188,11 @@ func (e *env) cmdRelevance(args []string) error {
 	if *whatIf != "" {
 		ctx, stop := signalContext()
 		triageOpts := whatIfTriageOpts{
-			Enabled:   *whatIfTriage,
-			Cap:       *whatIfTriageCap,
-			BudgetUSD: *whatIfTriageBudget,
-			Timeout:   whatIfTriageTimeout,
+			Enabled:           *whatIfTriage,
+			Cap:               *whatIfTriageCap,
+			BudgetUSD:         *whatIfTriageBudget,
+			Timeout:           whatIfTriageTimeout,
+			AllowMissingWords: *allowMissingWords,
 		}
 		w := e.buildSummaryWhatIf(ctx, sampled, b.snap, *whatIf, triageOpts)
 		stop()
@@ -212,6 +226,9 @@ func (e *env) cmdRelevance(args []string) error {
 		fmt.Fprint(e.stdout, weights.Markdown())
 		if out.SummaryWhatIf != nil {
 			fmt.Fprint(e.stdout, out.SummaryWhatIf.Markdown())
+		}
+		if out.Readiness != nil {
+			fmt.Fprint(e.stdout, out.Readiness.Markdown())
 		}
 	})
 }
@@ -324,6 +341,8 @@ type relevanceReply struct {
 	WeightShadow *weightShadow `json:"weight_shadow,omitempty"`
 	// SummaryWhatIf is present with --what-if-summary only.
 	SummaryWhatIf *summaryWhatIf `json:"summary_what_if,omitempty"`
+	// Readiness is the shared per-backend, per-slot, and weight-fit readiness summary.
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
 }
 
 // dropAgreement is the drop-candidate agreement for a run that has not read

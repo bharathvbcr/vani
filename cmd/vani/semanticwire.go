@@ -665,14 +665,15 @@ func notRun(rep semanticReport, why string, err error) semanticReport {
 // scored first), freshness as the tiebreak. Order only (Rule 7): a warm that
 // the budget cuts short leaves the lowest-ranked postings for the next one.
 func warmOrder(cfg config.Config) []orderOption {
-	return warmOrderFor(cfg, "", nil, nil)
+	return warmOrderFor(cfg, "", nil, nil, nil)
 }
 
-// warmOrderFor is warmOrder backed by the shared RankContext factory so warm
-// ordering and vector-log eviction priorities apply fitted weights, calibration,
-// user marks, kbmatch, and manual readings alongside config rules.
-func warmOrderFor(cfg config.Config, stateDir string, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
-	built := newRankContext(cfg, stateDir, nil, mk, rankContextOpts{IncludeSemantic: false})
+// warmOrderFor is warmOrder backed by the shared scoring service so warm
+// ordering and vector-log eviction priorities apply target keywords,
+// below-staff checks, fitted weights, calibration, user marks, kbmatch, and
+// manual readings alongside config rules.
+func warmOrderFor(cfg config.Config, stateDir string, recs []ledger.Record, mk map[posting.Key]marks.Mark, warnf func(string, ...any)) []orderOption {
+	built := newScoringService(cfg, stateDir).rankContext(recs, mk, rankContextOpts{IncludeSemantic: false})
 	if warn := built.warningString(); warn != "" && warnf != nil {
 		warnf("warm order: %s", warn)
 	}
@@ -713,7 +714,7 @@ func warmRanked(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.
 
 // warmRankedIn is warmRanked using stateDir for kbmatch and manual lookups.
 func warmRankedIn(recs []ledger.Record, mk map[posting.Key]marks.Mark, cfg config.Config, stateDir string, warnf func(string, ...any)) ([]semantic.Doc, map[string]float64) {
-	todo, scores := warmRecords(recs, mk, warmOrderFor(cfg, stateDir, mk, warnf)...)
+	todo, scores := warmRecords(recs, mk, warmOrderFor(cfg, stateDir, recs, mk, warnf)...)
 	return recordDocs(todo), vectorRanks(todo, scores)
 }
 
@@ -888,7 +889,7 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 		w.warnf("before advance: marks could not be read: %s", oneLine(merr.Error(), maxStageNote))
 		mk = nil
 	}
-	warmOpts := warmOrderFor(w.cfg, w.stateDir, mk, w.warnf)
+	warmOpts := warmOrderFor(w.cfg, w.stateDir, recs, mk, w.warnf)
 	var ranks map[string]float64
 	if merr == nil {
 		todo, scores := warmRecords(recs, mk, warmOpts...)
@@ -904,17 +905,24 @@ func (w *wired) warmBeforeAdvance(ctx context.Context, recs []ledger.Record, dro
 	}
 }
 
-// advanceOrder is the order option that ranks the advance phase with the shared
-// RankContext (fitted weights, calibration, marks, kbmatch, manual readings,
-// and employer/title rules), including knowledge-base similarity when semantic
-// matching is on and cached (otherwise using the semantic prior).
-func (w *wired) advanceOrder() orderOption {
+// advanceOrderFor builds the order option that ranks the advance phase over all
+// with the shared scoring service (target keywords, below-staff checks, fitted
+// weights, calibration, marks, kbmatch, manual readings, and employer/title
+// rules), including knowledge-base similarity when semantic matching is on and
+// cached (otherwise using the semantic prior).
+func (w *wired) advanceOrderFor(all []ledger.Record) orderOption {
 	mk := readMarksForRanking(w.stateDir, w.warnf)
-	built := newRankContext(w.cfg, w.stateDir, nil, mk, rankContextOpts{IncludeSemantic: true})
+	built := newScoringService(w.cfg, w.stateDir).rankContext(all, mk, rankContextOpts{IncludeSemantic: true})
 	if warn := built.warningString(); warn != "" {
 		w.warnf("advance order: %s", warn)
 	}
 	return withRankContext(built.rc)
+}
+
+// advanceOrder is advanceOrderFor with no pre-loaded snapshot (for tests and
+// callers that supply the snapshot later to orderAdvance).
+func (w *wired) advanceOrder() orderOption {
+	return w.advanceOrderFor(nil)
 }
 
 // warmSemanticDocs scores up to max of docs, naming no live set for the
@@ -1053,26 +1061,21 @@ func semanticRank(m *semantic.Matcher) func(ledger.Record) (float64, bool) {
 }
 
 // digestOptions are the digest's ranking inputs for cfg; the warning is for the
-// caller to print. Target keyword matching (Target and Hits) is attached once
-// the hydrated ledger records and marks are loaded via attachDigestTarget.
+// caller to print. Snapshot-scoped boilerplate learning for Target/Hits is
+// refreshed once hydrated ledger records and marks are loaded via
+// attachDigestTarget.
 func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) {
-	built := newRankContext(cfg, stateDir, nil, nil, rankContextOpts{IncludeSemantic: true})
+	built := newScoringService(cfg, stateDir).rankContext(nil, nil, rankContextOpts{IncludeSemantic: true})
+	rc := built.rc
 	return digest.Options{
-		Semantic:            built.rc.Semantic,
-		Rules:               built.rc.DropRules,
-		TitleRank:           built.rc.TitleRank,
-		KBMatch:             built.rc.KBMatch,
-		AgeNeutral:          built.rc.AgeNeutral,
-		HalfLifeDays:        built.rc.HalfLifeDays,
-		Weights:             built.rc.Weights,
-		EscalateBelowP:      built.rc.EscalateBelowP,
-		Manual:              built.rc.Manual,
+		RankContext:         &rc,
 		TopOpen:             cfg.DigestTopOpen(),
 		ExploreBelowFold:    cfg.DigestExploreBelowFold(),
 		ExploreDropped:      cfg.DigestExploreDropped(),
 		StaleBoards:         readStaleBoardPrefixes(stateDir, cfg.Watchlist, now()),
 		WatchedBoards:       pipeline.WatchedPrefixSet(cfg.Watchlist),
 		PartialFreshnessTTL: cfg.PartialFreshnessTTL(),
+		AbsentDropped:       readAbsentDropped(stateDir),
 		TopOpenMaxAge:       cfg.DigestTopOpenMaxAge(),
 		Companies:           samecompany.NewCompanies(cfg.Watchlist),
 	}, built.warningString()
@@ -1080,10 +1083,10 @@ func digestOptions(cfg config.Config, stateDir string) (digest.Options, string) 
 
 // attachDigestTarget builds a boilerplate-stripped jobinsight.TargetMatcher
 // over the hydrated ledger records (filtered to jobview.InView("all", ...),
-// matching `vani jobs`) and populates opts.Target and opts.Hits. A blank
-// targetSummary or pre-populated opts.Hits leaves opts unchanged.
+// matching `vani jobs`) and attaches Target and Hits onto opts.RankContext.
+// A blank targetSummary leaves opts unchanged.
 func attachDigestTarget(opts *digest.Options, targetSummary string, recs []ledger.Record, m map[posting.Key]marks.Mark) error {
-	if opts.Hits != nil || track.Blank(targetSummary) {
+	if track.Blank(targetSummary) {
 		return nil
 	}
 	tm, err := jobinsight.NewTargetMatcher(nil, targetSummary, recs, func(r ledger.Record) bool {
@@ -1092,8 +1095,11 @@ func attachDigestTarget(opts *digest.Options, targetSummary string, recs []ledge
 	if err != nil {
 		return err
 	}
-	opts.Target = tm.HasTarget()
-	opts.Hits = tm.Hits
+	if opts.RankContext == nil {
+		opts.RankContext = &jobinsight.RankContext{}
+	}
+	opts.RankContext.Target = tm.HasTarget()
+	opts.RankContext.Hits = tm.Hits
 	return nil
 }
 

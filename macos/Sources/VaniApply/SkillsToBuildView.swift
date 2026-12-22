@@ -41,7 +41,7 @@ struct SkillsToBuildCard: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         } else {
-            ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+            AccessibleSpinner("Loading skills to build").frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 }
@@ -121,7 +121,7 @@ private struct GapRow: View {
                         }
                         Text(verbatim: gap.basisLabel)
                             .font(.caption2)
-                            .foregroundStyle(gap.missing > 0 ? Color.orange : Color.secondary)
+                            .foregroundStyle(gap.missing > 0 ? Color.warning : Color.secondary)
                             .lineLimit(1)
                     }
                 }

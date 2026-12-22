@@ -151,8 +151,9 @@ func (e *env) auditorSetupWords(modelFlag string) (config.Config, string, string
 	if err != nil {
 		return cfg, "", "", kbmatch.Digest{}, auditorIdent{}, eval.TeacherTask{}, err
 	}
-	model := cmp.Or(modelFlag, cfg.LLM.EffectiveTriageModel())
-	if cfg.LLM.Provider == "" || model == "" {
+	aLLM := cfg.ResolveLLMWorkflow(config.WorkflowAuditor)
+	model := cmp.Or(modelFlag, aLLM.Model)
+	if aLLM.Provider == "" || model == "" {
 		return cfg, "", "", kbmatch.Digest{}, auditorIdent{}, eval.TeacherTask{}, errors.New("auditor: no llm provider and model are configured")
 	}
 	w, _, err := kbmatchWords(cfg, e.stateDir, false, false)
@@ -547,7 +548,7 @@ func (e *env) auditorCalibrateBody(jr *auditorCalibrateReply, o auditorCalibrate
 		return nil
 	}
 
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr}
+	w := &wired{cfg: cfg, workflow: config.WorkflowAuditor, stateDir: e.stateDir, warn: e.stderr}
 	ledgerPath := w.budgetLedgerPath()
 	capFile := filepath.Join(e.stateDir, "budget", auditorBudgetFile)
 	auditorCap, err := decide.NewDailyCap(capFile, auditorDailyCapUSD)
@@ -722,7 +723,7 @@ func auditorGroup(en eval.Entry, status posting.Status) string {
 }
 
 func (e *env) auditorReportBody(out *auditorReportReply, modelFlag, teacherFlag string, currentOnly bool, seed uint64) error {
-	_, model, summary, _, task, err := e.auditorSetup(modelFlag)
+	cfg, model, summary, _, task, err := e.auditorSetup(modelFlag)
 	if err != nil {
 		return err
 	}
@@ -759,8 +760,8 @@ func (e *env) auditorReportBody(out *auditorReportReply, modelFlag, teacherFlag 
 		byKey[r.Key] = r
 	}
 	current := aud.CurrentOf(model, task)
-	curPrompt, curFixture := eval.PromptHash(summary), eval.FixtureSHA()
-	teachCur := teach.Current(teacherModel, summary)
+	teachTask, teachCur := currentTeacherTask(teach, cfg, teacherModel, summary)
+	curPrompt, curFixture := teachTask.Prompt, teachTask.Fixture
 	out.TeacherBaseline.CurrentOnly = currentOnly
 	out.Reasons, out.MissedReasons = map[string]int{}, map[string]int{}
 	score := func(k posting.Key, it *eval.AuditorItem) {

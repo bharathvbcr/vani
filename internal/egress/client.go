@@ -356,10 +356,29 @@ func (c *Client) checkRedirect(req *http.Request, via []*http.Request) error {
 	if len(via) > c.cfg.MaxRedirects {
 		return fmt.Errorf("%w: more than %d", ErrTooManyRedirects, c.cfg.MaxRedirects)
 	}
+	if len(via) > 0 {
+		target := hostKey(req.URL)
+		if target != hostKey(via[len(via)-1].URL) || target != hostKey(via[0].URL) {
+			stripSensitiveAuthHeaders(req.Header)
+		}
+	}
 	if err := c.vetURL(req.Context(), req.URL); err != nil {
 		return err
 	}
 	return c.pace(req.Context(), hostKey(req.URL))
+}
+
+// stripSensitiveAuthHeaders removes credential headers that must never follow
+// a redirect across hosts. Comparing keys case-insensitively covers both
+// canonical and non-canonical map entries.
+func stripSensitiveAuthHeaders(h http.Header) {
+	for k := range h {
+		if strings.EqualFold(k, "Authorization") ||
+			strings.EqualFold(k, "x-api-key") ||
+			strings.EqualFold(k, "x-goog-api-key") {
+			delete(h, k)
+		}
+	}
 }
 
 // dial connects only to an address it has vetted itself. It re-resolves and

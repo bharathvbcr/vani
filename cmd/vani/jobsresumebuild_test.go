@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/filelock"
 	"github.com/bharathvbcr/Vani/internal/resumestore"
 	"github.com/bharathvbcr/Vani/internal/rkbresume"
@@ -26,10 +27,10 @@ func TestJobsResumeBuildSavesATailoredVersionAndMovesCurrent(t *testing.T) {
 	if v1.Version != 1 || v1.Source != "tailored" || v1.Parent != 0 || !v1.CurrentMoved || v1.CurrentNote != "" || v1.Key != jrKey {
 		t.Fatalf("v1 = %+v", v1.Meta)
 	}
-	if v1.Model != rkbresume.Model || v1.Cost.Turns != 1 || v1.Pages != 2 || v1.Checks.Fit != "passed" || v1.Checks.Eligibility != "current" {
+	if v1.Model != resumeLLM.Model || v1.Cost.Turns != 1 || v1.Pages != 2 || v1.Checks.Fit != "passed" || v1.Checks.Eligibility != "current" {
 		t.Errorf("record = %+v", v1.Meta)
 	}
-	if len(p.reqs) != 1 || p.reqs[0].Model != rkbresume.Model {
+	if len(p.reqs) != 1 || p.reqs[0].Model != resumeLLM.Model {
 		t.Fatalf("model turns: %d", len(p.reqs))
 	}
 	// Only the path of the PDF, absolute, in the state dir, holding the build.
@@ -132,7 +133,7 @@ func TestJobsResumeBuildDryRunSpendsNothing(t *testing.T) {
 
 	out, _ := jrRun(t, 0, "", "build", "--json", "--dry-run", jrKey)
 	r := jrObject(t, out)
-	if r["dry_run"] != true || r["model"] != rkbresume.Model || r["opus_usable"] != true || r["key"] != jrKey {
+	if r["dry_run"] != true || r["model"] != resumeLLM.Model || r["opus_usable"] != true || r["key"] != jrKey {
 		t.Fatalf("reply = %s", out)
 	}
 	est, _ := r["estimate"].(map[string]any)
@@ -171,7 +172,7 @@ func TestJobsResumeBuildDryRunSaysWhenOpusCannotRun(t *testing.T) {
 	jrSetup(t, f, p) // draftLLM publishes no prices: Opus cannot be metered
 	out, _ := jrRun(t, 0, "", "build", "--json", "--dry-run", jrKey)
 	r := jrObject(t, out)
-	if r["opus_usable"] != false || r["no_model"] != "the provider has no price for "+rkbresume.Model {
+	if r["opus_usable"] != false || r["no_model"] != "the provider has no price for "+resumeLLM.Model {
 		t.Fatalf("reply = %s", out)
 	}
 	if _, ok := r["estimate"]; ok {
@@ -179,6 +180,69 @@ func TestJobsResumeBuildDryRunSaysWhenOpusCannotRun(t *testing.T) {
 	}
 	if len(p.reqs) != 0 {
 		t.Errorf("%d model turns", len(p.reqs))
+	}
+}
+
+func TestJobsResumeBuildAndDryRunWithGemini(t *testing.T) {
+	f := &fakeResumeRKB{pages: 2, pdf: testPDF}
+	p := &draftLLM{text: resumeReply1}
+	geminiModel := "gemini-4-hydrogen"
+	priced := newPricedProvider(p, geminiModel, 1500, 7500)
+	_, _ = jrSetup(t, f, priced)
+	cfg := jrConfig(t)
+	cfg.LLM.Provider = "gemini"
+	cfg.LLM.Model = geminiModel
+	cfg.LLM.InputNanoUSDPerToken = 1500
+	cfg.LLM.OutputNanoUSDPerToken = 7500
+	cfg.Workflows = map[string]config.WorkflowModel{config.WorkflowResume: {Provider: "gemini", Model: geminiModel}}
+	jrSaveConfig(t, cfg)
+
+	out, _ := jrRun(t, 0, "", "build", "--json", "--dry-run", jrKey)
+	r := jrObject(t, out)
+	if r["dry_run"] != true || r["model"] != geminiModel || r["opus_usable"] != true {
+		t.Fatalf("dry-run reply = %s", out)
+	}
+	est, _ := r["estimate"].(map[string]any)
+	if est == nil || est["price_source"] != "the configured llm prices" || est["max_usd"].(float64) <= 0 {
+		t.Fatalf("estimate = %v", est)
+	}
+	if len(p.reqs) != 0 {
+		t.Fatalf("dry run sent %d model turns", len(p.reqs))
+	}
+
+	out, _ = jrRun(t, 0, "", "build", "--json", jrKey)
+	v := jrSaved(t, out)
+	if v.Source != "tailored" || v.Model != geminiModel || v.Version != 1 {
+		t.Fatalf("saved = %+v", v.Meta)
+	}
+	if len(p.reqs) != 1 || p.reqs[0].Model != geminiModel {
+		t.Fatalf("model turns = %+v, want 1 turn on %q", p.reqs, geminiModel)
+	}
+}
+
+func TestJobsResumeBuildFailsClosedWithCodeNoModelOnMissingCapabilityOrPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		prov llm.Provider
+	}{
+		{"missing_capability", resumeOnly{&draftLLM{text: resumeReply1}, map[string]bool{"other-model": true}}},
+		{"missing_price", &draftLLM{text: resumeReply1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &fakeResumeRKB{pages: 2, pdf: testPDF}
+			_, st := jrSetup(t, f, tc.prov)
+			cfg := jrConfig(t)
+			cfg.LLM.Provider = "gemini"
+			cfg.LLM.Model = "gemini-4-hydrogen"
+			jrSaveConfig(t, cfg)
+
+			out, _ := jrRun(t, 1, "", "build", "--json", jrKey)
+			r := jrFail(t, out)
+			if r.Code != rkbresume.CodeNoModel {
+				t.Fatalf("reply = %+v, want code %q", r, rkbresume.CodeNoModel)
+			}
+			jrNoJob(t, st)
+		})
 	}
 }
 

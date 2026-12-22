@@ -89,7 +89,17 @@ beforeAll(async () => {
       },
       sendMessage: async (tabId: number, msg: unknown, opts?: { frameId?: number }) => {
         tabSent.push({ tabId, msg, frameId: opts?.frameId });
-        return tabReply(tabId, msg, opts?.frameId ?? 0);
+        const r = await tabReply(tabId, msg, opts?.frameId ?? 0);
+        if (r === undefined && (msg as { type?: string } | null)?.type === "scan") {
+          return {
+            fields: 0,
+            matched: 0,
+            host: "careers.acme.com",
+            disabled: false,
+            audit: { totalFields: 0, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true },
+          };
+        }
+        return r;
       },
     },
     action: undefined,
@@ -1945,5 +1955,104 @@ describe("submit fan-out routing to recorded form frames", () => {
     await ask({ type: "fillRun", tabId: 7 }, {});
     const again = sessionData["vani.frames"] as Record<string, { hasForm?: Record<string, boolean> }>;
     expect(again["7"]?.hasForm).toEqual({ "1": true });
+  });
+
+  test("runTabSubmit runs auditTab before submitPage and blocks when a cross-origin frame reports missed fields", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "scan") {
+        if (frameId === 0) {
+          return { fields: 0, matched: 0, host: "careers.acme.com", disabled: false, audit: { totalFields: 0, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true } };
+        }
+        return {
+          fields: 2,
+          matched: 1,
+          host: "boards.greenhouse.io",
+          disabled: false,
+          audit: {
+            totalFields: 2,
+            missedCount: 1,
+            missed: [{ id: "missed-0", label: "Resume", kind: "file", reason: "unattached_file", description: "Required file Resume is not attached.", refIndex: 0 }],
+            fileMissing: true,
+            isReadyToSubmit: false,
+          },
+        };
+      }
+      if (m.type === "submitPage") return { sent: true };
+      return undefined;
+    };
+
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "audit" });
+    expect(submitFramesSent()).toEqual([]);
+  });
+
+  test("runTabSubmit blocks submitPage when any cross-origin frame has visible errorBanners and never leaks banner text into FillReport", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    const secretBanner = "Phone 415-555-0199 for jane.secret@example.com is invalid";
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "scan") {
+        if (frameId === 0) {
+          return { fields: 0, matched: 0, host: "careers.acme.com", disabled: false, audit: { totalFields: 0, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true } };
+        }
+        return {
+          fields: 1,
+          matched: 1,
+          host: "boards.greenhouse.io",
+          disabled: false,
+          audit: { totalFields: 1, missedCount: 0, missed: [], fileMissing: false, errorBanners: [secretBanner], isReadyToSubmit: false },
+        };
+      }
+      if (m.type === "submitPage") return { sent: true };
+      return undefined;
+    };
+
+    nativeSent = [];
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "audit" });
+    expect(submitFramesSent()).toEqual([]);
+    await new Promise(r => setTimeout(r, 20));
+    const reports = nativeSent.filter(m => m.op === "fillReport");
+    expect(reports.length).toBe(1);
+    const serialized = JSON.stringify(reports[0]);
+    expect(serialized).not.toContain("415-555-0199");
+    expect(serialized).not.toContain("jane.secret@example.com");
+  });
+
+  test("runTabSubmit fails closed when any frame fails to answer auditTab (r.failed.length > 0)", async () => {
+    tabsById = [{ id: 7, url: WRAPPER_URL }];
+    await ask({ type: "frameReady" }, topSender(7));
+    await ask({ type: "frameReady" }, atsSender(7, 1));
+    tabReply = (_tabId, msg, frameId) => {
+      const m = msg as { type?: string };
+      if (m.type === "scan") {
+        if (frameId === 0) {
+          return { fields: 0, matched: 0, host: "careers.acme.com", disabled: false, audit: { totalFields: 0, missedCount: 0, missed: [], fileMissing: false, isReadyToSubmit: true } };
+        }
+        return { error: "cross-origin frame stalled" };
+      }
+      if (m.type === "submitPage") return { sent: true };
+      return undefined;
+    };
+
+    nativeSent = [];
+    const res = await ask({ type: "submitPage", armed: true, tabId: 7 }, {});
+    expect(res).toMatchObject({ sent: false, code: "audit" });
+    expect((res as { detail?: string }).detail).toContain("did not answer");
+    expect(submitFramesSent()).toEqual([]);
+    await new Promise(r => setTimeout(r, 20));
+    const reports = nativeSent.filter(m => m.op === "fillReport");
+    expect(reports.length).toBe(1);
+    expect(reports[0]!.report).toMatchObject({
+      trigger: "submit",
+      submit: { outcome: "blocked", gate: "audit" },
+      rows: [{ reason: "frame_no_answer" }],
+    });
   });
 });

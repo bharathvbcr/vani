@@ -52,6 +52,9 @@ const (
 // asked, rather than ignoring it: a flag that quietly does nothing is how a run
 // ends up not doing what its command line says.
 func checkTeacherPairFlags(task string, given map[string]bool) error {
+	if task != teacherTaskKB && given["no-retrieve"] {
+		return usagef("teacher: --no-retrieve belongs to --task %s", teacherTaskKB)
+	}
 	if task == teacherTaskPair {
 		for _, f := range []string{"of", "with-readings-of", "draw-out", "keys", "sample", "max"} {
 			if given[f] {

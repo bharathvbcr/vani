@@ -1,7 +1,8 @@
 // Submit this page is a separate action from Fill. It is off until the owner
 // turns it on, and it clicks at most one final-submit control. It does not
 // type a password, a captcha, or an agreement.
-import { isFinalSubmit, pageKey, postingKey } from "./applied";
+import { pageKey, postingKey } from "./applied";
+import { classifyNavButton, type NavButtonContext } from "./navbutton";
 import { MAX_JOB_URL } from "./messages";
 import { createSessionMapStore } from "./sessionstore";
 import { collectSameOriginDocuments, visibleText } from "./iframes";
@@ -348,6 +349,8 @@ export interface SubmitGate {
   armed: boolean;
   /** null when auditForm did not run. That is not a pass. */
   missed: number | null;
+  /** Visible portal-level validation error banners detected on the page. */
+  errorBanners?: readonly string[];
   /** Labels of controls that match isFinalSubmit. Next, Continue, Save and Review are not in this list. */
   finals: string[];
   /** Fields the extension wrote. held false means the page no longer has that value. */
@@ -356,17 +359,32 @@ export interface SubmitGate {
   cover: "absent" | "attached" | "missing";
   /** The previous click did not show a confirmation. A second click is refused. */
   unconfirmed: boolean;
+  /** Active CAPTCHA or MFA verification gate blocking submission. */
+  challenge?: boolean | string | null;
 }
 
 export type SubmitDecision =
-  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed"; detail: string }
+  | { click: false; code: "off" | "audit" | "controls" | "readback" | "cover" | "unconfirmed" | "challenge"; detail: string }
   | { click: true; label: string };
 
 export function decideSubmit(g: SubmitGate): SubmitDecision {
   if (!g.armed) return { click: false, code: "off", detail: "Submit this page is off." };
   if (g.unconfirmed) return { click: false, code: "unconfirmed", detail: "The last submit was not confirmed, so it will not be clicked again." };
+  if (g.challenge) {
+    const detail = typeof g.challenge === "string" && g.challenge.trim()
+      ? g.challenge
+      : "A CAPTCHA or MFA verification challenge is active. Complete it manually before submitting.";
+    return { click: false, code: "challenge", detail };
+  }
   if (g.missed === null) return { click: false, code: "audit", detail: "The form was not checked, so it was not submitted." };
   if (g.missed > 0) return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
+  if (g.errorBanners && g.errorBanners.length > 0) {
+    return {
+      click: false,
+      code: "audit",
+      detail: `${g.errorBanners.length} validation error banner${g.errorBanners.length === 1 ? " is" : "s are"} visible on the page.`,
+    };
+  }
   if (g.finals.length !== 1) {
     const which = g.finals.length === 0 ? "none" : g.finals.join(", ");
     return { click: false, code: "controls", detail: `Expected one submit control, found ${which}.` };
@@ -937,8 +955,79 @@ export function waitForSubmitConfirmation(opts: WaitConfirmationOptions): Promis
   });
 }
 
-/** Labels this action must not click. isFinalSubmit is false for all of them. */
-export function isNotASubmit(label: string): boolean {
-  const t = label.replace(/\s+/g, " ").trim();
-  return /^(next|continue|save|review)\b/i.test(t) && !isFinalSubmit(t);
+/** Labels that are strictly intermediate step transitions (next_step), never final submits or draft exits. */
+export function isNotASubmit(label: string, ctx?: NavButtonContext): boolean {
+  return classifyNavButton(label, ctx) === "next_step";
+}
+
+export interface AdvanceGate {
+  /** null when auditForm did not run. That is not a pass. */
+  missed: number | null;
+  /** Labels of controls that match isNotASubmit (and fail isFinalSubmit). */
+  advances: string[];
+  /** Labels of controls that match isFinalSubmit. Any final submit present blocks step advance. */
+  finals: string[];
+  /** Fields the extension wrote. held false means the page no longer has that value. */
+  writes: { label: string; held: boolean }[];
+  /** True when a sign-in, MFA, or CAPTCHA gate is present on the page. */
+  authOrCaptcha?: boolean;
+}
+
+export type AdvanceDecision =
+  | { click: false; code: "audit" | "final_present" | "controls" | "readback" | "manual_gate"; detail: string }
+  | { click: true; label: string };
+
+/**
+ * Pure gate for the explicit user-triggered Next step action. Strictly separate from Fill and
+ * Submit this page: never clicks any final submit control, ambiguous Apply control, or when
+ * required fields are missed, writes did not hold, or an auth/CAPTCHA gate is present.
+ */
+export function decideAdvance(g: AdvanceGate): AdvanceDecision {
+  if (g.authOrCaptcha) {
+    return { click: false, code: "manual_gate", detail: "Sign-in, MFA, or CAPTCHA gate detected. Complete it manually." };
+  }
+  if (g.finals.length > 0) {
+    return { click: false, code: "final_present", detail: "A final Submit control is present. Review and submit yourself." };
+  }
+  if (g.missed === null) {
+    return { click: false, code: "audit", detail: "The form was not checked, so Vani did not advance." };
+  }
+  if (g.missed > 0) {
+    return { click: false, code: "audit", detail: `${g.missed} required field${g.missed === 1 ? " is" : "s are"} still missed.` };
+  }
+  const valid = g.advances.filter(l => isNotASubmit(l) && classifyNavButton(l) !== "final_submit");
+  if (valid.length !== 1) {
+    const which = valid.length === 0 ? "none" : valid.join(", ");
+    return { click: false, code: "controls", detail: `Expected one step-advance control, found ${which}.` };
+  }
+  const bad = g.writes.find(w => !w.held);
+  if (bad) {
+    return { click: false, code: "readback", detail: `A value Vani wrote is no longer in "${bad.label}".` };
+  }
+  return { click: true, label: valid[0]! };
+}
+
+const AUTH_CAPTCHA_SEL = [
+  "input[type='password']",
+  "input[autocomplete='one-time-code']",
+  "iframe[src*='recaptcha']",
+  "iframe[src*='hcaptcha']",
+  "iframe[src*='turnstile']",
+  "[class*='g-recaptcha']",
+  "[class*='h-captcha']",
+  "[data-sitekey]",
+].join(", ");
+
+/** Bounded local check for sign-in, MFA, or CAPTCHA gates that require manual user action. */
+export function hasAuthOrCaptchaGate(roots: readonly ParentNode[]): boolean {
+  for (const root of roots) {
+    try {
+      if (typeof root.querySelector === "function" && root.querySelector(AUTH_CAPTCHA_SEL) !== null) {
+        return true;
+      }
+    } catch {
+      // Ignore invalid roots in minimal test environments.
+    }
+  }
+  return false;
 }

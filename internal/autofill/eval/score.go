@@ -135,8 +135,79 @@ func matchObserved(lbl FieldLabel, observed []ObservedField) (ObservedField, boo
 	return ObservedField{}, false
 }
 
+func widgetKind(lbl FieldLabel) string {
+	return strings.ToLower(strings.TrimSpace(lbl.Widget))
+}
+
 func isComplexWidget(lbl FieldLabel) bool {
-	return strings.TrimSpace(lbl.Widget) != ""
+	return widgetKind(lbl) != ""
+}
+
+func recordWidgetKind(m *StageMetrics, kind string, fillableDelta, correctDelta int) {
+	if kind == "" {
+		return
+	}
+	if m.ComplexWidgetsByKind == nil {
+		m.ComplexWidgetsByKind = make(map[string]WidgetKindMetrics)
+	}
+	cur := m.ComplexWidgetsByKind[kind]
+	cur.Fillable += fillableDelta
+	cur.Correct += correctDelta
+	m.ComplexWidgetsByKind[kind] = cur
+}
+
+func recordWidgetFillable(m *StageMetrics, widget string) {
+	kind := strings.TrimSpace(widget)
+	if kind == "" {
+		return
+	}
+	if m.WidgetBreakdown == nil {
+		m.WidgetBreakdown = make(map[string]WidgetMetrics)
+	}
+	w := m.WidgetBreakdown[kind]
+	w.Fillable++
+	m.WidgetBreakdown[kind] = w
+}
+
+func recordWidgetCorrect(m *StageMetrics, widget string) {
+	kind := strings.TrimSpace(widget)
+	if kind == "" {
+		return
+	}
+	if m.WidgetBreakdown == nil {
+		m.WidgetBreakdown = make(map[string]WidgetMetrics)
+	}
+	w := m.WidgetBreakdown[kind]
+	w.Correct++
+	m.WidgetBreakdown[kind] = w
+}
+
+// MergeWidgetBreakdowns rolls up per-widget-kind counts across multiple breakdown maps
+// (for example, ATS corpus aggregate + stateful browser scenarios).
+func MergeWidgetBreakdowns(parts ...map[string]WidgetMetrics) map[string]WidgetMetrics {
+	merged := make(map[string]WidgetMetrics)
+	for _, part := range parts {
+		for kind, src := range part {
+			k := strings.TrimSpace(kind)
+			if k == "" {
+				continue
+			}
+			cur := merged[k]
+			cur.Fillable += src.Fillable
+			cur.Correct += src.Correct
+			merged[k] = cur
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	for k, w := range merged {
+		if w.Fillable > 0 {
+			w.Accuracy = round4(float64(w.Correct) / float64(w.Fillable))
+		}
+		merged[k] = w
+	}
+	return merged
 }
 
 // ScoreStage scores observed DOM field states for one portal and stage against ground truth.
@@ -169,8 +240,10 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 				if lbl.Category == CategoryFileUpload {
 					m.FileUploadFillable++
 				}
-				if isComplexWidget(lbl) {
+				if kind := widgetKind(lbl); kind != "" {
 					m.ComplexWidgetFillable++
+					recordWidgetFillable(&m, lbl.Widget)
+					recordWidgetKind(&m, kind, 1, 0)
 				}
 			} else {
 				m.AbstainTotal++
@@ -237,8 +310,10 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 		if lbl.Category == CategoryFileUpload {
 			m.FileUploadFillable++
 		}
-		if isComplexWidget(lbl) {
+		if kind := widgetKind(lbl); kind != "" {
 			m.ComplexWidgetFillable++
+			recordWidgetFillable(&m, lbl.Widget)
+			recordWidgetKind(&m, kind, 1, 0)
 		}
 		if !isFilled {
 			if wantRank := stageRank(lbl.ExpectedStage); wantRank > 0 && stageRank(stage) >= wantRank {
@@ -269,8 +344,10 @@ func ScoreStage(portal, stage string, observed []ObservedField, truth GroundTrut
 			if lbl.Category == CategoryFileUpload {
 				m.FileUploadCorrect++
 			}
-			if isComplexWidget(lbl) {
+			if kind := widgetKind(lbl); kind != "" {
 				m.ComplexWidgetCorrect++
+				recordWidgetCorrect(&m, lbl.Widget)
+				recordWidgetKind(&m, kind, 0, 1)
 			}
 		} else {
 			m.Wrong++
@@ -341,6 +418,18 @@ func finalizeRates(m *StageMetrics) {
 	if m.ComplexWidgetFillable > 0 {
 		m.ComplexWidgetAccuracy = round4(float64(m.ComplexWidgetCorrect) / float64(m.ComplexWidgetFillable))
 	}
+	for k, w := range m.WidgetBreakdown {
+		if w.Fillable > 0 {
+			w.Accuracy = round4(float64(w.Correct) / float64(w.Fillable))
+		}
+		m.WidgetBreakdown[k] = w
+	}
+	for kind, wm := range m.ComplexWidgetsByKind {
+		if wm.Fillable > 0 {
+			wm.Accuracy = round4(float64(wm.Correct) / float64(wm.Fillable))
+			m.ComplexWidgetsByKind[kind] = wm
+		}
+	}
 }
 
 func computeAttribution(det, emb, rew StageMetrics) StageAttribution {
@@ -383,6 +472,12 @@ func addMetrics(dst *StageMetrics, src StageMetrics) {
 	dst.ParserDropzoneFilled += src.ParserDropzoneFilled
 	dst.ComplexWidgetFillable += src.ComplexWidgetFillable
 	dst.ComplexWidgetCorrect += src.ComplexWidgetCorrect
+	if len(src.WidgetBreakdown) > 0 {
+		dst.WidgetBreakdown = MergeWidgetBreakdowns(dst.WidgetBreakdown, src.WidgetBreakdown)
+	}
+	for kind, wm := range src.ComplexWidgetsByKind {
+		recordWidgetKind(dst, kind, wm.Fillable, wm.Correct)
+	}
 }
 
 // Aggregate computes rolled-up metrics across all portals.
@@ -543,6 +638,40 @@ func EvaluateGate(sc Scorecard, cfg GateConfig) GateResult {
 	}
 	if final.Wrong > cfg.MaxWrongFills {
 		failures = append(failures, fmt.Sprintf("aggregate stage=rework wrong_fills=%d > max_wrong_fills=%d", final.Wrong, cfg.MaxWrongFills))
+	}
+
+	if cfg.RequireScenarios && sc.Scenarios == nil {
+		failures = append(failures, "scenarios required (--with-scenarios) but no scenario report was found")
+	}
+	if sc.Scenarios != nil {
+		if len(sc.Scenarios.Scenarios) == 0 {
+			failures = append(failures, "scenarios report contains zero scenarios")
+		}
+		for _, s := range sc.Scenarios.Scenarios {
+			if cfg.FailOnAutoSubmit && s.SubmitAttempted {
+				failures = append(failures, fmt.Sprintf("scenario=%s invariant=no_auto_submit: submit event triggered", s.ID))
+			}
+			if cfg.FailOnScenarioFailure && !s.Passed {
+				var failedChecks []string
+				for _, c := range s.Checks {
+					if !c.Passed {
+						if c.Detail != "" {
+							failedChecks = append(failedChecks, fmt.Sprintf("%s (%s)", c.Name, c.Detail))
+						} else {
+							failedChecks = append(failedChecks, c.Name)
+						}
+					}
+				}
+				reason := s.Error
+				if len(failedChecks) > 0 {
+					reason = strings.Join(failedChecks, "; ")
+				}
+				if reason == "" {
+					reason = "scenario assertion failed"
+				}
+				failures = append(failures, fmt.Sprintf("scenario=%s failed: %s", s.ID, reason))
+			}
+		}
 	}
 
 	return GateResult{

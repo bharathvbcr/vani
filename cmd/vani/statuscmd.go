@@ -447,8 +447,9 @@ type ledgerReadResult struct {
 // the other facets while it runs.
 func (e *env) startLedgerRead() ledgerRead {
 	r := ledgerRead{dir: filepath.Join(e.stateDir, "ledger"), done: make(chan ledgerReadResult, 1)}
+	read := statusLedgerRead
 	go func() {
-		snap, err := statusLedgerRead(r.dir)
+		snap, err := read(r.dir)
 		r.done <- ledgerReadResult{snap, err}
 	}()
 	return r

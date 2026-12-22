@@ -17,7 +17,7 @@ struct ResumeStudioWindow: View {
             if let editor {
                 ResumeStudioContent(editor: editor, closer: closer)
             } else {
-                ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
+                AccessibleSpinner("Loading Resume Studio").frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .frame(minWidth: 960, minHeight: 620)
@@ -184,25 +184,25 @@ struct ResumeStudioTopBar: View {
 
     private var chips: some View {
         WrapLayout(spacing: 6) {
-            if editor.isDirty { Chip(text: "Unsaved edits", tint: .orange).help("Fit saves your edits as a new version.") }
-            if let s = editor.sourceWord { Chip(text: s, tint: .secondary) }
-            if let pages = editor.pagesWord { Chip(text: pages, tint: .secondary) }
-            if let fit = editor.fitWord { Chip(text: fit.short, tint: levelColor(fit.level)).help(fit.long) }
+            if editor.isDirty { Chip(text: "Unsaved edits", tone: .warning).help("Fit saves your edits as a new version.") }
+            if let s = editor.sourceWord { Chip(text: s, tone: .neutral) }
+            if let pages = editor.pagesWord { Chip(text: pages, tone: .neutral) }
+            if let fit = editor.fitWord { Chip(text: fit.short, tone: levelTone(fit.level)).help(fit.long) }
             if let el = editor.eligibilityWord {
-                Chip(text: el.short, tint: levelColor(el.level)).help([el.long, editor.eligibilityDetail].compactMap { $0 }.joined(separator: " "))
+                Chip(text: el.short, tone: levelTone(el.level)).help([el.long, editor.eligibilityDetail].compactMap { $0 }.joined(separator: " "))
             }
-            if let cost = editor.costWord { Chip(text: cost, tint: .secondary).help("What the model turns that made this version charged. Unknown is never shown as $0.") }
+            if let cost = editor.costWord { Chip(text: cost, tone: .neutral).help("What the model turns that made this version charged. Unknown is never shown as $0.") }
             if let note = editor.noteLine { Text(verbatim: note).font(.caption).foregroundStyle(.secondary).help(editor.version?.notes.joined(separator: "\n") ?? "") }
         }
     }
 }
 
-private func levelColor(_ level: ResumeCheckLevel) -> Color {
+private func levelTone(_ level: ResumeCheckLevel) -> SemanticTone {
     switch level {
-    case .ok: .green
-    case .caution: .orange
-    case .bad: .red
-    case .notRun: .gray
+    case .ok: .healthy
+    case .caution: .warning
+    case .bad: .problem
+    case .notRun: .neutral
     }
 }
 
@@ -247,11 +247,11 @@ struct ResumeStudioStatus: View {
                 .accessibilityIdentifier("studio.notice")
             }
             ForEach(editor.warnings, id: \.self) { w in
-                Label(w, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.orange)
+                Label(w, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.warning)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let note = editor.editNote {
-                Text(verbatim: note).font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                Text(verbatim: note).font(.caption).foregroundStyle(.warning).fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("studio.editNote")
             }
         }
@@ -273,8 +273,7 @@ struct ResumeStudioStatus: View {
         case let .fitting(cancelling): (cancelling ? "Stopping…" : "Fitting the page in Chrome…",
                                          "This can take up to \(Int(ResumeStudioClient.Timeouts.standard.renderFit / 60)) minutes. Your draft is kept if you stop.")
         }
-        return HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
+        return InlineLoadingStatus(alignment: .firstTextBaseline, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                 Text(detail).font(.caption).foregroundStyle(.secondary)
@@ -288,7 +287,7 @@ struct ResumeStudioStatus: View {
         if let text = ResumeWords.failure(f) {
             VStack(alignment: .leading, spacing: 4) {
                 Label { Text(verbatim: text.message).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) } icon: {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.warning)
                 }
                 if let cost = text.costNote { Text(verbatim: cost).font(.caption).fixedSize(horizontal: false, vertical: true) }
                 HStack {
@@ -336,7 +335,7 @@ struct ResumeOutline: View {
                     ResumeSectionBlock(editor: editor, section: section)
                 }
             } else if editor.loading == .loading {
-                ProgressView().controlSize(.small)
+                AccessibleSpinner("Loading resume outline")
             } else {
                 Text(verbatim: editor.editBlockedReason ?? "There is nothing to edit yet.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -355,27 +354,39 @@ private struct ResumeSectionBlock: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text(verbatim: section.title).font(.headline)
-                    .accessibleHeading(.h2)
-                if section.isEmpty { Text("not on the page").font(.caption).foregroundStyle(.secondary) }
-                Spacer()
-                if editor.reorderable.contains(section.title) {
-                    let canUp = editor.canMoveSection(section.title, by: -1)
-                    let canDown = editor.canMoveSection(section.title, by: 1)
-                    ReorderControlPair(
-                        itemName: "\(section.title) section",
-                        canMoveUp: canUp,
-                        canMoveDown: canDown,
-                        isEnabled: editor.canEdit,
-                        moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
-                        moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
-                        onMoveUp: { editor.moveSection(section.title, by: -1) },
-                        onMoveDown: { editor.moveSection(section.title, by: 1) }
-                    )
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(verbatim: section.title).font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .accessibleHeading(.h2)
+                    if section.isEmpty {
+                        Text("not on the page")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
                 }
-                if section.kind == .entries { addEntryMenu }
-                if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                HStack(spacing: 8) {
+                    if editor.reorderable.contains(section.title) {
+                        let canUp = editor.canMoveSection(section.title, by: -1)
+                        let canDown = editor.canMoveSection(section.title, by: 1)
+                        ReorderControlPair(
+                            itemName: "\(section.title) section",
+                            canMoveUp: canUp,
+                            canMoveDown: canDown,
+                            isEnabled: editor.canEdit,
+                            moveUpHelp: canUp ? "Move this section up among the project sections." : "This section is already first among the reorderable sections.",
+                            moveDownHelp: canDown ? "Move this section down among the project sections." : "This section is already last among the reorderable sections.",
+                            onMoveUp: { editor.moveSection(section.title, by: -1) },
+                            onMoveDown: { editor.moveSection(section.title, by: 1) }
+                        )
+                    }
+                    if section.kind == .entries { addEntryMenu }
+                    if section.kind == .bullets { SwapButton(editor: editor, place: .summary(section.title), title: "Add bullet") }
+                }
+                .fixedSize(horizontal: true, vertical: false)
             }
             ForEach(editor.issues(for: .section(section.title))) { IssueText(issue: $0) }
             switch section.kind {
@@ -410,6 +421,9 @@ private struct ResumeSectionBlock: View {
 }
 
 private struct ResumeEntryBlock: View {
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     let editor: ResumeStudioEditor
     let section: ResumeDraft.Section
     let entry: ResumeDraft.EntryRow
@@ -418,53 +432,81 @@ private struct ResumeEntryBlock: View {
     private var pool: ResumePool.Entry? { editor.pool?.entry(entry.id) }
 
     var body: some View {
+        let entryIssues = editor.issues(for: .entry(entry.id))
+        let hasBlockingIssue = entryIssues.contains { $0.blocking }
         VStack(alignment: .leading, spacing: 6) {
             let entryTitle = entry.overrides.title.isEmpty ? (pool?.title ?? entry.id) : entry.overrides.title
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(verbatim: entryTitle).font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .accessibleHeading(.h3)
                     let sub = [entry.overrides.org.isEmpty ? pool?.org ?? "" : entry.overrides.org,
                                entry.overrides.dates.isEmpty ? pool?.dates ?? "" : entry.overrides.dates].filter { !$0.isEmpty }.joined(separator: " · ")
-                    if !sub.isEmpty { Text(verbatim: sub).font(.caption).foregroundStyle(.secondary) }
+                    if !sub.isEmpty {
+                        Text(verbatim: sub)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                    if hasBlockingIssue && dynamicTypeSize.isAccessibilitySize {
+                        AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                            .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
+                            .padding(.top, 2)
+                    }
                 }
-                Spacer()
-                SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
-                AccessibleDisclosureButton(
-                    "Override \(entryTitle) fields",
-                    systemImage: "slider.horizontal.3",
-                    help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
-                    isExpanded: showOverrides || !entry.overrides.isEmpty
-                ) {
-                    showOverrides.toggle()
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                if hasBlockingIssue && !dynamicTypeSize.isAccessibilitySize {
+                    AccessibleStatusBadge("Blocking", tone: .error, systemImage: "exclamationmark.circle.fill")
+                        .accessibilityIdentifier("studio.entry.blocking.\(entry.id)")
                 }
-                .buttonStyle(.borderless)
-                .accessibilityIdentifier("studio.overrides.\(entry.id)")
-                let canUp = editor.canMoveEntry(entry.id, by: -1)
-                let canDown = editor.canMoveEntry(entry.id, by: 1)
-                ReorderControlPair(
-                    itemName: entryTitle,
-                    canMoveUp: canUp,
-                    canMoveDown: canDown,
-                    isEnabled: editor.canEdit,
-                    moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
-                    moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
-                    onMoveUp: { editor.moveEntry(entry.id, by: -1) },
-                    onMoveDown: { editor.moveEntry(entry.id, by: 1) }
-                )
-                AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
-                    editor.removeEntry(entry.id)
+                HStack(spacing: 6) {
+                    SwapButton(editor: editor, place: .entry(entry.id), title: "Swap")
+                    AccessibleDisclosureButton(
+                        "Override \(entryTitle) fields",
+                        systemImage: "slider.horizontal.3",
+                        help: "Override this entry's title, organization, stack, lead line or dates for this resume.",
+                        isExpanded: showOverrides || !entry.overrides.isEmpty
+                    ) {
+                        showOverrides.toggle()
+                    }
+                    .accessibilityIdentifier("studio.overrides.\(entry.id)")
+                    let canUp = editor.canMoveEntry(entry.id, by: -1)
+                    let canDown = editor.canMoveEntry(entry.id, by: 1)
+                    ReorderControlPair(
+                        itemName: entryTitle,
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this entry up." : "This entry is already first in this section.",
+                        moveDownHelp: canDown ? "Move this entry down." : "This entry is already last in this section.",
+                        onMoveUp: { editor.moveEntry(entry.id, by: -1) },
+                        onMoveDown: { editor.moveEntry(entry.id, by: 1) }
+                    )
+                    AccessibleIconButton("Remove \(entryTitle)", systemImage: "xmark.circle", help: "Take this entry off the page.") {
+                        editor.removeEntry(entry.id)
+                    }
+                    .disabled(!editor.canEdit)
                 }
-                .buttonStyle(.borderless)
-                .disabled(!editor.canEdit)
+                .fixedSize(horizontal: true, vertical: false)
             }
-            ForEach(editor.issues(for: .entry(entry.id))) { IssueText(issue: $0) }
+            ForEach(entryIssues) { IssueText(issue: $0) }
             if showOverrides || !entry.overrides.isEmpty { overrides }
             BulletGroups(editor: editor, place: .entry(entry.id), rows: entry.bullets)
         }
         .padding(10)
         .background(.background.secondary, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(editor.issues(for: .entry(entry.id)).contains { $0.blocking } ? Color.red.opacity(0.6) : Color.clear))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(
+                    hasBlockingIssue
+                        ? AccessibleStatusTone.error.borderColor(for: colorScheme, contrast: colorSchemeContrast)
+                        : Color.clear,
+                    lineWidth: hasBlockingIssue ? (colorSchemeContrast == .increased ? 2.5 : 2) : 0
+                )
+        )
     }
 
     private var overrides: some View {
@@ -505,7 +547,7 @@ private struct IssueText: View {
             Image(systemName: issue.blocking ? "exclamationmark.circle.fill" : "info.circle")
         }
         .font(.caption)
-        .foregroundStyle(issue.blocking ? Color.red : Color.orange)
+        .foregroundStyle(issue.blocking ? Color.problem : Color.warning)
         .accessibilityIdentifier("studio.issue")
     }
 }
@@ -524,25 +566,23 @@ private struct BulletGroups: View {
             ForEach(Array(groups.enumerated()), id: \.offset) { index, range in
                 let canUp = index > 0
                 let canDown = index < groups.count - 1
-                HStack(alignment: .top, spacing: 6) {
+                HStack(alignment: .top, spacing: 8) {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(Array(rows[range].enumerated()), id: \.element.id) { offset, row in
                             BulletRowView(editor: editor, place: place, row: row, attached: offset > 0)
                         }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    HStack(spacing: 4) {
-                        ReorderControlPair(
-                            itemName: "bullet group \(index + 1)",
-                            canMoveUp: canUp,
-                            canMoveDown: canDown,
-                            isEnabled: editor.canEdit,
-                            moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
-                            moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
-                            onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
-                            onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
-                        )
-                    }
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    ReorderControlPair(
+                        itemName: "bullet group \(index + 1)",
+                        canMoveUp: canUp,
+                        canMoveDown: canDown,
+                        isEnabled: editor.canEdit,
+                        moveUpHelp: canUp ? "Move this bullet group up." : "This bullet group is already first.",
+                        moveDownHelp: canDown ? "Move this bullet group down." : "This bullet group is already last.",
+                        onMoveUp: { editor.moveGroup(in: place, from: index, toOffset: index - 1) },
+                        onMoveDown: { editor.moveGroup(in: place, from: index, toOffset: index + 2) }
+                    )
                 }
                 .padding(.vertical, 2)
                 .accessibilityElement(children: .contain)
@@ -631,7 +671,7 @@ private struct BulletRowView: View {
             }
             if row.included, editor.orphanBullets.contains(row.id) {
                 Label(ResumeOrphans.words, systemImage: "text.alignleft")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(.warning)
                     .help("rkb's fit report names this bullet: its last line is a single word. The wording is reviewed text, so it cannot be reworded here; swap it, or move it, to change the break.")
                     .accessibilityIdentifier("studio.orphan.\(row.id)")
             }
@@ -684,7 +724,7 @@ private struct SwapPopover: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 HighlightedText(text: c.bullet.text, terms: editor.keywordTerms).font(.callout).fixedSize(horizontal: false, vertical: true)
                                 HStack {
-                                    if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.orange) }
+                                    if !c.hits.isEmpty { Text(verbatim: c.hits.joined(separator: ", ")).font(.caption).foregroundStyle(.warning) }
                                     Spacer()
                                     if c.bullet.follows != nil { Text("continues another bullet").font(.caption2).foregroundStyle(.secondary) }
                                     Button("Add") { editor.addBullet(c.bullet.id, to: place); close() }
@@ -705,22 +745,24 @@ private struct SwapPopover: View {
                         }
                     }
                 }
-                .frame(maxHeight: 360)
+                .scaledMaxHeight(360)
             }
         }
         .padding(14)
-        .frame(width: 440)
+        .scaledPopoverFrame(width: 440)
     }
 }
 
 /// A bullet's text with the posting's keywords it contains set apart.
 struct HighlightedText: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let text: String
     let terms: [String]
 
     var body: some View {
+        let highlightColor = SemanticTone.warning.foreground(for: colorSchemeContrast)
         ResumeKeywordHits.segments(in: text, terms: terms).reduce(Text("")) { acc, run in
-            acc + (run.hit ? Text(verbatim: run.text).bold().foregroundColor(.orange) : Text(verbatim: run.text))
+            acc + (run.hit ? Text(verbatim: run.text).bold().foregroundColor(highlightColor) : Text(verbatim: run.text))
         }
     }
 }
@@ -728,6 +770,7 @@ struct HighlightedText: View {
 // MARK: - Preview
 
 struct ResumePreviewPane: View {
+    @Environment(\.colorSchemeContrast) private var colorSchemeContrast
     let editor: ResumeStudioEditor
     /// No PDFKit or WebKit view (the view smoke test: `ImageRenderer` draws only a placeholder for them).
     var flat = false
@@ -779,14 +822,14 @@ struct ResumePreviewPane: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack {
                     Label("Layout not fitted — Fit to check pages", systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout.weight(.semibold)).foregroundStyle(.orange)
+                        .font(.callout.weight(.semibold)).foregroundStyle(SemanticTone.warning.foreground(for: colorSchemeContrast))
                     Spacer()
                     if editor.pdf != nil { Button("Show v\(editor.shownVersion ?? 0) as saved") { editor.showSaved() } }
                 }
                 WrapLayout(spacing: 6) {
                     let lint = ResumeWords.lint(html.checks.lint), figures = ResumeWords.figures(html.checks.figures)
-                    Chip(text: lint.short, tint: levelColor(lint.level)).help(lint.long)
-                    Chip(text: figures.short, tint: levelColor(figures.level)).help(figures.long)
+                    Chip(text: lint.short, tone: levelTone(lint.level)).help(lint.long)
+                    Chip(text: figures.short, tone: levelTone(figures.level)).help(figures.long)
                     ForEach(html.notes, id: \.self) { Text(verbatim: $0).font(.caption).foregroundStyle(.secondary) }
                 }
                 Text("This is how rkb draws the page on screen. The page count and the line breaks are not measured until you Fit.")
@@ -794,13 +837,13 @@ struct ResumePreviewPane: View {
             }
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.12))
+            .semanticSurface(.warning, in: Rectangle())
             .accessibilityIdentifier("studio.unfitted")
         } else if let pdf = editor.pdf {
             HStack {
                 Text("v\(pdf.version) as fitted").font(.caption).foregroundStyle(.secondary)
                 if editor.isDirty {
-                    Text("Your edits are not drawn here. Preview shows them; Fit saves them.").font(.caption).foregroundStyle(.orange)
+                    Text("Your edits are not drawn here. Preview shows them; Fit saves them.").font(.caption).foregroundStyle(.warning)
                 }
                 Spacer()
             }
@@ -830,7 +873,7 @@ struct ResumeStudioFileBar: View {
                 .disabled(!editor.hasPDF || working)
                 .help(editor.hasPDF ? "Open a copy of this version's PDF in Preview." : "This version has no PDF: Fit it first.")
                 .accessibilityIdentifier("studio.openPreview")
-            if let message { Text(verbatim: message).font(.caption).foregroundStyle(.orange).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
+            if let message { Text(verbatim: message).font(.caption).foregroundStyle(.warning).lineLimit(2).fixedSize(horizontal: false, vertical: true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)

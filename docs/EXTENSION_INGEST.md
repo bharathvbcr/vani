@@ -142,10 +142,11 @@ For a `pg` board:
 - **`link_pattern`:** derived from the scraped job URLs. It is `^https://{QuoteMeta(host)}/{QuoteMeta(longest common path prefix)}`.
   - Every scraped job URL must match it, and so must at least two distinct ones.
   - If the job URLs span more than one host, the status is `invalid`, with a reason.
-  - The link host may differ from the listing host.
+  - The link host may differ from the listing host only when it is same-site (same registrable domain or subdomain) with `page.url` or matches a recognized hosted ATS domain (Workday, Greenhouse, Lever, Ashby, SmartRecruiters, Taleo/Oracle HCM, iCIMS, BambooHR, Rippling, SuccessFactors). The same host-scope rule is enforced for every `jobs[].url` in the extension, Swift native host, and Go CLI.
 - **`allowed_hosts`:** the listing host is added. This is the same thing `watchlist add --allow-host` does.
   - **Security impact:** this widens what the daemon may fetch.
-  - It happens only with `save_search`, which is sent only after the user clicks "Save search" in the extension. It never follows from anything on the page.
+  - **Sender and store-build boundaries:** the extension background worker accepts `ingestJobs` only from `popup`, `extensionTab`, and `topFrame` (and `bootCrawler` only from `topFrame`), refusing subframes with `bad_request`. Chrome Web Store (`VANI_STORE_BUILD`) builds refuse `ingestJobs` and `armSaveSearch` with `unavailable`.
+  - **Popup-armed `save_search` contract:** `popup` and `extensionTab` senders may set `save_search: true` directly. A `topFrame` sender (such as a multi-page `crawlToVani` run that continues after the popup closes) may send `save_search: true` only by consuming a short-lived, single-use grant stored in `chrome.storage.session` and armed by the toolbar popup (`armSaveSearch`) for that exact `(tabId, pageOrigin)`. The on-page scraped drawer always sends `save_search: false` and directs users to the toolbar popup to save a daily search. Widening `allowed_hosts` never follows from unprompted page content.
   - The `pg` adapter still honours `robots.txt` and pacing.
 
 `company` is taken from the majority company of the scraped jobs. When there is none, it falls back to the page title, then to the host.

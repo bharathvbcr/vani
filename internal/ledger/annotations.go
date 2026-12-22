@@ -48,6 +48,15 @@ const (
 	// written when the shadow tier names it (the escalation tier tags each
 	// reading with llm.triage_model as it was that run).
 	AnnTriageSuffixShadowModel = ".shadow_model"
+	// AnnTriageSuffixShadowMode records the conditioning mode under which a
+	// shadow reading was collected (e.g. "drop_candidates"), so eval reports
+	// can separate conditioned subsets from uniform shadow samples on read.
+	AnnTriageSuffixShadowMode = ".shadow_mode"
+	// AnnTriageCacheSkip marks a triage reading that must not be seeded into
+	// ReadCache on future runs (for example when escalate.max_per_run was
+	// exhausted and an un-escalated primary reading was kept). It starts with
+	// AnnTriagePrefix so a fresh triage forgets it automatically.
+	AnnTriageCacheSkip = AnnTriagePrefix + "cache_skip"
 	// AnnTriageSuffixDisagree is "true" when primary and shadow both answered
 	// and chose different values.
 	AnnTriageSuffixDisagree = ".disagree"
@@ -74,6 +83,12 @@ const (
 	// slot had a non-outage reading ("triage.partial_outage"). It starts with
 	// AnnTriagePrefix, so a clean re-triage or reopen forgets it automatically.
 	AnnTriagePartialOutage = AnnTriagePrefix + "partial_outage"
+	// AnnTriageEscalationCapped marks a triage reading whose escalation
+	// candidate slots were partially or wholly skipped because max_per_run was
+	// reached ("triage.escalation_capped"). ReadCache refuses to inherit from a
+	// capped record so later runs can escalate matching postings. Because it
+	// starts with AnnTriagePrefix, re-triage and reopen forget it automatically.
+	AnnTriageEscalationCapped = AnnTriagePrefix + "escalation_capped"
 	// AnnTriageKept holds the score a posting had when its description changed
 	// in a near-identical way and its triage was kept ("triage.kept_across_edit").
 	// It starts with AnnTriagePrefix, so the next real change forgets it.

@@ -42,7 +42,7 @@ public final class NativeLanes: @unchecked Sendable {
         case "jobFind", "jobMark": return .lookup
         case "jobStart", "jobResult": return .jobs
         case "similar": return .similar
-        case "jobsIngest": return .ingest
+        case "jobsIngest", "diagnosticBundleChunk", "diagnosticBundleFinish": return .ingest
         case "contacts":
             let sub = (obj["request"] as? [String: Any])?["op"] as? String
             return sub == "choose" ? .contactsChoose : .contacts

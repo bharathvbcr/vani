@@ -43,11 +43,13 @@ final class RetriageBatchModel {
     var onManualChange: () async -> Void = {}
     /// The one-posting re-triage is in flight.
     var otherBusy: () -> Bool = { false }
+    @ObservationIgnored var feedback: FeedbackCoordinator?
     private var flag: CancelFlag?
     private var generation = 0
 
-    init(client: (() -> RetriageBatchClient)?) {
+    init(client: (() -> RetriageBatchClient)?, feedback: FeedbackCoordinator? = nil) {
         self.client = client
+        self.feedback = feedback
     }
 
     var isAvailable: Bool { client != nil }
@@ -77,13 +79,16 @@ final class RetriageBatchModel {
         guard let client, blockedReason(for: jobs) == nil else { return }
         let keys = jobs.map(\.key)
         begin(.estimating(count: keys.count))
+        feedback?.announceStatus("Asking Vani what reading \(keys.count) \(keys.count == 1 ? "role" : "roles") would cost.")
         let c = client(), flag = flag, gen = generation
         Task {
             let result = await BlockingWork.value { c.plan(keys, cancellation: flag) }
             guard gen == generation else { return }
             switch result {
             case let .success(plan): phase = .confirming(plan)
-            case let .failure(f): phase = .failed(f)
+            case let .failure(f):
+                phase = .failed(f)
+                announceFailure(f)
             case .cancelled: phase = .idle
             }
         }
@@ -96,6 +101,7 @@ final class RetriageBatchModel {
         guard confirmation.canConfirm else { return }
         let keys = confirmation.keys, skip = skipRead
         begin(.running(total: keys.count, cancelling: false))
+        feedback?.announceStatus("Asking \(RetriageWords.displayModel(plan.model)) to re-triage \(keys.count) \(keys.count == 1 ? "role" : "roles").")
         rows = Dictionary(uniqueKeysWithValues: keys.map { ($0, RetriageRowState.queued) })
         let c = client(), flag = flag, gen = generation
         Task {
@@ -115,6 +121,7 @@ final class RetriageBatchModel {
                 // Readings may have landed before it failed: keep their rows, say what failed.
                 markNotAsked()
                 phase = .failed(f)
+                announceFailure(f)
             }
             await onManualChange()
         }
@@ -141,6 +148,19 @@ final class RetriageBatchModel {
     private func finish(_ summary: RetriageBatchSummary) {
         markNotAsked()
         phase = .finished(summary)
+        feedback?.announceStatus(RetriageBatchPresentation.summaryLine(summary))
+    }
+
+    private func announceFailure(_ failure: RetriageFailure) {
+        let text = RetriagePresentation.errorText(for: failure)
+        var message = text?.message ?? failure.message
+        if let cost = text?.costNote {
+            message += " \(cost)"
+        }
+        if kept > 0 {
+            message += " \(kept) \(kept == 1 ? "reading was" : "readings were") kept before it failed."
+        }
+        feedback?.announceStatus(message)
     }
 
     private func markNotAsked() {
@@ -164,6 +184,7 @@ final class RetriageBatchModel {
         case let .running(total, _):
             flag?.set()
             phase = .running(total: total, cancelling: true)
+            feedback?.announceStatus("Stopping batch re-triage.")
         default:
             break
         }

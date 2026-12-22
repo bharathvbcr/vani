@@ -213,6 +213,45 @@ func TestStrictParsing(t *testing.T) {
 	}
 }
 
+func TestMissingProbabilityFailsClosed(t *testing.T) {
+	cases := map[string]string{
+		"no probabilities or confidence": `{"answers":{"mode":{"choice":"remote"},"level":{"choice":"senior","confidence":0.8}}}`,
+		"choice absent from map":         `{"answers":{"mode":{"choice":"remote","probabilities":{"onsite":0.2}},"level":{"choice":"senior","confidence":0.8}}}`,
+		"empty probabilities map":        `{"answers":{"mode":{"choice":"remote","probabilities":{}},"level":{"choice":"senior","confidence":0.8}}}`,
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			b, _, _ := newBackend(t, Config{}, ok(body))
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Slots["mode"]; got.Reading != decide.Failed || got.Detail != "missing_probability" || got.Value != "" || got.Jev != nil {
+				t.Errorf("mode = %+v, want Failed/missing_probability", got)
+			}
+			if got := a.Slots["level"]; got.Reading != decide.Answered || got.Value != "senior" || got.Jev == nil || got.Jev.Probability != 0.8 {
+				t.Errorf("level = %+v: sibling slot poisoned", got)
+			}
+		})
+	}
+	// An explicit 0.0 probability (in probabilities or confidence) is still answered.
+	for name, body := range map[string]string{
+		"explicit zero in probabilities": `{"answers":{"mode":{"choice":"remote","probabilities":{"remote":0}},"level":{"choice":"senior","confidence":0.8}}}`,
+		"explicit zero confidence":       `{"answers":{"mode":{"choice":"remote","confidence":0},"level":{"choice":"senior","confidence":0.8}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, _, _ := newBackend(t, Config{}, ok(body))
+			a, err := b.Decide(context.Background(), question())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := a.Slots["mode"]; got.Reading != decide.Answered || got.Value != "remote" || got.Jev == nil || got.Jev.Probability != 0 {
+				t.Errorf("mode = %+v, want Answered with Probability 0", got)
+			}
+		})
+	}
+}
+
 func TestRetries429ThenSucceeds(t *testing.T) {
 	b, d, sleeps := newBackend(t, Config{}, step{status: 429, body: "slow down"}, step{status: 503}, ok(goodResp))
 	a, err := b.Decide(context.Background(), question())
@@ -356,26 +395,55 @@ func TestLoopbackHttpWithoutKeySendsNoAuthorization(t *testing.T) {
 	}
 }
 
-// The env key belongs to OpenRouter: moving the endpoint must not move the
-// key with it. Only Config.Key goes to another host.
-func TestEnvKeyNeverLeavesOpenRouter(t *testing.T) {
-	getenv := env(map[string]string{DefaultKeyEnv: testKey, "CUSTOM_KEY": testKey})
+// The default OpenRouter env key belongs to OpenRouter: moving the endpoint
+// without setting KeyEnv must not forward OPENROUTER_API_KEY to another host.
+// Explicit KeyEnv resolves for custom HTTPS and loopback endpoints, rejects
+// keys with line breaks, returns ErrNoKey when unset, and yields to explicit Key.
+func TestEnvKeyResolutionAcrossEndpoints(t *testing.T) {
+	getenv := env(map[string]string{DefaultKeyEnv: testKey, "CUSTOM_KEY": "custom-secret"})
 	for _, ep := range []string{"https://decisions.example.com/v1", "http://127.0.0.1:9/v1"} {
-		for _, keyEnv := range []string{"", "CUSTOM_KEY"} {
-			d := &fakeDoer{steps: []step{ok(goodResp)}}
-			b, err := New(Config{Endpoint: ep, KeyEnv: keyEnv, Getenv: getenv}, d)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := b.Decide(context.Background(), question()); err != nil {
-				t.Fatal(err)
-			}
-			if got := d.reqs[0].Header.Get("Authorization"); got != "" {
-				t.Errorf("%s (KeyEnv %q): env key forwarded to a non-OpenRouter host", ep, keyEnv)
+		// Unset KeyEnv on non-OpenRouter endpoints sends no Authorization header
+		// and does not forward OPENROUTER_API_KEY.
+		d := &fakeDoer{steps: []step{ok(goodResp)}}
+		b, err := New(Config{Endpoint: ep, Getenv: getenv}, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.Decide(context.Background(), question()); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.reqs[0].Header.Get("Authorization"); got != "" {
+			t.Errorf("%s (empty KeyEnv): default env key forwarded to a non-OpenRouter host", ep)
+		}
+
+		// Configured KeyEnv resolves and sends Authorization: Bearer <key>.
+		d = &fakeDoer{steps: []step{ok(goodResp)}}
+		b, err = New(Config{Endpoint: ep, KeyEnv: "CUSTOM_KEY", Getenv: getenv}, d)
+		if err != nil {
+			t.Fatalf("%s (KeyEnv CUSTOM_KEY): %v", ep, err)
+		}
+		if _, err := b.Decide(context.Background(), question()); err != nil {
+			t.Fatal(err)
+		}
+		if got := d.reqs[0].Header.Get("Authorization"); got != "Bearer custom-secret" {
+			t.Errorf("%s (KeyEnv CUSTOM_KEY): Authorization = %q, want Bearer custom-secret", ep, got)
+		}
+
+		// Configured KeyEnv returns ErrNoKey when unset or blank.
+		for _, emptyEnv := range []func(string) string{env(nil), env(map[string]string{"CUSTOM_KEY": "   "})} {
+			if _, err := New(Config{Endpoint: ep, KeyEnv: "CUSTOM_KEY", Getenv: emptyEnv}, &fakeDoer{}); !errors.Is(err, ErrNoKey) {
+				t.Errorf("%s (unset KeyEnv): err = %v, want ErrNoKey", ep, err)
 			}
 		}
-		d := &fakeDoer{steps: []step{ok(goodResp)}}
-		b, err := New(Config{Endpoint: ep, Key: "explicit", Getenv: getenv}, d)
+
+		// Configured KeyEnv rejects keys with line breaks without echoing the key.
+		if _, err := New(Config{Endpoint: ep, KeyEnv: "CUSTOM_KEY", Getenv: env(map[string]string{"CUSTOM_KEY": "bad\nkey"})}, &fakeDoer{}); err == nil || strings.Contains(err.Error(), "bad") {
+			t.Errorf("%s (newline KeyEnv): err = %v", ep, err)
+		}
+
+		// Explicit Config.Key takes precedence over KeyEnv (even when KeyEnv is unset).
+		d = &fakeDoer{steps: []step{ok(goodResp)}}
+		b, err = New(Config{Endpoint: ep, Key: "explicit", KeyEnv: "MISSING_KEY", Getenv: env(nil)}, d)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -554,13 +622,17 @@ func TestRouterSkipsJevAfterAuthFailure(t *testing.T) {
 }
 
 type fakeSpend struct {
-	allowErr  error
-	charged   []float64
-	keys      []string
-	chargeErr error
+	allowErr   error
+	allowCalls int
+	charged    []float64
+	keys       []string
+	chargeErr  error
 }
 
-func (f *fakeSpend) Allow(context.Context, string) error { return f.allowErr }
+func (f *fakeSpend) Allow(context.Context, string) error {
+	f.allowCalls++
+	return f.allowErr
+}
 func (f *fakeSpend) Charge(_ context.Context, key string, usd float64) error {
 	f.keys = append(f.keys, key)
 	f.charged = append(f.charged, usd)

@@ -8,16 +8,15 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Vani/internal/config"
+	"github.com/bharathvbcr/Vani/internal/decide/fielddecide"
 	"github.com/bharathvbcr/Vani/internal/decide/fieldtriage"
-	"github.com/bharathvbcr/Vani/internal/decide/fmbackend"
-	"github.com/bharathvbcr/Vani/internal/decide/llmbackend"
 	"github.com/bharathvbcr/Vani/internal/draft"
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/jarvisio"
 	"github.com/bharathvbcr/Vani/internal/suggest"
 	"github.com/bharathvbcr/decide"
 	"github.com/bharathvbcr/decide/jev"
@@ -36,7 +35,7 @@ var suggestDecider = func(w *wired, p llm.Provider) (decide.Decider, error) { re
 var (
 	suggestDecisionEndpoint string
 	suggestDecisionDoer     = func(cfg config.Config) (egress.Doer, error) {
-		return egress.New(egress.Config{AllowedHosts: cfg.AllowedHosts})
+		return egress.New(decisionEgressConfig(cfg.AllowedHosts))
 	}
 )
 
@@ -84,32 +83,50 @@ func (e *env) suggestOnce() ([]suggest.Suggestion, string, error) {
 		return nil, draft.CodeBadRequest, err
 	}
 
-	cfg, err := e.loadPromptConfig(false)
+	cfg, err := e.loadConfig()
 	if err != nil {
 		return nil, codeConfig, err
-	}
-	if cfg.LLM.Provider == "" || cfg.LLM.Model == "" {
-		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
 	}
 	ctx, cancel := signalContext()
 	defer cancel()
 
-	ident, err := loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	// One Jarvis read serves the owner identity and the contact matcher below,
+	// and its failure keeps its own code.
+	var jarvisValues map[string]string
+	var ident *ownerIdentity
+	if _, configured := autofillJarvisStore(); configured {
+		jarvisValues, err = loadJarvisContactMap(ctx)
+		if err != nil {
+			return nil, jarvisio.CodeUnavailable, fmt.Errorf("suggest: %w", err)
+		}
+		ident, err = loadOwnerIdentityWithJarvisStrings(cfg, e.stateDir, jarvisContactStrings(jarvisValues))
+	} else {
+		ident, err = loadOwnerIdentity(ctx, cfg, e.stateDir, openCatalog())
+	}
 	if err != nil {
 		return nil, codeConfig, fmt.Errorf("suggest: %w", err)
 	}
-	w := &wired{cfg: cfg, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
-	// One metered provider for triage and drafts: one budget ledger per process.
+	// Checked on the identity just loaded, not on a second Jarvis read.
+	if err := checkPromptSummaryWithIdentity(cfg, e.stateDir, false, ident); err != nil {
+		return nil, codeConfig, err
+	}
+	draftLLM := cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	ftLLM := cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage)
+	if !draftLLM.Configured() && !ftLLM.Configured() {
+		return nil, codeConfig, errors.New("suggest: no llm provider is configured")
+	}
+	w := &wired{cfg: cfg, workflow: config.WorkflowDraft, stateDir: e.stateDir, warn: e.stderr, ownerIdent: ident}
+	// One metered provider for triage and drafts when they share a provider.
 	p, err := draftProvider(ctx, w)
 	if err != nil {
 		return nil, codeConfig, err
 	}
-	jarvisMatch, code, err := e.loadIdentifyingMatcher(ctx, cfg, "suggest")
+	jarvisMatch, code, err := e.identifyingMatcherFor(cfg, "suggest", jarvisValues)
 	if err != nil {
 		return nil, code, err
 	}
-	// Owner identity (track words, letterhead, Jarvis catalog via loadOwnerIdentity)
-	// and the Jarvis contact identifying words (loadIdentifyingMatcher) both gate
+	// Owner identity (track words, letterhead, Jarvis catalog)
+	// and the Jarvis contact identifying words (identifyingMatcherFor) both gate
 	// the drafts and the engine: a field either one flags is not sent.
 	hasIdentifying := combineIdentifyingMatchers(jarvisMatch, ident.HasIdentifying)
 	var d pageDrafter
@@ -163,42 +180,80 @@ func (k kbFailedDrafter) Answer(context.Context, draft.AnswerRequest) (draft.Ans
 
 // fieldRouter is the decision chain for career.form_field: the on-device Apple
 // model (labels only; free, and absent or refusing on a Mac without Apple
-// Intelligence, so the next backend answers), the OpenRouter decision model
-// when configured, then the LLM. Lappi is not trained on this
-// task and the local model is only ever a shadow, so neither is asked.
+// Intelligence, so the next backend answers), the fieldtriage/autofill_decision
+// cloud decision model when configured (falling back to global decide), then
+// the fieldtriage LLM fallback (falling back to llm.triage_model).
 func (w *wired) fieldRouter(p llm.Provider) (decide.Decider, error) {
 	ctx := context.Background()
-	ident, err := w.ownerIdentity(ctx)
+	// p is the draft workflow's provider. A fieldtriage entry that names another
+	// provider or key gets its own; without a model the LLM tier is left out.
+	ftLLM, draftLLM := w.cfg.ResolveLLMWorkflow(config.WorkflowFieldTriage), w.cfg.ResolveLLMWorkflow(config.WorkflowDraft)
+	if ftLLM.Overridden && (p == nil || ftLLM.Provider != draftLLM.Provider || ftLLM.KeyEnv != draftLLM.KeyEnv || ftLLM.KeychainService != draftLLM.KeychainService) {
+		fp, err := w.providerFor(ctx, config.WorkflowFieldTriage)
+		if err != nil {
+			w.warnf("fieldtriage llm (%s/%s) disabled: %v", ftLLM.Provider, ftLLM.Model, err)
+		} else {
+			p = fp
+		}
+	}
+	tiers := []decisionTier{tierFM, tierDecision}
+	if p != nil && ftLLM.Model != "" {
+		tiers = append(tiers, tierLLM)
+	}
+	rt, err := w.buildDecisionRouter(ctx, decisionProfile{
+		Name:             "suggest",
+		Workflow:         config.WorkflowFieldTriage,
+		Tiers:            tiers,
+		Descriptions:     fieldtriage.Descriptions(),
+		Endpoint:         suggestDecisionEndpoint,
+		DoerFunc:         suggestDecisionDoer,
+		Provider:         p,
+		LogErrors:        true,
+		OptionalDecision: true,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("suggest: %w", err)
 	}
-	sc := ident.Scrubber()
-	var backends []decide.Backend
-	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(fmbackend.New(fmbackend.Config{Descriptions: fieldtriage.Descriptions()}), sc, llmbackend.ScrubModeAuto), w.warnf, nil))
-	if w.cfg.DecisionConfigured() {
-		spend, err := decide.NewDailyCap(filepath.Join(w.stateDir, "budget", openRouterBudgetFile), w.cfg.Decide.DailyUSD.OpenRouter)
+	return rt, nil
+}
+
+// fieldDecider builds a provider-agnostic fielddecide.Asker when
+// workflows.autofill_decision is configured (to a cloud decision provider or
+// lappi), or when decide.field_decisions is enabled with lappi.
+func (w *wired) fieldDecider(ctx context.Context, d egress.Doer) (*fielddecide.Asker, error) {
+	rd := w.cfg.ResolveDecisionWorkflow(config.WorkflowAutofillDecision)
+	if !rd.Overridden && !w.cfg.Decide.FieldDecisions {
+		return fielddecide.New(false, nil, w.stateDir), nil
+	}
+	if rd.Provider == config.WorkflowLappi {
+		lb, err := w.buildLocalLappiBackend(w.fieldDecideProfile())
 		if err != nil {
-			return nil, fmt.Errorf("openrouter budget: %w", err)
+			return nil, fmt.Errorf("autofill_decision lappi: %w", err)
 		}
-		d, err := suggestDecisionDoer(w.cfg)
+		if lb == nil { // not a typed nil in the backend interface
+			return fielddecide.New(true, nil, w.stateDir), nil
+		}
+		return fielddecide.New(true, lb, w.stateDir), nil
+	}
+	if !rd.Configured() {
+		return fielddecide.New(false, nil, w.stateDir), nil
+	}
+	spend, err := w.sharedDecisionDailyCap()
+	if err != nil {
+		return nil, fmt.Errorf("autofill_decision budget: %w", err)
+	}
+	if d == nil {
+		d, err = suggestDecisionDoer(w.cfg)
 		if err != nil {
 			return nil, err
 		}
-		jb, err := w.decisionBackend(ctx, jev.Config{
-			Descriptions: fieldtriage.Descriptions(),
-			Spend:        spend,
-			SpendKey:     openRouterSpendKey,
-		}, suggestDecisionEndpoint, d)
-		if err != nil {
-			w.warnf("%s (%s) disabled: %v", w.cfg.Decide.ProviderID(), w.cfg.Decide.DecisionModel(), err)
-		} else {
-			backends = append(backends, logErrors(jb, w.warnf, nil))
-		}
 	}
-	lb, err := llmbackend.New(p, llmbackend.Config{Model: w.cfg.LLM.EffectiveTriageModel()})
+	jb, err := w.decisionBackendFor(ctx, config.WorkflowAutofillDecision, jev.Config{
+		Spend:    spend,
+		SpendKey: openRouterSpendKey,
+	}, suggestDecisionEndpoint, d)
 	if err != nil {
-		return nil, fmt.Errorf("llm backend: %w", err)
+		return nil, err
 	}
-	backends = append(backends, logErrors(llmbackend.WrapBackendWithScrubber(lb, sc, llmbackend.ScrubModeAuto), w.warnf, nil))
-	return decide.NewRouter(backends...), nil
+	return fielddecide.New(true, jb, w.stateDir), nil
 }

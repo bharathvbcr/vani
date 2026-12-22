@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/manualtriage"
 	"github.com/bharathvbcr/Vani/internal/posting"
 )
 
@@ -172,6 +174,104 @@ func TestExportUsage(t *testing.T) {
 	mustCode(t, 2, "export")
 	mustCode(t, 2, "export", "bogus")
 	mustCode(t, 2, "export", "heldout", "extra")
+	mustCode(t, 2, "export", "retriage", "extra")
+}
+
+func TestExportRetriageWritesFoldedBoundTeacherCompatibleJSONL(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	rdir := manualtriage.Dir(state)
+	fixtureSHA := strings.Repeat("f", 64)
+	promptHash := strings.Repeat("a", 64)
+	textHash := strings.Repeat("1", 64)
+	promptStore := strings.Repeat("2", 64)
+
+	slots := map[string]string{
+		"role_fit":    "strong_fit",
+		"seniority":   "senior",
+		"sponsorship": "sponsors_visa",
+		"work_mode":   "remote",
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:1", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+		TextSHA256: eval.HashText("text one"), FixtureSHA: fixtureSHA, PromptHash: promptHash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:cleared", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+		TextSHA256: eval.HashText("cleared"), FixtureSHA: fixtureSHA, PromptHash: promptHash,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manualtriage.Clear(rdir, "gh:acme:cleared", jobsT0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := manualtriage.Set(rdir, manualtriage.Reading{
+		Key: "gh:acme:unbound", Slots: slots, Model: "claude-sonnet-5-5", At: jobsT0,
+		Text: textHash, Prompt: promptStore,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	defOut := filepath.Join(state, "export", "retriage", "readings.jsonl")
+	o, _ := mustCode(t, 0, "export", "retriage")
+	if !strings.Contains(o, "exported 1 bound retriage reading(s) (1 unbound skipped) to "+defOut) {
+		t.Fatalf("stdout %q", o)
+	}
+	b1, err := os.ReadFile(defOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b1), "gh:acme:cleared") || strings.Contains(string(b1), "gh:acme:unbound") {
+		t.Fatalf("cleared or unbound key leaked into export:\n%s", b1)
+	}
+	if strings.Contains(string(b1), `"op"`) {
+		t.Fatalf("event-log op field leaked into export:\n%s", b1)
+	}
+	var row manualtriage.ExportRow
+	dec := json.NewDecoder(bytes.NewReader(b1))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&row); err != nil {
+		t.Fatalf("decode export row: %v\n%s", err, b1)
+	}
+	if row.SchemaVersion != manualtriage.ExportSchemaVersion || row.V != manualtriage.ExportVersion || row.Key != "gh:acme:1" {
+		t.Fatalf("unexpected row: %+v", row)
+	}
+	if row.Slots["role_fit"] != (manualtriage.ExportSlot{Reading: "answered", Value: "strong_fit"}) {
+		t.Fatalf("unexpected role_fit slot: %+v", row.Slots["role_fit"])
+	}
+
+	// Deterministic re-export with --json and custom --out (symlink safe).
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	if err := os.WriteFile(victim, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	customOut := filepath.Join(dir, "retriage.jsonl")
+	if err := os.Symlink(victim, customOut); err != nil {
+		t.Fatal(err)
+	}
+	jo, _ := mustCode(t, 0, "export", "retriage", "--json", "--out", customOut)
+	var rep retriageExportReply
+	jdec := json.NewDecoder(strings.NewReader(jo))
+	jdec.DisallowUnknownFields()
+	if err := jdec.Decode(&rep); err != nil || rep.Path != customOut || rep.SchemaVersion != manualtriage.ExportSchemaVersion ||
+		rep.Exported != 1 || rep.SkippedUnbound != 1 || jdec.More() {
+		t.Fatalf("json reply %+v (%v): %s", rep, err, jo)
+	}
+	if vb, _ := os.ReadFile(victim); string(vb) != "keep" {
+		t.Fatalf("export wrote through symlink: %q", vb)
+	}
+	b2, err := os.ReadFile(customOut)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(b1, b2) {
+		t.Fatalf("re-export bytes differ:\n%s\n%s", b1, b2)
+	}
 }
 
 // The export follows a newly written label through the store hook that every
@@ -205,5 +305,119 @@ func TestReexportOnNewLabel(t *testing.T) {
 	}
 	if b3, _ := os.ReadFile(exportFile(state)); !bytes.Equal(b2, b3) {
 		t.Fatalf("relabel changed the export")
+	}
+}
+
+func TestReexportUpdatesSignaturesAlongsideHeldout(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	unicodeDesc := "Senior engineer in Montréal and Zürich reviewing résumé drafts for ΟΔΟΣ and ΣΥΣΤΗΜΑ teams"
+	seedExportLedger(t, state, map[string]string{"gh:u1": unicodeDesc})
+	e := &env{stateDir: state, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	s, err := e.openEvalStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(eval.Entry{Key: "gh:u1", Labels: map[string]string{"role_fit": "strong_fit"}}); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := os.ReadFile(exportFile(state)); err != nil || !strings.Contains(string(b), "gh:u1") {
+		t.Fatalf("owner_labels.jsonl not updated: %q %v", b, err)
+	}
+	sigPath := filepath.Join(state, "export", "heldout", "signatures.json")
+	sigBytes, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatalf("signatures.json not written by reexportHeldout: %v", err)
+	}
+	var doc struct {
+		Entries []struct {
+			Key       string   `json:"key"`
+			Ngrams    uint64   `json:"n_ngrams"`
+			Signature []string `json:"signature"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(sigBytes, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Entries) != 1 || doc.Entries[0].Key != "gh:u1" || doc.Entries[0].Ngrams != 7 || doc.Entries[0].Signature[0] != "038f698ac8a89232" {
+		t.Fatalf("unexpected signatures.json: %+v", doc.Entries)
+	}
+}
+
+func TestExportPostingFingerprintsSkipsShortPosting(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	long := "build the inference stack for large language models on gpus at scale"
+	seedExportLedger(t, state, map[string]string{
+		"gh:short": "five short words right here",
+		"gh:valid": long,
+	})
+	putEntry(t, state, eval.Entry{Key: "gh:short", Labels: map[string]string{"role_fit": "strong_fit"}})
+	putEntry(t, state, eval.Entry{Key: "gh:valid", Labels: map[string]string{"role_fit": "strong_fit"}})
+
+	o, e := mustCode(t, 0, "export", "posting-fingerprints")
+	if !strings.Contains(o, "exported 1 posting fingerprint(s)") {
+		t.Fatalf("stdout %q", o)
+	}
+	if !strings.Contains(e, "gh:short") || !strings.Contains(e, "fewer than 8 words") {
+		t.Fatalf("stderr missing short-posting warning: %q", e)
+	}
+	sigPath := filepath.Join(state, "export", "heldout", "signatures.json")
+	b, err := os.ReadFile(sigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil || len(doc.Entries) != 1 || doc.Entries[0].Key != "gh:valid" {
+		t.Fatalf("unexpected signatures.json (%v): %s", err, b)
+	}
+}
+
+func TestReexportDualSnapshotOnEditedPosting(t *testing.T) {
+	_, state := setup(t)
+	mustCode(t, 0, "init")
+	orig := "Original senior engineer description in Montréal building distributed systems for our core team"
+	edited := "Edited senior engineer description in Zürich building inference systems for our platform team"
+	seedExportLedger(t, state, map[string]string{"gh:ed": edited})
+
+	e := &env{stateDir: state, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	s, err := e.openEvalStore("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hOrig, err := s.PutText(orig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put(eval.Entry{Key: "gh:ed", Labels: map[string]string{"role_fit": "strong_fit"}, TextSHA256: hOrig}); err != nil {
+		t.Fatal(err)
+	}
+	heldBytes, err := os.ReadFile(exportFile(state))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCur, _ := eval.NormalizedTextSHA256(edited)
+	wantOrig, _ := eval.NormalizedTextSHA256(orig)
+	if !strings.Contains(string(heldBytes), wantCur) || !strings.Contains(string(heldBytes), wantOrig) {
+		t.Fatalf("owner_labels.jsonl missing edited or original hash:\n%s", heldBytes)
+	}
+	sigBytes, err := os.ReadFile(filepath.Join(state, "export", "heldout", "signatures.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Entries []struct {
+			Key string `json:"key"`
+		} `json:"entries"`
+	}
+	if err := json.Unmarshal(sigBytes, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Entries) != 2 || doc.Entries[0].Key != "gh:ed" || doc.Entries[1].Key != "gh:ed#orig" {
+		t.Fatalf("unexpected dual-snapshot entries: %+v", doc.Entries)
 	}
 }

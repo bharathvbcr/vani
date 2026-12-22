@@ -209,7 +209,7 @@ describe("forms that are not Workday's read exactly as on main", () => {
         "Graduation date|2016-06-15",
         "Preferred name|Sam"
       ],
-      "queries": 18
+      "queries": 12
     }
   };
   const parity = (): typeof MAIN => got.parity as typeof MAIN;

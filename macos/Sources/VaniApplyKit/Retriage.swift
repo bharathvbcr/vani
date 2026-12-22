@@ -16,8 +16,10 @@ import Foundation
 // absent optional fields are nil, and a malformed `manual_triage` on a job never fails the list.
 
 public enum RetriageWords {
-    /// What the app calls a reading Sonnet made on request ("backend":"manual").
-    public static let manualName = "Sonnet (manual)"
+    /// What the app calls the triage model when no model id is known.
+    public static let modelName = "the triage model"
+    /// What the app calls a reading made on request ("backend":"manual") when no model id is known.
+    public static let manualName = "Manual triage"
     /// Said wherever a manual reading is shown or made.
     public static let ruleSeven = "A manual reading only changes the order. It never drops a posting or brings a dropped one back."
     /// Said when the posting is already dropped.
@@ -25,10 +27,29 @@ public enum RetriageWords {
     /// Why the action is not offered on a posting no run has triaged.
     public static let untriagedReason = "Not triaged yet: no run has read this posting, so there is no reading to compare."
     /// Why a posting with no reading cannot be asked about (`store_full`). Nothing is asked or paid.
-    public static let storeFullReason = "Vani's store of Sonnet readings is full, so this role cannot be read; nothing was asked or paid. Clear readings you no longer need to make room."
-    /// What Sonnet is given. Never the owner's personal details.
+    public static let storeFullReason = "Vani's store of manual triage readings is full, so this role cannot be read; nothing was asked or paid. Clear readings you no longer need to make room."
+
+    /// Shows the active triage model id when present, falling back to `modelName`.
+    public static func displayModel(_ id: String?) -> String {
+        guard let id = id?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return modelName }
+        return id
+    }
+
+    /// Sentence-initial form of `displayModel(_:)`.
+    public static func sentenceModel(_ id: String? = nil) -> String {
+        let m = displayModel(id)
+        return m == modelName ? "The triage model" : m
+    }
+
+    /// Label for a manual reading: "<model> (manual)" when a model id is known, else `manualName`.
+    public static func manualName(model: String?) -> String {
+        guard let id = model?.trimmingCharacters(in: .whitespacesAndNewlines), !id.isEmpty else { return manualName }
+        return "\(id) (manual)"
+    }
+
+    /// What the triage model is given. Never the owner's personal details.
     public static func sentLine(model: String?) -> String {
-        "Sent to \(model.flatMap { $0.isEmpty ? nil : $0 } ?? "Sonnet"): the posting's text and your target summary, both marked as untrusted. Never your name, contact details or work authorization."
+        "Sent to \(displayModel(model)): the posting's text and your target summary, both marked as untrusted. Never your name, contact details or work authorization."
     }
 }
 
@@ -608,14 +629,15 @@ public enum RetriagePresentation {
         parts.append(capText(e))
 
         var blocked: String?
+        let model = RetriageWords.displayModel(dry.model)
         if dry.storeFull {
             blocked = RetriageWords.storeFullReason
         } else if e.capReached {
-            blocked = "Today's daily cap is already spent (decide.daily_usd.llm in Vani's config), so Sonnet cannot be asked until it resets."
+            blocked = "Today's daily language-model cap is already spent (decide.daily_usd.llm in Vani's config), so \(model) cannot be asked until it resets."
         } else if e.typicalUSD == nil && e.maxUSD == nil {
             blocked = "Vani did not say what this would cost, so it cannot be confirmed."
         }
-        let replaces = dry.manualTriage.map { _ in "A reading from Sonnet already exists for this posting. Asking again replaces it." }
+        let replaces = dry.manualTriage.map { _ in "A manual reading already exists for this posting. Asking again replaces it." }
         return RetriageConfirmation(costText: parts.joined(separator: " · "), sentText: RetriageWords.sentLine(model: dry.model),
                                     priceSource: e.priceSource, canConfirm: blocked == nil, blockedReason: blocked, replacesText: replaces)
     }
@@ -635,10 +657,11 @@ public enum RetriagePresentation {
 
     // MARK: After the spend
 
-    /// "Sonnet (manual) · 2 minutes ago"; without a time, the name alone.
-    public static func header(at: Date?, now: Date = Date(), locale: Locale = .current) -> String {
-        guard let at else { return RetriageWords.manualName }
-        return RetriageWords.manualName + " · " + relative(at, now: now, locale: locale)
+    /// "Manual triage · 2 minutes ago" (or "<model> (manual) · 2 minutes ago"); without a time, the name alone.
+    public static func header(at: Date?, model: String? = nil, now: Date = Date(), locale: Locale = .current) -> String {
+        let name = RetriageWords.manualName(model: model)
+        guard let at else { return name }
+        return name + " · " + relative(at, now: now, locale: locale)
     }
 
     public static func relative(_ at: Date, now: Date, locale: Locale = .current) -> String {
@@ -703,7 +726,7 @@ public enum RetriagePresentation {
     public static func staleNote(_ m: ManualTriage) -> String? {
         guard !m.current else { return nil }
         switch m.staleReason {
-        case "text_changed": return "This reading is out of date: the posting text changed since Sonnet read it. Ranking ignores it."
+        case "text_changed": return "This reading is out of date: the posting text changed since \(RetriageWords.displayModel(m.model)) read it. Ranking ignores it."
         case "text_gone": return "This reading is out of date: the posting text is gone, since the role closed. Ranking ignores it."
         default: return "This reading is out of date. Ranking ignores it."
         }
@@ -717,37 +740,39 @@ public enum RetriagePresentation {
     // MARK: Errors
 
     /// Plain words for a failure; nil for a `cancelled` that cost nothing (the owner stopped it).
-    public static func errorText(for failure: RetriageFailure) -> RetriageErrorText? {
+    public static func errorText(for failure: RetriageFailure, model: String? = nil) -> RetriageErrorText? {
         let detail = clipped(failure.message)
+        let inlineModel = RetriageWords.displayModel(model)
+        let leadingModel = RetriageWords.sentenceModel(model)
         let message: String
         var retry = false
         switch failure.code {
         case "cancelled":
             guard failure.cost?.wasCharged == true else { return nil }
-            message = "Stopped after Sonnet answered."
+            message = "Stopped after \(inlineModel) answered."
         case "bad_request": message = "Vani did not accept the request: \(detail)"
         case "unknown_key": message = "Vani no longer has this posting in its ledger. Refresh the list."
-        case "text_gone": message = "The posting's text was cleared after the role closed, so there is nothing to send to Sonnet."
+        case "text_gone": message = "The posting's text was cleared after the role closed, so there is nothing to send to \(inlineModel)."
         case "untriaged": message = "No run has triaged this posting yet. Let a run read it first, then re-triage it."
         case "no_llm": message = "No language-model provider is configured. Set llm.provider in Vani's config, then try again."
-        case "no_key": message = "No Anthropic key is available. Add it in Settings, then try again."
-        case "cap_reached": message = "Today's Claude spending cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
+        case "no_key": message = "No API key is available. Add it in Settings, then try again."
+        case "cap_reached": message = "Today's daily language-model cap is spent (decide.daily_usd.llm in Vani's config). Try again tomorrow."
         case "provider":
-            message = "Sonnet could not be reached, or did not answer in time. Nothing was saved."
+            message = "\(leadingModel) could not be reached, or did not answer in time. Nothing was saved."
             retry = true
         case "timeout":
-            message = "Sonnet did not answer within \(Int(RetriageClient.runTimeout)) s. Nothing was saved."
+            message = "\(leadingModel) did not answer within \(Int(RetriageClient.runTimeout)) s. Nothing was saved."
             retry = true
-        case "refused": message = "Sonnet declined to read this posting. Nothing was saved."
-        case "unsure": message = "Sonnet could not tell on at least one of the four readings, so nothing was saved."
+        case "refused": message = "\(leadingModel) declined to read this posting. Nothing was saved."
+        case "unsure": message = "\(leadingModel) could not tell on at least one of the four readings, so nothing was saved."
         case "unreadable":
-            message = "Sonnet's reply could not be used. Nothing was saved."
+            message = "\(leadingModel)'s reply could not be used. Nothing was saved."
             retry = true
         case "busy":
             message = "Another re-triage is already running. Wait for it to finish, then try again."
             retry = true
         case "store":
-            message = "Vani could not read or write its store of Sonnet readings: \(detail)"
+            message = "Vani could not read or write its store of manual triage readings: \(detail)"
             // Asking again pays again when this attempt was paid for.
             retry = failure.cost == nil
         case "store_full": message = RetriageWords.storeFullReason
@@ -762,24 +787,25 @@ public enum RetriagePresentation {
             retry = true
         default: message = detail.isEmpty ? "Re-triage failed (\(clipped(failure.code, max: 40)))." : detail
         }
-        return RetriageErrorText(message: message, costNote: failedCostNote(failure), canRetry: retry)
+        return RetriageErrorText(message: message, costNote: failedCostNote(failure, model: model), canRetry: retry)
     }
 
-    /// "Sonnet was asked and charged $0.007 but the reply could not be used." for a paid call that came
+    /// "The triage model was asked and charged $0.007 but the reply could not be used." for a paid call that came
     /// to nothing; nil when no money was reported (or none was spent).
-    static func failedCostNote(_ failure: RetriageFailure) -> String? {
-        if failure.code == "cancelled" { return stoppedCostNote(failure.cost) }
+    static func failedCostNote(_ failure: RetriageFailure, model: String? = nil) -> String? {
+        if failure.code == "cancelled" { return stoppedCostNote(failure.cost, model: model) }
         guard let cost = failure.cost, let usd = cost.usd, usd > 0 else { return nil }
-        return "Sonnet was asked and charged \(money(usd)) but the reply could not be used."
+        return "\(RetriageWords.sentenceModel(model)) was asked and charged \(money(usd)) but the reply could not be used."
     }
 
-    /// "Sonnet was asked and charged $0.007 before you stopped it."; with tokens and no price, the
+    /// "The triage model was asked and charged $0.007 before you stopped it."; with tokens and no price, the
     /// tokens; nil when nothing was charged.
-    static func stoppedCostNote(_ cost: RetriageCost?) -> String? {
+    static func stoppedCostNote(_ cost: RetriageCost?, model: String? = nil) -> String? {
         guard let cost, cost.wasCharged else { return nil }
-        if let usd = cost.usd, usd > 0 { return "Sonnet was asked and charged \(money(usd)) before you stopped it." }
+        let leadingModel = RetriageWords.sentenceModel(model)
+        if let usd = cost.usd, usd > 0 { return "\(leadingModel) was asked and charged \(money(usd)) before you stopped it." }
         let tokens = costSummary(RetriageCost(inputTokens: cost.inputTokens, outputTokens: cost.outputTokens)) ?? ""
-        return "Sonnet was asked before you stopped it: \(tokens). Vani reported no price."
+        return "\(leadingModel) was asked before you stopped it: \(tokens). Vani reported no price."
     }
 
     private static func clipped(_ s: String, max: Int = 240) -> String {

@@ -49,11 +49,14 @@ type Target struct {
 	// surface last showed the posting. Nil means none were recorded and the
 	// caller scores the posting now.
 	Scores *feedback.Scores
-	// Source and PSelect are the audit's sampling stratum and inclusion
-	// probability of a judgment (eval.Entry). A judgment drawn by the audit has
-	// both; a manual one, a mark and an impression have neither.
-	Source  string
-	PSelect float64
+	// Source, PSelect, and DrawPool are the audit's sampling stratum,
+	// inclusion probability, and draw-time stratum pool size of a judgment
+	// (eval.Entry). A judgment drawn by the audit has Source and PSelect
+	// (and DrawPool when recorded); a manual one, a mark and an impression
+	// have none.
+	Source   string
+	PSelect  float64
+	DrawPool int `json:"draw_pool,omitempty"`
 	// Cell optionally overrides CellOf(Source) for post-stratification when a
 	// sampled audit label's drop class was renamed after the label was drawn.
 	// Empty falls back to CellOf(Source). Must be empty on unsampled targets.
@@ -280,7 +283,7 @@ func Targets(labels map[posting.Key]eval.Entry, shown []feedback.Impression, m m
 			}
 			continue
 		}
-		t := Target{Judged: true, Signal: SignalJudged, Scores: scores(k), Source: e.Source, PSelect: e.PSelect}
+		t := Target{Judged: true, Signal: SignalJudged, Scores: scores(k), Source: e.Source, PSelect: e.PSelect, DrawPool: e.DrawPool}
 		switch v {
 		case "yes":
 			t.Grade = GradeYes
@@ -340,24 +343,27 @@ func recordedScores(s feedback.Scores) bool { return len(s.Factors) > 0 }
 
 // PlattSampleSet holds non-inherited triage slot readings partitioned both by
 // backend (for pooled fallback fitting) and by (backend, slot) for all
-// jdtriage.Slots, along with counts of labelled postings that were missing
-// from the ledger or skipped because their triage reading was inherited.
+// jdtriage.AllSlots, along with counts of labelled postings that were missing
+// from the ledger, skipped because their triage reading was inherited, or
+// normalized from the legacy OpenRouter primary backend name.
 type PlattSampleSet struct {
-	ByBackend map[string][]PlattSample
-	BySlot    map[string]map[string][]PlattSample
-	Missing   int
-	Inherited int
+	ByBackend     map[string][]PlattSample
+	BySlot        map[string]map[string][]PlattSample
+	Missing       int
+	Inherited     int
+	LegacyPrimary int
 }
 
 // PlattSamples sets each labelled triage slot (internal/eval, read only)
 // against the reading the ledger holds for it: one sample per answered slot
-// reading, grouped by the backend recorded for it (as written: a legacy name
-// calibrates separately) and partitioned by (backend, slot) for jdtriage.Slots.
-// Ledger records whose triage reading was inherited from a near-duplicate
-// (eval.Inherited) are excluded and counted in Inherited. A label of eval.Skip,
-// an unanswered reading, or a posting not in recs gives none. Missing counts
-// the labelled postings recs does not hold.
-func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) PlattSampleSet {
+// reading, grouped by the canonical primary backend (via names.Primary,
+// matching eval.BuildReport) and partitioned by (backend, slot) for
+// jdtriage.AllSlots. Ledger records whose triage reading was inherited from a
+// near-duplicate (eval.Inherited) are excluded and counted in Inherited. A
+// label of eval.Skip, an unanswered reading, or a posting not in recs gives
+// none. Missing counts the labelled postings recs does not hold; LegacyPrimary
+// counts answered readings mapped from eval.LegacyOpenRouterName.
+func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry, names eval.Names) PlattSampleSet {
 	byKey := make(map[posting.Key]*ledger.Record, len(recs))
 	for i := range recs {
 		byKey[recs[i].Key] = &recs[i]
@@ -387,6 +393,11 @@ func PlattSamples(recs []ledger.Record, labels map[posting.Key]eval.Entry) Platt
 			got, backend := strings.TrimSpace(a[pre]), strings.TrimSpace(a[pre+ledger.AnnTriageSuffixBackend])
 			if got == "" || backend == "" || strings.TrimSpace(a[pre+ledger.AnnTriageSuffixReading]) != "answered" {
 				continue
+			}
+			var mapped bool
+			backend, mapped = names.Primary(backend)
+			if mapped {
+				out.LegacyPrimary++
 			}
 			s := PlattSample{Key: k, Slot: sl.Name, Correct: got == want}
 			if raw := strings.TrimSpace(a[pre+ledger.AnnTriageSuffixP]); raw != "" {

@@ -172,3 +172,25 @@ func TestScrubbingBackendAdversarialInputsAndOverflowFailClosed(t *testing.T) {
 		t.Errorf("overflow backend Decide = %q, want %q", got, RedactedMask)
 	}
 }
+
+func TestScrubbingBackendUnwrap(t *testing.T) {
+	var nilWrapped *ScrubbingBackend
+	if got := nilWrapped.Unwrap(); got != nil {
+		t.Fatalf("(*ScrubbingBackend)(nil).Unwrap() = %v, want nil", got)
+	}
+
+	inner := &spyBackend{name: "spy", serves: true}
+	once := WrapBackendScrubbing(inner, []string{"Ada Lovelace"})
+	if got := once.Unwrap(); got != inner {
+		t.Fatalf("once.Unwrap() = %v, want inner %v", got, inner)
+	}
+
+	twice := WrapBackendScrubbing(once, []string{"Ada Lovelace"})
+	if got := twice.Unwrap(); got != once {
+		t.Fatalf("twice.Unwrap() = %v, want once %v", got, once)
+	}
+	u, ok := twice.Unwrap().(interface{ Unwrap() decide.Backend })
+	if !ok || u.Unwrap() != inner {
+		t.Fatalf("nested Unwrap() = %v, want inner %v", u, inner)
+	}
+}

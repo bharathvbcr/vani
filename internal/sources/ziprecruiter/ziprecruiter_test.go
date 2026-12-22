@@ -332,9 +332,14 @@ func TestPagingEndsEarly(t *testing.T) {
 		want  int
 	}{
 		{"short page", map[int][]string{0: rows("a", "b", "c", "d", "e"), 5: rows("f", "g")}, 2, 7},
+		{"short page with overlap", map[int][]string{0: rows("a", "b", "c", "d", "e"), 5: rows("d", "e", "f")}, 2, 6},
 		{"empty page", map[int][]string{0: rows("a", "b", "c", "d", "e"), 5: nil}, 2, 5},
 		{"repeat only", map[int][]string{0: rows("a", "b", "c", "d", "e"), 5: rows("a", "b", "c", "d", "e")}, 2, 5},
-		{"shifted page", map[int][]string{0: rows("a", "b", "c", "d", "e"), 5: rows("d", "e", "f", "g", "h")}, 2, 8},
+		{"shifted then repeat only", map[int][]string{
+			0:  rows("a", "b", "c", "d", "e"),
+			5:  rows("d", "e", "f", "g", "h"),
+			10: rows("d", "e", "f", "g", "h"),
+		}, 3, 8},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -349,6 +354,39 @@ func TestPagingEndsEarly(t *testing.T) {
 				t.Fatalf("%d calls, %d postings; want %d and %d", len(f.args()), len(got), c.calls, c.want)
 			}
 		})
+	}
+}
+
+func TestPagingContinuesAfterShiftedPage(t *testing.T) {
+	rows := func(names ...string) []string {
+		var out []string
+		for _, n := range names {
+			out = append(out, zrRow(key(n), n))
+		}
+		return out
+	}
+	pages := map[int][]string{
+		0:  rows("a", "b", "c", "d", "e"),
+		5:  rows("d", "e", "f", "g", "h"), // 2 overlaps from a mid-walk shift, full page
+		10: rows("i", "j", "k", "l", "m"),
+		15: rows("n", "o", "p", "q", "r"),
+		20: rows("s", "t", "u", "v", "w"),
+		25: rows("x", "y", "z", "aa", "ab"),
+	}
+	f := &fake{t: t, call: func(args map[string]any) srctest.Reply {
+		return result(page("OK", 50, pages[offsetOf(args)]))
+	}}
+	got, err := newSource(t, f, nil, nil).List(context.Background(), board)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var offs []int
+	for _, a := range f.args() {
+		offs = append(offs, offsetOf(a))
+	}
+	wantOffs := []int{0, 5, 10, 15, 20, 25}
+	if !reflect.DeepEqual(offs, wantOffs) || len(got) != 28 {
+		t.Fatalf("offsets %v, %d postings; want %v and 28", offs, len(got), wantOffs)
 	}
 }
 

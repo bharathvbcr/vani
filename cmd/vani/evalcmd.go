@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdtriage"
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/ledger"
+	"github.com/bharathvbcr/Vani/internal/rankfit"
 )
 
 // stdin is the label session's input; a variable so tests can script it.
@@ -192,6 +194,32 @@ func (e *env) openTeacherLog() (store *eval.TeacherStore, status, detail string)
 	return s, eval.TeacherProxyAvailable, ""
 }
 
+// activeTeacherTasks returns the jd_triage TeacherTasks for summary in
+// preference order for cfg: 5-slot (with domain_fit) first when domain_fit is
+// enabled in config, otherwise 4-slot fixture first, with the other mode as
+// fallback when the preferred mode has no stored readings yet.
+func activeTeacherTasks(cfg config.Config, summary string) (primary, fallback eval.TeacherTask) {
+	t4 := eval.JDTriageTask(summary)
+	t5 := eval.JDTriageTaskWithExtraSlots(summary, jdtriage.DomainFitSlot())
+	if cfg.Decide.DomainFit || cfg.Decide.UseDomainFit {
+		return t5, t4
+	}
+	return t4, t5
+}
+
+// currentTeacherTask resolves the active jd_triage TeacherTask and its
+// CurrentReadings for model and summary against store via CurrentOf.
+func currentTeacherTask(store *eval.TeacherStore, cfg config.Config, model, summary string) (eval.TeacherTask, eval.CurrentReadings) {
+	primary, fallback := activeTeacherTasks(cfg, summary)
+	if cur := store.CurrentOf(model, primary); cur.Len() > 0 {
+		return primary, cur
+	}
+	if cur := store.CurrentOf(model, fallback); cur.Len() > 0 {
+		return fallback, cur
+	}
+	return primary, store.CurrentOf(model, primary)
+}
+
 func (e *env) openTeacherReadings() eval.TeacherSource {
 	path := filepath.Join(e.stateDir, eval.TeacherFile)
 	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
@@ -216,7 +244,7 @@ func (e *env) openTeacherReadings() eval.TeacherSource {
 	if store.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyEmpty}
 	}
-	cur := store.Current(model, summary)
+	_, cur := currentTeacherTask(store, cfg, model, summary)
 	if cur.Len() == 0 {
 		return eval.TeacherSource{Status: eval.TeacherProxyNoCurrent}
 	}
@@ -276,8 +304,16 @@ func (e *env) cmdEval(args []string) error {
 		}
 		out.Report, out.HeldOut = all, &h
 	}
+	if lab, _, lerr := s.Labels(); lerr == nil {
+		if rd, rderr := e.buildReadiness(recs, lab); rderr == nil {
+			out.Readiness = &rd
+		}
+	}
 	return e.reply(*asJSON, out, nil, func() {
 		md := out.Report.Markdown()
+		if out.Readiness != nil {
+			md += out.Readiness.Markdown()
+		}
 		if out.HeldOut != nil {
 			md += out.HeldOut.Markdown()
 		}
@@ -291,9 +327,10 @@ func (e *env) cmdEval(args []string) error {
 // evalReply is `vani eval --json`: the counts behind each table, with the
 // held-out split and the windows when asked for.
 type evalReply struct {
-	Report  eval.Report        `json:"report"`
-	HeldOut *eval.HeldOut      `json:"held_out,omitempty"`
-	Windows *eval.WindowReport `json:"windows,omitempty"`
+	Report    eval.Report        `json:"report"`
+	Readiness *rankfit.Readiness `json:"readiness,omitempty"`
+	HeldOut   *eval.HeldOut      `json:"held_out,omitempty"`
+	Windows   *eval.WindowReport `json:"windows,omitempty"`
 }
 
 // evalNames reads the configured OpenRouter backend's name, which the eval
@@ -310,6 +347,9 @@ func (e *env) evalNames() (eval.Names, error) {
 	}
 	if live, _, _ := rankWeights(cfg); live != nil {
 		n.UseDomainFit = live.UseDomainFit
+	}
+	for _, r := range cfg.DropRules {
+		n.DropRules = append(n.DropRules, eval.DropRuleSpec{Slot: r.Slot, Values: r.Values, MinP: r.MinOpenRouterProb})
 	}
 	return n, nil
 }
