@@ -130,10 +130,10 @@
     },
     {
       "id": "openrouter_liquid",
-      "name": "OpenRouter (Liquid decision model)",
+      "name": "OpenRouter (decision model)",
       "category": "Cloud AI",
       "defaultState": "When running vanid triage or browser Suggest question classification (when OpenRouter key is configured)",
-      "destination": "openrouter.ai (liquid/d1.3-ultra decision model)",
+      "destination": "openrouter.ai (google/gemini-decision-2 decision model)",
       "dataLeavingDevice": "Public job-posting text (for triage) or free-text question labels only (for Suggest). Never receives saved personal answers, secrets, or self-ID.",
       "retentionWindow": "Governed by your OpenRouter account terms"
     },
