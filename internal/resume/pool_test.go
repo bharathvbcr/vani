@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/inflight"
 )
 
 // fakePoolWorker is an in-memory PoolWorker for deterministic pool unit tests.
@@ -450,15 +453,14 @@ func TestPoolCloseTerminatesAllProcesses(t *testing.T) {
 }
 
 // runPostings runs Gap + Score for count postings across workers goroutines
-// using scorer, returning total wall time.
-func runPostings(ctx context.Context, scorer Scorer, postings, workers int, jd string) (time.Duration, error) {
+// using scorer.
+func runPostings(ctx context.Context, scorer Scorer, postings, workers int, jd string) error {
 	jobs := make(chan int, postings)
 	for i := range postings {
 		jobs <- i
 	}
 	close(jobs)
 
-	start := time.Now()
 	var (
 		wg   sync.WaitGroup
 		emu  sync.Mutex
@@ -485,44 +487,63 @@ func runPostings(ctx context.Context, scorer Scorer, postings, workers int, jd s
 		}()
 	}
 	wg.Wait()
-	return time.Since(start), errors.Join(errs...)
+	return errors.Join(errs...)
 }
 
-// TestPoolParallelSpeedup is the concurrency regression test: 4 pooled DevPrism
-// workers finish 16 postings (each running sequential Gap + Score RPCs against
-// a blocking DevPrism binary) at least 3x faster than a single shared Client.
-func TestPoolParallelSpeedup(t *testing.T) {
+// holdCalls listens for the fake server's HOLD calls, passes each through gate
+// and then lets it answer. It returns the jd_text that makes a call do so.
+func holdCalls(t *testing.T, gate *inflight.Gate) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				gate.Pass()
+				conn.Close()
+			}()
+		}
+	}()
+	return "HOLD:" + ln.Addr().String()
+}
+
+// TestPoolKeepsEveryWorkerBusy is the concurrency regression test: 16 postings
+// (each a Gap then a Score against a real DevPrism process) keep all 4 pooled
+// workers in a call from the first to the last, where a single shared Client
+// answers one at a time. BenchmarkPoolParallel measures the time this saves.
+func TestPoolKeepsEveryWorkerBusy(t *testing.T) {
 	const (
 		postings = 16
 		workers  = 4
-		jd       = "DELAY:50" // 50ms per RPC => 100ms per posting
 	)
 	ctx := context.Background()
 	cfg := fakeConfig(t)
+	cfg.CallTimeout = time.Minute // the gate gives up long before this
 
 	// Baseline: single Client shared across 4 goroutines (serializes on Client.mu).
-	single := startFake(t, cfg)
-	singleDur, err := runPostings(ctx, single, postings, workers, jd)
-	if err != nil {
+	one := inflight.New(1)
+	if err := runPostings(ctx, startFake(t, cfg), postings, workers, holdCalls(t, one)); err != nil {
 		t.Fatalf("single-client baseline: %v", err)
 	}
+	if err := one.Check(2 * postings); err != nil {
+		t.Errorf("single client: %v", err)
+	}
 
-	// Pooled: 4-worker Pool, warmed before timing to match the pre-started
-	// single-client baseline above.
 	pool := NewPool(PoolConfig{Client: cfg, MaxWorkers: workers})
 	defer pool.Close()
-	if _, err := runPostings(ctx, pool, workers, workers, "DELAY:20"); err != nil {
-		t.Fatalf("pool warm-up: %v", err)
-	}
-	poolDur, err := runPostings(ctx, pool, postings, workers, jd)
-	if err != nil {
+	all := inflight.New(workers)
+	if err := runPostings(ctx, pool, postings, workers, holdCalls(t, all)); err != nil {
 		t.Fatalf("pooled run: %v", err)
 	}
-
-	speedup := float64(singleDur) / float64(poolDur)
-	t.Logf("16 postings (%s): single=%v pool(4)=%v speedup=%.2fx", jd, singleDur, poolDur, speedup)
-	if speedup < 3.0 {
-		t.Fatalf("pool speedup %.2fx < 3.0x (single=%v, pool=%v)", speedup, singleDur, poolDur)
+	if err := all.Check(2 * postings); err != nil {
+		t.Errorf("pool: %v", err)
 	}
 }
 
@@ -551,7 +572,7 @@ func BenchmarkPoolParallel(b *testing.B) {
 		defer c.Close()
 		b.ResetTimer()
 		for range b.N {
-			if _, err := runPostings(ctx, c, postings, workers, jd); err != nil {
+			if err := runPostings(ctx, c, postings, workers, jd); err != nil {
 				b.Fatal(err)
 			}
 		}
@@ -562,7 +583,7 @@ func BenchmarkPoolParallel(b *testing.B) {
 		defer pool.Close()
 		b.ResetTimer()
 		for range b.N {
-			if _, err := runPostings(ctx, pool, postings, workers, jd); err != nil {
+			if err := runPostings(ctx, pool, postings, workers, jd); err != nil {
 				b.Fatal(err)
 			}
 		}

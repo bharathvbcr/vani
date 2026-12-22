@@ -16,6 +16,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/testutil/inflight"
 )
 
 func TestDetailStepConcurrentOverlapAndOrder(t *testing.T) {
@@ -867,57 +868,22 @@ func runSlowHTTPDetailStep(tb testing.TB, srv *httptest.Server, concurrency, n i
 }
 
 // Concurrency 4 must keep four real HTTP requests in flight from the first row to
-// the last, and concurrency 1 must keep one. The server holds each request until
-// the rest of its group has arrived, so a step that sends fewer at once is caught
-// by the count, whatever the machine's speed. BenchmarkDetailStepConcurrency
+// the last, and concurrency 1 must keep one. BenchmarkDetailStepConcurrency
 // measures the time this saves.
 func TestDetailStepConcurrentHTTPKeepsRequestsInFlight(t *testing.T) {
 	const n = 12
 	for _, conc := range []int{1, 4} {
 		t.Run(fmt.Sprintf("Concurrency%d", conc), func(t *testing.T) {
-			var (
-				mu             sync.Mutex
-				arrived        int
-				inFlight, peak int
-				alone          int
-				full           = make([]chan struct{}, n/conc)
-			)
-			for g := range full {
-				full[g] = make(chan struct{})
-			}
+			gate := inflight.New(conc)
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				mu.Lock()
-				g := arrived / conc
-				arrived++
-				if arrived%conc == 0 {
-					close(full[g])
-				}
-				inFlight++
-				peak = max(peak, inFlight)
-				mu.Unlock()
-
-				short := false
-				select {
-				case <-full[g]:
-				case <-time.After(5 * time.Second):
-					short = true
-				}
-				mu.Lock()
-				if short {
-					alone++
-				}
-				inFlight--
-				mu.Unlock()
+				gate.Pass()
 				w.WriteHeader(http.StatusOK)
 			}))
 			defer srv.Close()
 
 			runSlowHTTPDetailStep(t, srv, conc, n)
-			mu.Lock()
-			defer mu.Unlock()
-			if arrived != n || peak != conc || alone != 0 {
-				t.Fatalf("%d requests, at most %d in flight, %d never joined by the rest of their group; want %d, %d and 0",
-					arrived, peak, alone, n, conc)
+			if err := gate.Check(n); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

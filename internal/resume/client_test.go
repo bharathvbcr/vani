@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -171,6 +172,13 @@ func runFakeServer() {
 			if msStr, ok := strings.CutPrefix(a.JD, "DELAY:"); ok {
 				if ms, err := strconv.Atoi(msStr); err == nil && ms > 0 {
 					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
+			}
+			if addr, ok := strings.CutPrefix(a.JD, "HOLD:"); ok {
+				// Hold the call until the test, listening on addr, hangs up.
+				if conn, err := net.Dial("tcp", addr); err == nil {
+					_, _ = io.Copy(io.Discard, conn)
+					conn.Close()
 				}
 			}
 			switch req.Params.Name {
