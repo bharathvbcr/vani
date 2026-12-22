@@ -188,6 +188,10 @@ func runFakeServer() {
 			}
 		}
 	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "fake resume server: read stdin:", err)
+		os.Exit(3)
+	}
 }
 
 // gapPayload encodes page_budget in the coverage and persona in the first

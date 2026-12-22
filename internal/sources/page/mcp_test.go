@@ -69,6 +69,9 @@ func events(t *testing.T, logPath string) []fakeEvent {
 		}
 		out = append(out, e)
 	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("read the event log: %v", err)
+	}
 	return out
 }
 
