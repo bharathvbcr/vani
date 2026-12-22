@@ -6,6 +6,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 // Tests for the spelled-number, credential and acronym reads of the grounding
@@ -513,7 +515,7 @@ func TestGuardAtTheReplyCap(t *testing.T) {
 // ceiling while preserving the 4x growth step and 8x linear-growth check.
 func adversarialRun(k int) time.Duration {
 	div := 1
-	if raceEnabled {
+	if timelimit.RaceEnabled {
 		div = 5
 	}
 	n5000 := (5000 / div) * k
@@ -615,10 +617,10 @@ func medianDuration(ds []time.Duration) time.Duration {
 // minima and 4.5x at the medians (inferred: short samples sometimes dodge slow
 // phases and long ones cannot). Idle, the guard itself measures 3.6x to 4.4x,
 // under GOGC=10 and under a 256 MiB memory limit. A full-size run keeps a
-// 1-minute ceiling for a catastrophic blowup. This is the only test here that
+// 1-minute ceiling (longer under the race detector) for a catastrophic blowup. This is the only test here that
 // measures real time; the others feed growthError synthetic durations.
 func TestGuardIsBoundedOnAdversarialText(t *testing.T) {
-	if msg := growthError(adversarialRun, 5, 8, time.Minute); msg != "" {
+	if msg := growthError(adversarialRun, 5, 8, timelimit.Limit(time.Minute)); msg != "" {
 		t.Error(msg)
 	}
 	if f, n := seekerOnly().ungrounded(strings.Repeat("five ", 5000)); n != 1 || f.String() != "5" {
