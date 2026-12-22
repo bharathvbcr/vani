@@ -110,6 +110,7 @@ func TestConcurrentLabelWritersExportEveryLabel(t *testing.T) {
 	}
 	seedExportLedger(t, state, descs)
 	e, _ := newExportEnv(t, state)
+	e.stderr = &syncBuffer{} // every writer's hook notes the too-short texts here
 	var wg sync.WaitGroup
 	for w := 0; w < writers; w++ {
 		s, err := e.openEvalStore("")
