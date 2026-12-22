@@ -62,18 +62,6 @@ final class CoverLetterModelAttackTests: XCTestCase {
         }
     }
 
-    /// Longest gap between 10 ms main-actor ticks over `seconds`.
-    private func worstStall(for seconds: TimeInterval) async throws -> TimeInterval {
-        var last = Date(), worst: TimeInterval = 0
-        let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            worst = max(worst, Date().timeIntervalSince(last))
-            last = Date()
-        }
-        return worst
-    }
-
     private func lockFile(_ url: URL) -> Int32 {
         let fd = open(url.path, O_RDWR | O_CREAT, 0o600)
         XCTAssertGreaterThanOrEqual(fd, 0)
@@ -186,9 +174,9 @@ final class CoverLetterModelAttackTests: XCTestCase {
         let m = model(r, timeout: 1) { BankStore(directory: r.bank) }
         m.use(job)
         let started = Date()
-        let worst = try await worstStall(for: 0.8)
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertTrue(m.busy)
-        XCTAssertLessThan(worst, 0.25, "main actor stalled \(worst) s behind a hung child")
+        XCTAssertLessThan(worst, mainActorStallLimit, "main actor stalled \(worst) s behind a hung child")
         try await eventually("timeout", seconds: 12) { !m.busy }
         XCTAssertLessThan(Date().timeIntervalSince(started), 10)
         XCTAssertTrue(m.status.contains("did not finish"), "status was: \(m.status)")
@@ -326,8 +314,8 @@ final class CoverLetterModelAttackTests: XCTestCase {
         defer { flock(fd, LOCK_UN); close(fd) }
         let m = model(r) { BankStore(directory: r.bank) }
         m.use(job)
-        let worst = try await worstStall(for: 0.8)
-        XCTAssertLessThan(worst, 0.25, "main actor stalled \(worst) s on the cover index lock")
+        let worst = try await worstMainActorStall(for: 0.8)
+        XCTAssertLessThan(worst, mainActorStallLimit, "main actor stalled \(worst) s on the cover index lock")
         XCTAssertTrue(m.busy)
         flock(fd, LOCK_UN)
         try await eventually("use after release") { !m.busy }

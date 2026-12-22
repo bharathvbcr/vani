@@ -33,8 +33,9 @@ public enum VaniProcess {
         public var stderr = Data()
         /// The caller's `CancelFlag` was set: the child was stopped (SIGTERM, then SIGKILL) and
         /// reaped. `stdout` is whatever the child wrote before it ended (a vani that handles the
-        /// SIGTERM writes its reply on the way out), bounded as always, and empty when the child
-        /// had to be killed or left a pipe open. Not a failure of the child.
+        /// SIGTERM writes its reply on the way out), bounded as always, also when a grandchild still
+        /// holds the pipe. It may be cut short (a killed child), so a caller uses it only as a whole
+        /// reply. Not a failure of the child.
         public var cancelled = false
     }
 
@@ -113,8 +114,8 @@ public enum VaniProcess {
     private static let pollMilliseconds: Int32 = 100
     /// How often `run` looks at the caller's `CancelFlag` and its deadline while it waits.
     private static let cancelPollMilliseconds: Int32 = 25
-    /// How long a stopped child's pipes get to reach end of file, so the reply it wrote on its way
-    /// out is kept. Only a grandchild holding a pipe open can make it run out.
+    /// How long a stopped child's pipes get to reach end of file. Only a grandchild holding a pipe
+    /// open can make it run out; the readers then take what is already in the pipes and end.
     private static let drainGrace: TimeInterval = 0.2
 
     /// Runs `binary` and returns when it has exited and both of its pipes have ended, or at
@@ -159,6 +160,9 @@ public enum VaniProcess {
         let done = DispatchGroup()
         let box = OutputBox()
         let cancel = CancelFlag()
+        // The child is gone: what it wrote is already in the pipes, so the readers stop at the first
+        // empty read instead of waiting for an end of file a grandchild can hold back.
+        let childGone = CancelFlag()
         if let inPipe, let input {
             let writer = inPipe.fileHandleForWriting
             let fd = writer.fileDescriptor
@@ -167,14 +171,14 @@ public enum VaniProcess {
             _ = fcntl(fd, F_SETNOSIGPIPE, 1)
             _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
             spawn(done) {
-                feed(input, to: fd, cancel: cancel)
+                feed(input, to: fd, cancel: cancel, childGone: childGone)
                 try? writer.close()
             }
         }
         let outFd = outPipe.fileHandleForReading.fileDescriptor, errFd = errPipe.fileHandleForReading.fileDescriptor
         // One byte past the ceiling is read, so a reply of exactly the ceiling is told from a longer one.
-        spawn(done) { box.out = drain(outFd, limit: maxOutputBytes + 1, cancel: cancel, onChunk: onStdout) }
-        spawn(done) { box.err = drainEnds(errFd, head: stderrHead, tail: stderrTail, cancel: cancel) }
+        spawn(done) { box.out = drain(outFd, limit: maxOutputBytes + 1, cancel: cancel, childGone: childGone, onChunk: onStdout) }
+        spawn(done) { box.err = drainEnds(errFd, head: stderrHead, tail: stderrTail, cancel: cancel, childGone: childGone) }
         defer {
             // Whatever happened, no thread is left on these descriptors when they are closed.
             cancel.set()
@@ -188,9 +192,15 @@ public enum VaniProcess {
         while !(pipesEnded && childExited) {
             if cancellation?.isSet == true {
                 stop(p, exited: exited)
-                // The readers have been draining all along. The output is read only once both pipes
-                // have ended: a reader still going owns its buffer.
-                guard done.wait(timeout: .now() + drainGrace) == .success else {
+                // The readers have been draining all along. The output is read only once both have
+                // ended: a reader still going owns its buffer. Only a grandchild that never stops
+                // writing can keep one going past the second wait.
+                var drained = done.wait(timeout: .now() + drainGrace) == .success
+                if !drained {
+                    childGone.set()
+                    drained = done.wait(timeout: .now() + terminationGrace) == .success
+                }
+                guard drained else {
                     return Outcome(status: nil, stdout: Data(), timedOut: false, launchError: nil, cancelled: true)
                 }
                 let truncated = box.out.count > maxOutputBytes
@@ -238,9 +248,9 @@ public enum VaniProcess {
     /// Read `fd` to end of file, keeping at most `limit` bytes (the rest is drained and dropped),
     /// or until `cancel` is set. It waits in poll(2), so it notices `cancel` within `pollMilliseconds`
     /// even when a grandchild keeps the pipe open and silent. `onChunk` sees every chunk read.
-    private static func drain(_ fd: Int32, limit: Int, cancel: CancelFlag, onChunk: (@Sendable (Data) -> Void)? = nil) -> Data {
+    private static func drain(_ fd: Int32, limit: Int, cancel: CancelFlag, childGone: CancelFlag, onChunk: (@Sendable (Data) -> Void)? = nil) -> Data {
         var out = Data()
-        pump(fd, cancel: cancel) { bytes in
+        pump(fd, cancel: cancel, childGone: childGone) { bytes in
             onChunk?(Data(bytes))
             if out.count < limit { out.append(contentsOf: bytes.prefix(limit - out.count)) }
         }
@@ -249,9 +259,9 @@ public enum VaniProcess {
 
     /// Like `drain`, but keeps the first `head` and the last `tail` bytes, with `stderrCutMarker`
     /// between them when anything was dropped. Memory stays under head + 2 * tail + one chunk.
-    private static func drainEnds(_ fd: Int32, head: Int, tail: Int, cancel: CancelFlag) -> Data {
+    private static func drainEnds(_ fd: Int32, head: Int, tail: Int, cancel: CancelFlag, childGone: CancelFlag) -> Data {
         var first = Data(), last = Data(), cut = false
-        pump(fd, cancel: cancel) { bytes in
+        pump(fd, cancel: cancel, childGone: childGone) { bytes in
             var rest = bytes
             if first.count < head {
                 let take = min(head - first.count, rest.count)
@@ -267,13 +277,15 @@ public enum VaniProcess {
     }
 
     /// Reads `fd` chunk by chunk to end of file or until `cancel` is set, giving each chunk to `sink`.
-    private static func pump(_ fd: Int32, cancel: CancelFlag, _ sink: (ArraySlice<UInt8>) -> Void) {
+    /// Once `childGone` is set it also ends when the pipe is empty.
+    private static func pump(_ fd: Int32, cancel: CancelFlag, childGone: CancelFlag, _ sink: (ArraySlice<UInt8>) -> Void) {
         var chunk = [UInt8](repeating: 0, count: 64 * 1024)
         while !cancel.isSet {
+            let last = childGone.isSet // read before the poll, so an empty pipe is judged after the child ended
             var p = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let ready = poll(&p, 1, pollMilliseconds)
+            let ready = poll(&p, 1, last ? 0 : pollMilliseconds)
             if ready < 0 { if errno == EINTR { continue } else { break } }
-            if ready == 0 { continue }
+            if ready == 0 { if last { break } else { continue } }
             let n = read(fd, &chunk, chunk.count)
             if n < 0 { if errno == EINTR || errno == EAGAIN { continue } else { break } }
             if n == 0 { break }
@@ -282,10 +294,10 @@ public enum VaniProcess {
     }
 
     /// Write all of `data` to the non-blocking `fd`, giving up on any error (EPIPE: the child
-    /// is gone) or when `cancel` is set.
-    private static func feed(_ data: Data, to fd: Int32, cancel: CancelFlag) {
+    /// is gone) or when `cancel` or `childGone` is set.
+    private static func feed(_ data: Data, to fd: Int32, cancel: CancelFlag, childGone: CancelFlag) {
         var offset = 0
-        while offset < data.count, !cancel.isSet {
+        while offset < data.count, !cancel.isSet, !childGone.isSet {
             let n = data.withUnsafeBytes { write(fd, $0.baseAddress! + offset, data.count - offset) }
             if n >= 0 { offset += n; continue }
             if errno == EINTR { continue }

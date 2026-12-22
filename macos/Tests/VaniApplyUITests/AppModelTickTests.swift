@@ -88,15 +88,9 @@ final class AppModelTickTests: XCTestCase {
         defer { flock(fd, LOCK_UN); close(fd) }
 
         let tick = Task { await m.reloadIfChanged() }
-        var last = Date(), worst: TimeInterval = 0
-        let until = Date().addingTimeInterval(0.8)
-        while Date() < until {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            worst = max(worst, Date().timeIntervalSince(last))
-            last = Date()
-        }
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertEqual(m.snapshot.rev, 1, "the read is still waiting for the lock")
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s while the tick waited for the lock")
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s while the tick waited for the lock")
         flock(fd, LOCK_UN)
         await tick.value
         XCTAssertEqual(m.snapshot.rev, 2)
@@ -122,17 +116,11 @@ final class AppModelTickTests: XCTestCase {
 
         let edit = Task { await m.setCaptureSelfId(false) }
         let refresh = Task { await m.reloadIfChanged() }
-        var last = Date(), worst: TimeInterval = 0
-        let until = Date().addingTimeInterval(0.8)
-        while Date() < until {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            worst = max(worst, Date().timeIntervalSince(last))
-            last = Date()
-        }
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertEqual(m.snapshot.rev, 1, "the edit finished while the bank lock was still held")
         XCTAssertTrue(m.settings.captureSelfId, "the edit finished while the bank lock was still held")
         XCTAssertTrue(m.activity.isEmpty, "the activity refresh finished while the bank lock was still held")
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s while an edit and an activity refresh waited for the lock")
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s while an edit and an activity refresh waited for the lock")
         print("MAC-2 edit/refresh worst gap \(worst) s")
         flock(fd, LOCK_UN)
         await edit.value

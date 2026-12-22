@@ -198,18 +198,6 @@ final class AppModelAdversarialTests: XCTestCase {
         return fd
     }
 
-    /// How long the main actor goes without running, while other work waits on the bank lock.
-    private func worstGap(for seconds: TimeInterval) async throws -> TimeInterval {
-        var last = Date(), worst: TimeInterval = 0
-        let until = Date().addingTimeInterval(seconds)
-        while Date() < until {
-            try await Task.sleep(nanoseconds: 10_000_000)
-            worst = max(worst, Date().timeIntervalSince(last))
-            last = Date()
-        }
-        return worst
-    }
-
     /// `edit` must return within `seconds`. BlockingWork is not interruptible; this only fails a hang.
     private func finished(_ edit: Task<Void, Never>, within seconds: TimeInterval) async -> Bool {
         await withTaskGroup(of: Bool.self) { group in
@@ -274,10 +262,10 @@ final class AppModelAdversarialTests: XCTestCase {
         defer { flock(fd, LOCK_UN); close(fd) }
         let first = Task { await m.setCaptureSelfId(false) }
         let second = Task { await m.setCaptureSelfId(true) }
-        let worst = try await worstGap(for: 0.8)
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertEqual(m.snapshot.rev, 1, "an edit finished while the bank lock was still held")
         XCTAssertTrue(m.settings.captureSelfId, "an edit finished while the bank lock was still held")
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s while two edits waited for the lock")
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s while two edits waited for the lock")
         print("MAC-2 two-edit worst gap \(worst) s")
         flock(fd, LOCK_UN)
         let firstBack = await finished(first, within: 3)
@@ -303,8 +291,8 @@ final class AppModelAdversarialTests: XCTestCase {
         let edit = Task { await m.setCaptureSelfId(false) }
         try await Task.sleep(nanoseconds: 50_000_000)
         edit.cancel()
-        let worst = try await worstGap(for: 0.4)
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s after the edit was cancelled")
+        let worst = try await worstMainActorStall(for: 0.4)
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s after the edit was cancelled")
         XCTAssertEqual(m.snapshot.rev, 1, "the edit finished while the bank lock was still held")
         flock(fd, LOCK_UN)
         let back = await finished(edit, within: 3)
@@ -326,10 +314,10 @@ final class AppModelAdversarialTests: XCTestCase {
         let fd = try lockBank(dir)
         defer { flock(fd, LOCK_UN); close(fd) }
         let edit = Task { await m.setCaptureSelfId(false) }
-        let worst = try await worstGap(for: 0.8)
+        let worst = try await worstMainActorStall(for: 0.8)
         XCTAssertEqual(m.snapshot.rev, 1, "the edit finished while the bank lock was still held")
         XCTAssertTrue(m.settings.captureSelfId)
-        XCTAssertLessThan(worst, 0.25, "the main actor stalled for \(worst) s while an edit in \(dir.lastPathComponent) waited for the lock")
+        XCTAssertLessThan(worst, mainActorStallLimit, "the main actor stalled for \(worst) s while an edit in \(dir.lastPathComponent) waited for the lock")
         print("MAC-2 unicode-path worst gap \(worst) s")
         flock(fd, LOCK_UN)
         let back = await finished(edit, within: 3)
