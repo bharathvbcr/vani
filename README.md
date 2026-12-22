@@ -68,7 +68,7 @@ Optional external tools, and what happens without them:
 
 ## Quick start
 
-You need **git** and **Go 1.27.4** ([go.mod](go.mod); with an older Go, `GOTOOLCHAIN=auto` downloads it). Everything else is fetched or reported by one script:
+You need **git** and **Go 1.28rc1** ([go.mod](go.mod); with an older Go, `GOTOOLCHAIN=auto` downloads it). Everything else is fetched or reported by one script:
 
 ```sh
 git clone https://github.com/bharathvbcr/vani.git && cd vani
@@ -86,7 +86,7 @@ Set up Vani (https://github.com/bharathvbcr/vani) on this machine for me.
 
 1. Clone it here unless it is already cloned, then read README.md, docs/ONBOARDING.md and
    docs/SETUP.md before running anything.
-2. Check the prerequisites: git, and Go at the version go.mod names (1.27.4 or newer). If one is
+2. Check the prerequisites: git, and Go at the version go.mod names (1.28rc1 or newer). If one is
    missing or too old, tell me and ask before installing anything.
 3. From the repo root, run `scripts/bootstrap.sh`. It clones the public sibling repos into .deps/
    at the commits in scripts/deps.lock, writes go.work, builds build/vani and build/rkb, writes

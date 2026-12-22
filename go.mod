@@ -1,6 +1,6 @@
 module github.com/bharathvbcr/Vani
 
-go 1.27.4
+go 1.28rc1
 
 require (
 	github.com/bharathvbcr/Manvi/manvi v0.0.0

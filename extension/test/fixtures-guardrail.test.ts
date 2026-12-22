@@ -114,6 +114,23 @@ describe("extension/test/fixtures/ guardrail", () => {
     expect(existsSync(join(FIXTURES_DIR, "eval-rework-replay.json"))).toBe(true);
   });
 
+  // The replay answers /autofill with 404 for a portal it does not know, and the scorer then stops at that portal.
+  test("every manifest portal has a rework reply that names each of its steps", () => {
+    const manifest = JSON.parse(readFileSync(join(FIXTURES_DIR, "manifest.json"), "utf8")) as FixtureManifest;
+    const replay = JSON.parse(readFileSync(join(FIXTURES_DIR, "eval-rework-replay.json"), "utf8")) as {
+      portals: Record<string, { fields: { id: string }[] }>;
+    };
+    expect(manifest.fixtures.map(f => f.portal).filter(p => !replay.portals[p])).toEqual([]);
+    for (const entry of manifest.fixtures) {
+      const ids = replay.portals[entry.portal]!.fields.map(f => f.id);
+      expect(new Set(ids).size, `${entry.portal} answers a field twice`).toBe(ids.length);
+      if ((entry.steps ?? []).length < 2) continue;
+      for (const { step } of entry.steps!) {
+        expect(ids.some(id => id.startsWith(`s${step}_`)), `${entry.portal} step ${step} has no reply`).toBe(true);
+      }
+    }
+  });
+
   test("manifest registers sanitized sign-in, MFA, and CAPTCHA gate fixtures", () => {
     const manifest = JSON.parse(readFileSync(join(FIXTURES_DIR, "manifest.json"), "utf8")) as FixtureManifest;
     const gates = manifest.gates ?? [];

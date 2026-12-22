@@ -143,6 +143,10 @@ func Run() {
 			rpcErr(-32601, "Method not found")
 		}
 	}
+	if err := sc.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "mcpfake: read stdin:", err)
+		os.Exit(3)
+	}
 	os.Exit(0)
 }
 

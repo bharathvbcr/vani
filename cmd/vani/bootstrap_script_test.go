@@ -450,3 +450,33 @@ func TestBootstrapStep6ReportsAIReadinessFromJSON(t *testing.T) {
 		}
 	}
 }
+
+// go.mod may name a release candidate: it is newer than every release before it and older than its own release.
+func TestBootstrapOrdersReleaseCandidates(t *testing.T) {
+	for _, c := range []struct {
+		need, have string
+		ok         bool
+	}{
+		{"1.28rc1", "1.28rc1", true},
+		{"1.28rc1", "1.28rc2", true},
+		{"1.28rc1", "1.28.0", true},
+		{"1.28rc2", "1.28rc10", true},
+		{"1.28rc1", "1.27.5", false},
+		{"1.28rc2", "1.28rc1", false},
+		{"1.28rc1", "1.28beta1", false},
+		{"1.28.0", "1.28rc1", false},
+		{"1.27.4", "1.28rc1", true},
+		{"1.28rc1", "1.28rc1-X:nosimdstable", true},
+	} {
+		t.Run(c.need+" with "+c.have, func(t *testing.T) {
+			f := newBootFixture(t)
+			if err := os.WriteFile(filepath.Join(f.root, "go.mod"), []byte("module example.invalid/vani\n\ngo "+c.need+"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			out, code := f.run([]string{"FAKE_GO_VERSION=" + c.have, "FAKE_GO_TOOLCHAIN=local"}, "--deps", f.deps)
+			if refused := code != 0 && strings.Contains(out, "is older than "+c.need); refused == c.ok || (c.ok && code != 0) {
+				t.Fatalf("accepted = %v, want %v; exit %d:\n%s", !refused, c.ok, code, out)
+			}
+		})
+	}
+}

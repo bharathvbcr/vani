@@ -262,6 +262,8 @@ func newLineReader(t *testing.T) *lineReader {
 		for sc.Scan() {
 			l.lines <- sc.Text()
 		}
+		// A line the scanner refuses fails the server's next write, not only this reader.
+		pr.CloseWithError(sc.Err())
 		close(l.lines)
 	}()
 	t.Cleanup(func() { pw.Close() })

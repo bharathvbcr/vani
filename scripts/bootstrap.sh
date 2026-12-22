@@ -55,9 +55,21 @@ LOCK="${VANI_BOOTSTRAP_LOCK:-$ROOT/scripts/deps.lock}"
 [ -f "$ROOT/go.mod" ] || die "no go.mod at $ROOT"
 [ -f "$LOCK" ] || die "no lock file at $LOCK"
 
-# ver_ge A B: dotted numeric version A is at least B.
+# ver_key V: V as a dotted number that sorts pre-releases before their release: 1.28beta1, 1.28rc1, 1.28.0.
+ver_key() {
+  local base="$1" kind=2 n=0
+  if [[ "$1" =~ ^([0-9.]+)(beta|rc)([0-9]+)$ ]]; then
+    base="${BASH_REMATCH[1]}"; n="${BASH_REMATCH[3]}"; kind=0
+    [ "${BASH_REMATCH[2]}" = rc ] && kind=1
+  fi
+  case "$base" in *.*.*) ;; *.*) base="$base.0" ;; *) base="$base.0.0" ;; esac
+  printf '%s.%s.%s' "$base" "$kind" "$n"
+}
+
+# ver_ge A B: Go version A is at least B.
 ver_ge() {
-  local a="$1" b="$2" x y
+  local a b x y
+  a=$(ver_key "$1"); b=$(ver_key "$2")
   while [ -n "$a" ] || [ -n "$b" ]; do
     x=${a%%.*}; y=${b%%.*}
     if [ "$a" = "$x" ]; then a=""; else a=${a#*.}; fi
@@ -71,14 +83,14 @@ ver_ge() {
 
 step "1/6 prerequisites"
 NEED=$(awk '$1 == "go" { print $2; exit }' "$ROOT/go.mod")
-[[ "$NEED" =~ ^[0-9]+(\.[0-9]+)*$ ]] || die "go.mod names no usable go version (read '$NEED')"
+[[ "$NEED" =~ ^[0-9]+(\.[0-9]+)*((beta|rc)[0-9]+)?$ ]] || die "go.mod names no usable go version (read '$NEED')"
 command -v "$GIT" >/dev/null 2>&1 || die "git not found (on macOS: xcode-select --install)"
 command -v "$GO" >/dev/null 2>&1 || die "go not found: install Go $NEED or newer from https://go.dev/dl/"
 echo "  git: $("$GIT" --version 2>/dev/null)"
 # GOTOOLCHAIN=local reports the installed Go, not one go.mod would make it download.
 RAW=$(GOTOOLCHAIN=local "$GO" env GOVERSION 2>/dev/null)
 TOOLCHAIN=$("$GO" env GOTOOLCHAIN 2>/dev/null)
-HAVE=$(printf '%s' "${RAW#go}" | sed 's/[^0-9.].*//')
+HAVE=$(printf '%s' "${RAW#go}" | sed -nE 's/^([0-9.]+((beta|rc)[0-9]+)?).*/\1/p')
 if [ -z "$HAVE" ]; then
   echo "  go: version not read ('$RAW'); not checked here, the build below fails if it is too old"
 elif ver_ge "$HAVE" "$NEED"; then

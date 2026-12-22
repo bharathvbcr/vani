@@ -303,6 +303,10 @@ func fakeMCP(args []string) int {
 			}
 		}
 	}
+	if err := in.Err(); err != nil {
+		fmt.Fprintln(os.Stderr, "fake page server: read stdin:", err)
+		return 3
+	}
 	logEv(fakeEvent{Ev: "eof"})
 	return 0
 }
