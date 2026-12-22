@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"unicode"
@@ -11,7 +12,7 @@ import (
 // API that decide/jev drives; the model's other settings stay in the config
 // when another provider is chosen, so switching back loses nothing.
 const (
-	// DecisionOpenRouter asks decide.openrouter_model (gemini-decision-2) through
+	// DecisionOpenRouter asks decide.openrouter_model through
 	// OpenRouter's Decisions API. The default ("" reads as it).
 	DecisionOpenRouter = "openrouter"
 	// DecisionSubQ asks decide.subq_model on SubQ's /v1/systemone.
@@ -112,53 +113,16 @@ func (d Decide) ProviderID() string {
 	return d.Provider
 }
 
-// DecisionProvider is the configured provider's table row; ok is false for
-// a provider Validate refuses.
-func (d Decide) DecisionProvider() (DecisionProvider, bool) {
-	return LookupDecisionProvider(d.Provider)
-}
-
-// DecisionModel is the model the configured provider is asked: its own
-// setting, else the provider's default. OpenRouter has no default here: an
-// empty decide.openrouter_model turns the decision model off, as it always has.
-func (d Decide) DecisionModel() string {
-	p, _ := d.DecisionProvider()
-	var m string
-	switch p.ID {
-	case DecisionOpenRouter:
-		return strings.TrimSpace(d.OpenRouterModel)
-	case DecisionSubQ:
-		m = d.SubQModel
-	case DecisionGemini:
-		m = d.GeminiModel
-	default:
-		return ""
-	}
-	if m = strings.TrimSpace(m); m == "" {
-		return p.DefaultModel
-	}
-	return m
-}
-
-// DecisionKeyEnvs are the variables the configured provider's key is read
-// from before the Keychain.
-func (d Decide) DecisionKeyEnvs() []string {
-	p, _ := d.DecisionProvider()
-	if p.ID == DecisionOpenRouter {
-		if d.OpenRouterKeyEnv == "" {
-			return nil
-		}
-		return []string{d.OpenRouterKeyEnv}
-	}
-	return p.KeyEnvs
-}
-
-// DecisionName is the name the decision model answers under in routing,
-// ledger annotations, drop reasons and the eval: see BackendName.
-func (d Decide) DecisionName() string { return BackendName(d.DecisionModel()) }
-
 // DecisionConfigured reports whether a decision model is set up.
 func (c Config) DecisionConfigured() bool { return c.DecisionModel() != "" }
+
+// ownsDecisionSettings reports whether the providers.<id> entry ov describes the
+// decision side of a built-in id. "openrouter" and "gemini" name an LLM provider
+// too: their base_url, label, default model and price are the LLM's unless the
+// entry says type "decisions". The key is the same for both, so it always applies.
+func ownsDecisionSettings(id string, ov ProviderConfig) bool {
+	return id == DecisionSubQ || ov.Type == ProviderTypeDecisions
+}
 
 // LookupDecisionProvider resolves id ("" is OpenRouter) against built-in
 // decision providers overlaid with c.Providers, plus any custom providers of
@@ -169,17 +133,18 @@ func (c Config) LookupDecisionProvider(id string) (DecisionProvider, bool) {
 	}
 	if p, ok := LookupDecisionProvider(id); ok {
 		if ov, hasOv := c.Providers[id]; hasOv {
-			if ov.Label != "" {
-				p.Label = ov.Label
-			}
-			if ov.BaseURL != "" {
-				// For openrouter, providers.openrouter.base_url configures the
-				// OpenAI-compatible LLM root unless type is explicitly decisions.
-				if id != DecisionOpenRouter || ov.Type == ProviderTypeDecisions {
-					p.Endpoint = ov.BaseURL
-					if h := ProviderHost(ov); h != "" {
-						p.Host = h
-					}
+			if ownsDecisionSettings(id, ov) {
+				if ov.Label != "" {
+					p.Label = ov.Label
+				}
+				if ov.BaseURL != "" {
+					p.Endpoint, p.Host = ov.BaseURL, ProviderHost(ov)
+				}
+				if ov.DefaultModel != "" {
+					p.DefaultModel = ov.DefaultModel
+				}
+				if ov.InputNanoUSDPerToken > 0 {
+					p.InputUSDPerMTok = float64(ov.InputNanoUSDPerToken) / 1000.0
 				}
 			}
 			if len(ov.KeyEnvs) > 0 {
@@ -188,16 +153,11 @@ func (c Config) LookupDecisionProvider(id string) (DecisionProvider, bool) {
 			if ov.KeychainService != "" {
 				p.KeychainService = ov.KeychainService
 			}
-			if ov.DefaultModel != "" && id != DecisionOpenRouter {
-				p.DefaultModel = ov.DefaultModel
-			}
-			if ov.InputNanoUSDPerToken > 0 {
-				p.InputUSDPerMTok = float64(ov.InputNanoUSDPerToken) / 1000.0
-			}
 		}
 		return p, true
 	}
 	if ov, ok := c.Providers[id]; ok && ov.Type == ProviderTypeDecisions {
+		ov = withDefaultKeyNames(id, ov)
 		label := ov.Label
 		if label == "" {
 			label = id
@@ -243,10 +203,15 @@ func (c Config) DecisionProviders() []DecisionProvider {
 	return out
 }
 
-// DecisionModel resolves the configured decision model using the unified
-// provider registry.
-func (c Config) DecisionModel() string {
-	p, ok := c.LookupDecisionProvider(c.Decide.Provider)
+// DecisionModel is the model the configured decision provider is asked.
+// OpenRouter has no default: an empty decide.openrouter_model turns the
+// decision model off, as it always has.
+func (c Config) DecisionModel() string { return c.DecisionModelOf(c.Decide.Provider) }
+
+// DecisionModelOf is the model decision provider id is asked when it is the
+// one configured: its own setting, else its default.
+func (c Config) DecisionModelOf(id string) string {
+	p, ok := c.LookupDecisionProvider(id)
 	if !ok {
 		return ""
 	}
@@ -266,6 +231,45 @@ func (c Config) DecisionModel() string {
 	default:
 		return strings.TrimSpace(p.DefaultModel)
 	}
+}
+
+// DecisionProviderFor is the registry row of the provider r resolved to; ok is
+// false for lappi and for a workflow with no decision provider.
+func (c Config) DecisionProviderFor(r ResolvedDecision) (DecisionProvider, bool) {
+	if r.Provider == "" || r.Provider == WorkflowLappi {
+		return DecisionProvider{}, false
+	}
+	return c.LookupDecisionProvider(r.Provider)
+}
+
+// setDecisionModel makes model the one decision provider id is asked. A
+// built-in keeps its own decide.* field; a custom provider's is its entry's
+// default_model.
+func (c *Config) setDecisionModel(id, model string) error {
+	if err := checkModelID(model); err != nil {
+		return fmt.Errorf("config models: decision model %q: %w", model, err)
+	}
+	if modelFamilyProvider(model) == "anthropic" {
+		return fmt.Errorf("config models: %q is a language model, not a decision model", model)
+	}
+	switch id {
+	case DecisionOpenRouter:
+		c.Decide.OpenRouterModel = model
+	case DecisionSubQ:
+		c.Decide.SubQModel = model
+	case DecisionGemini:
+		c.Decide.GeminiModel = model
+	default:
+		p, ok := c.Providers[id]
+		if !ok {
+			return fmt.Errorf("config models: decision provider %q is not configured", id)
+		}
+		p = cloneProviderConfig(p)
+		p.DefaultModel = model
+		c.Providers = maps.Clone(c.Providers)
+		c.Providers[id] = p
+	}
+	return nil
 }
 
 // DecisionKeyEnvs returns the key environment variables for the configured
@@ -304,18 +308,8 @@ func (c Config) validateDecision(add func(string, ...any)) {
 	}
 }
 
-// validateDecision checks decide.provider and the provider model settings.
-func (d Decide) validateDecision(add func(string, ...any)) {
-	if _, ok := d.DecisionProvider(); !ok {
-		add("decide.provider %q is not %s, %s or %s", d.Provider, DecisionOpenRouter, DecisionSubQ, DecisionGemini)
-		return
-	}
-	for _, f := range []struct{ key, v string }{{"decide.subq_model", d.SubQModel}, {"decide.gemini_model", d.GeminiModel}} {
-		if err := checkModelID(f.v); err != nil {
-			add("%s %q: %v", f.key, f.v, err)
-		}
-	}
-}
+// CheckModelID reports why m cannot be a model id, or nil ("" included).
+func CheckModelID(m string) error { return checkModelID(m) }
 
 // checkModelID accepts "" (the provider's default) or a model id that fits a
 // request: at most MaxModelName bytes with no space or control character.

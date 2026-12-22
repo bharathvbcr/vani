@@ -667,7 +667,7 @@ func (e *env) backendsOf(ctx context.Context, cfg config.Config, cfgErr error, a
 	}
 	out := backendsFacet{facet: facet{OK: true}, Day: day, Items: []backendJSON{}}
 	if cfg.DecisionConfigured() {
-		b := backendJSON{Name: cfg.Decide.DecisionName(), Kind: cfg.Decide.ProviderID(), CapUSD: cfg.Decide.DailyUSD.OpenRouter}
+		b := backendJSON{Name: cfg.DecisionName(), Kind: cfg.Decide.ProviderID(), CapUSD: cfg.Decide.DailyUSD.OpenRouter}
 		spent, err := readOpenRouterSpend(filepath.Join(e.stateDir, "budget", openRouterBudgetFile), day, openRouterSpendKey)
 		out.Items = append(out.Items, b.withSpend(spent, err))
 		// The notes' own cap, in its own file beside the triage one.

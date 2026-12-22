@@ -300,3 +300,35 @@ func TestLegacyConfigOmitsProvidersAndStrictDecodeStillEnforced(t *testing.T) {
 		t.Fatalf("expected strictDecode error on unknown api_key field, got %v", err)
 	}
 }
+
+// TestAProviderCannotTakeABuiltinsKey: a provider the owner adds never reads the variable or the
+// Keychain item that holds a built-in provider's key, by name or by accident.
+func TestAProviderCannotTakeABuiltinsKey(t *testing.T) {
+	for name, tc := range map[string]struct {
+		id string
+		p  ProviderConfig
+	}{
+		"Claude's variable":     {"gw", ProviderConfig{KeyEnvs: []string{"GW_API_KEY", "ANTHROPIC_API_KEY"}}},
+		"OpenRouter's variable": {"gw", ProviderConfig{KeyEnvs: []string{"OPENROUTER_API_KEY"}}},
+		"Gemini's second":       {"google", ProviderConfig{KeychainService: "google-api-key"}},
+		"SubQ's item":           {"gw", ProviderConfig{KeychainService: KeychainSubQ}},
+		"the configured one":    {"gw", ProviderConfig{KeyEnvs: []string{"MY_OR_KEY"}}},
+	} {
+		c := Default()
+		c.Decide.OpenRouterKeyEnv = "MY_OR_KEY"
+		tc.p.BaseURL = "https://gw.example.com/v1"
+		if err := c.UpsertProvider(tc.id, tc.p); err == nil {
+			t.Errorf("%s: saved", name)
+		}
+		if _, saved := c.Providers[tc.id]; saved || slices.Contains(c.AllowedHosts, "gw.example.com") {
+			t.Errorf("%s: a refused provider changed the config", name)
+		}
+	}
+	c := Default()
+	if err := c.UpsertProvider("gw", ProviderConfig{BaseURL: "https://gw.example.com/v1", KeychainService: "gw-api-key"}); err != nil {
+		t.Errorf("its own names: %v", err)
+	}
+	if err := c.UpsertProvider("openrouter", ProviderConfig{KeyEnvs: []string{"OPENROUTER_API_KEY"}}); err != nil {
+		t.Errorf("a built-in's own override: %v", err)
+	}
+}

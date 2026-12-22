@@ -130,7 +130,7 @@ func TestModelSelectionThroughUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	c, err := Load(path)
-	if err != nil || c.Decide.DecisionModel() != "subq-snap-1.2" || c.LLM.Model != "gemini-4-hydrogen" {
+	if err != nil || c.DecisionModel() != "subq-snap-1.2" || c.LLM.Model != "gemini-4-hydrogen" {
 		t.Fatalf("%v %+v %+v", err, c.Decide, c.LLM)
 	}
 	// A refused selection leaves the file as it was.
@@ -184,5 +184,44 @@ func TestLLMSwitchAddsProviderHostOnce(t *testing.T) {
 	}
 	if !slices.Contains(c.AllowedHosts, "api.anthropic.com") {
 		t.Errorf("AllowedHosts missing anthropic host: %v", c.AllowedHosts)
+	}
+}
+
+// TestAModelsPriceIsNeverAnothers: a model with no known price is refused, not metered at what
+// the previously configured provider or model cost.
+func TestAModelsPriceIsNeverAnothers(t *testing.T) {
+	base := func(t *testing.T) Config {
+		c := Default()
+		c.Providers = map[string]ProviderConfig{"my-gw": {
+			Type: ProviderTypeOpenAICompat, BaseURL: "https://gw.example.com/v1",
+			Models: []LLMModelChoice{{ID: "cheap", InputNanoUSD: 100, OutputNanoUSD: 200}},
+		}}
+		if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "gemini", Model: "gemini-4-hydrogen"}); err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	refused := []ModelSelection{
+		{LLMProvider: "my-gw", Model: "unpriced"},
+		{LLMProvider: "my-gw", Model: "unpriced", TriageModel: "cheap"},
+		{LLMProvider: "my-gw", Model: "cheap", TriageModel: "unpriced"},
+		{LLMProvider: "my-gw", Model: "unpriced", InputNanoUSD: 5},
+	}
+	for _, s := range refused {
+		c := base(t)
+		if err := c.ApplyModelSelection(s); err == nil || !strings.Contains(err.Error(), "no price is known for unpriced;") {
+			t.Errorf("%+v: metered at %d/%d, err %v; want a missing price", s, c.LLM.InputNanoUSDPerToken, c.LLM.OutputNanoUSDPerToken, err)
+		}
+	}
+	c := base(t)
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "my-gw", Model: "unpriced", InputNanoUSD: 5, OutputNanoUSD: 6}); err != nil {
+		t.Fatal(err)
+	}
+	// Saving the same model again keeps the price given for it.
+	if err := c.ApplyModelSelection(ModelSelection{LLMProvider: "my-gw", Model: "unpriced"}); err != nil {
+		t.Fatal(err)
+	}
+	if c.LLM.InputNanoUSDPerToken != 5 || c.LLM.OutputNanoUSDPerToken != 6 {
+		t.Errorf("prices = %d/%d, want 5/6", c.LLM.InputNanoUSDPerToken, c.LLM.OutputNanoUSDPerToken)
 	}
 }

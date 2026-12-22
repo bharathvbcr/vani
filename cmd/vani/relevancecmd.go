@@ -370,7 +370,7 @@ func (e *env) namesAndDropRules() (eval.Names, []eval.DropRuleSpec, error) {
 	}
 	var n eval.Names
 	if cfg.DecisionConfigured() {
-		n.OpenRouter = cfg.Decide.DecisionName()
+		n.OpenRouter = cfg.DecisionName()
 	}
 	if cfg.LLM.Provider != "" {
 		n.LLMModel = cfg.LLM.EffectiveTriageModel()

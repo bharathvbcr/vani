@@ -91,12 +91,12 @@ var (
 	// router factory, supporting both LLM reference runs and configured decision
 	// model evaluation runs.
 	teacherDecider = func(ctx context.Context, w *wired, model string) (decide.Decider, error) {
-		if w.cfg.DecisionConfigured() && (model == w.cfg.Decide.DecisionModel() || model == w.cfg.Decide.DecisionName()) {
+		if w.cfg.DecisionConfigured() && (model == w.cfg.DecisionModel() || model == w.cfg.DecisionName()) {
 			return w.buildDecisionRouter(ctx, decisionProfile{
 				Name:         "teacher-decision",
 				Tiers:        []decisionTier{tierDecision},
 				Descriptions: triageDescriptions(w.cfg.Decide),
-				Instructions: triageInstructions(w.cfg.Decide),
+				Instructions: triageInstructions(w.cfg),
 				LogErrors:    true,
 			})
 		}
@@ -457,7 +457,7 @@ func (e *env) teacherRun(o teacherOpts, jr *teacherReply) error {
 		if !cfg.DecisionConfigured() {
 			return errors.New("teacher: no OpenRouter decision model is configured; name the first teacher with --of")
 		}
-		first = cfg.Decide.DecisionName()
+		first = cfg.DecisionName()
 	}
 	summary, err := jdtriage.NormalizeSummary(cfg.TargetSummary)
 	if err != nil {

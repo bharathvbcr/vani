@@ -3,12 +3,15 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 
 	"github.com/bharathvbcr/Vani/internal/egress"
+	"github.com/bharathvbcr/Vani/internal/vault"
 )
 
 // Provider protocol types supported by the unified providers registry.
@@ -25,10 +28,19 @@ const DefaultOpenRouterLLMBaseURL = "https://openrouter.ai/api/v1"
 // MaxProviderIDBytes bounds a provider registry key (providers.<id>).
 const MaxProviderIDBytes = 64
 
+const (
+	// MaxModelTokens bounds a saved context_window or max_output_tokens.
+	MaxModelTokens = 100_000_000
+	// MaxProviderModels bounds one provider's saved models.
+	MaxProviderModels = 200
+)
+
+// modelEffortLevels are the effort levels Manvi's adapters name.
+var modelEffortLevels = []string{"low", "medium", "high", "xhigh", "max"}
+
 var (
 	providerIDRE       = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`)
 	envVarNameRE       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
-	customKeychainRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,119}-api-key$`)
 	builtinProviderIDs = []string{"anthropic", "gemini", "openrouter", "subq"}
 )
 
@@ -119,6 +131,66 @@ func cloneProviderConfig(p ProviderConfig) ProviderConfig {
 	return p
 }
 
+// withDefaultKeyNames completes a custom provider's key route. An entry that
+// names only a Keychain item gets a variable derived from its id, because the
+// Mac app hands a key to the vani it starts in a variable, never by letting
+// vani read the Keychain: without one the pasted key could not arrive. An entry
+// that names neither takes no key (a local server).
+func withDefaultKeyNames(id string, p ProviderConfig) ProviderConfig {
+	if p.KeychainService != "" && len(p.KeyEnvs) == 0 {
+		p.KeyEnvs = []string{DefaultKeyEnv(id)}
+	}
+	return p
+}
+
+// DefaultKeyEnv is the key variable a custom provider id reads when its entry
+// names none: "my-gw" reads MY_GW_API_KEY.
+func DefaultKeyEnv(id string) string {
+	name := strings.ToUpper(strings.Map(func(r rune) rune {
+		if r == '-' || r == '.' {
+			return '_'
+		}
+		return r
+	}, id)) + "_API_KEY"
+	if name[0] >= '0' && name[0] <= '9' {
+		name = "_" + name
+	}
+	return name
+}
+
+// mergeModels overlays the config's model entries on the built-in presets by
+// id: a saved model id joins the list, an entry for a preset replaces it, and
+// zero prices or an empty label keep the preset's.
+func mergeModels(presets, user []LLMModelChoice) []LLMModelChoice {
+	out := slices.Clone(presets)
+	for _, m := range user {
+		i := slices.IndexFunc(out, func(p LLMModelChoice) bool { return p.ID == m.ID })
+		if i < 0 {
+			out = append(out, m)
+			continue
+		}
+		if m.Label != "" {
+			out[i].Label = m.Label
+		}
+		if m.InputNanoUSD > 0 {
+			out[i].InputNanoUSD = m.InputNanoUSD
+		}
+		if m.OutputNanoUSD > 0 {
+			out[i].OutputNanoUSD = m.OutputNanoUSD
+		}
+		if m.ContextWindow > 0 {
+			out[i].ContextWindow = m.ContextWindow
+		}
+		if m.MaxOutputTokens > 0 {
+			out[i].MaxOutputTokens = m.MaxOutputTokens
+		}
+		if len(m.EffortLevels) > 0 {
+			out[i].EffortLevels = slices.Clone(m.EffortLevels)
+		}
+	}
+	return out
+}
+
 // IsBuiltinProvider reports whether id is one of Vani's seeded built-in providers.
 func IsBuiltinProvider(id string) bool {
 	return slices.Contains(builtinProviderIDs, id)
@@ -139,7 +211,7 @@ func (c Config) EffectiveProviders() map[string]ProviderConfig {
 	for id, user := range c.Providers {
 		base, exists := out[id]
 		if !exists {
-			p := cloneProviderConfig(user)
+			p := withDefaultKeyNames(id, cloneProviderConfig(user))
 			if p.Label == "" {
 				p.Label = id
 			}
@@ -168,7 +240,7 @@ func (c Config) EffectiveProviders() map[string]ProviderConfig {
 			base.DefaultTriageModel = user.DefaultTriageModel
 		}
 		if len(user.Models) > 0 {
-			base.Models = slices.Clone(user.Models)
+			base.Models = mergeModels(base.Models, user.Models)
 		}
 		if user.InputNanoUSDPerToken > 0 {
 			base.InputNanoUSDPerToken = user.InputNanoUSDPerToken
@@ -234,15 +306,11 @@ func ValidKeychainService(service string) error {
 	if service == "" {
 		return nil
 	}
-	if service == "anthropic-api-key" {
+	if service == vault.AnthropicService {
 		return errors.New("anthropic-api-key is reserved for anthropic-account")
 	}
-	switch service {
-	case KeychainOpenRouter, KeychainSubQ, KeychainGemini:
-		return nil
-	}
-	if !customKeychainRE.MatchString(service) {
-		return fmt.Errorf("must match <lowercase-slug>-api-key (1..128 bytes)")
+	if !vault.ValidProviderKeychainService(service) {
+		return fmt.Errorf("must be <lowercase-slug>-api-key, at most %d bytes", vault.MaxModelServiceBytes)
 	}
 	return nil
 }
@@ -300,6 +368,75 @@ func selectedProviderHost(p ProviderConfig) string {
 	return ProviderHost(p)
 }
 
+// modelPrices are the per-token prices (nano-USD) model is metered at on p: its
+// own entry's, else the provider's defaults. 0 means neither states one.
+func (p ProviderConfig) modelPrices(model string) (in, out int64) {
+	for _, m := range p.Models {
+		if m.ID == model {
+			in, out = m.InputNanoUSD, m.OutputNanoUSD
+			break
+		}
+	}
+	if in == 0 {
+		in = p.InputNanoUSDPerToken
+	}
+	if out == 0 {
+		out = p.OutputNanoUSDPerToken
+	}
+	return in, out
+}
+
+// assumedPrices are what choosing a model with no known price saves for it, so
+// the daily cap meters it from the first call: a Claude id at the dearest Claude
+// list price, and a server on this Mac, which bills nothing, at the least a
+// price can be. Overstating is safe: the ledger only refuses early. 0 means
+// nothing can be assumed and the price must be given.
+func (p ProviderConfig) assumedPrices() (in, out int64) {
+	if p.BaseURL != "" {
+		if _, loopback, err := CheckProviderBaseURL(p.BaseURL); err == nil && loopback {
+			return 1, 1
+		}
+	}
+	if p.Type == ProviderTypeAnthropic {
+		return AnthropicInputNanoUSD, AnthropicOutputNanoUSD
+	}
+	return 0, 0
+}
+
+// rememberModel saves a chosen model id the registry does not list, with the
+// prices given, so the pickers offer it from now on without a rebuild. A model
+// left with no price of any kind gets the assumed one.
+func (c *Config) rememberModel(id, model string, in, out int64) error {
+	p, ok := c.LookupProvider(id)
+	if !ok || model == "" {
+		return nil
+	}
+	known := slices.ContainsFunc(p.Models, func(m LLMModelChoice) bool { return m.ID == model })
+	if known && in == 0 && out == 0 {
+		return nil
+	}
+	mi, mo := p.modelPrices(model)
+	ai, ao := p.assumedPrices()
+	if in == 0 && mi == 0 {
+		in = ai
+	}
+	if out == 0 && mo == 0 {
+		out = ao
+	}
+	return c.UpsertModel(id, LLMModelChoice{ID: model, InputNanoUSD: in, OutputNanoUSD: out})
+}
+
+// ModelPrices are the prices model is metered at on provider id; ok is false
+// unless both are known.
+func (c Config) ModelPrices(id, model string) (in, out int64, ok bool) {
+	p, found := c.LookupProvider(id)
+	if !found {
+		return 0, 0, false
+	}
+	in, out = p.modelPrices(model)
+	return in, out, in > 0 && out > 0
+}
+
 // LLMPrices returns the conservative per-token prices (nano-USD) to meter
 // c.LLM with, falling back to preset or provider defaults from the unified
 // registry when c.LLM omits them.
@@ -307,31 +444,13 @@ func (c Config) LLMPrices() (input, output int64, err error) {
 	in, out := c.LLM.InputNanoUSDPerToken, c.LLM.OutputNanoUSDPerToken
 	if p, ok := c.LookupProvider(c.LLM.Provider); ok {
 		if in == 0 || out == 0 {
-			for _, m := range p.Models {
-				if m.ID == c.LLM.Model {
-					if in == 0 && m.InputNanoUSD > 0 {
-						in = m.InputNanoUSD
-					}
-					if out == 0 && m.OutputNanoUSD > 0 {
-						out = m.OutputNanoUSD
-					}
-					break
-				}
+			mi, mo := p.modelPrices(c.LLM.Model)
+			if in == 0 {
+				in = mi
 			}
-		}
-		if in == 0 && p.InputNanoUSDPerToken > 0 {
-			in = p.InputNanoUSDPerToken
-		}
-		if out == 0 && p.OutputNanoUSDPerToken > 0 {
-			out = p.OutputNanoUSDPerToken
-		}
-	}
-	if c.LLM.Provider == "gemini" {
-		if in == 0 {
-			in = GeminiInputNanoUSD
-		}
-		if out == 0 {
-			out = GeminiOutputNanoUSD
+			if out == 0 {
+				out = mo
+			}
 		}
 	}
 	if in <= 0 || out <= 0 {
@@ -406,6 +525,9 @@ func (c Config) validateProviders(add func(string, ...any)) {
 		if p.OutputNanoUSDPerToken < 0 || p.OutputNanoUSDPerToken > MaxNanoUSDPerToken {
 			add("providers.%s.output_nano_usd_per_token %d must be within 0..%d", id, p.OutputNanoUSDPerToken, MaxNanoUSDPerToken)
 		}
+		if len(p.Models) > MaxProviderModels {
+			add("providers.%s.models lists %d models, at most %d", id, len(p.Models), MaxProviderModels)
+		}
 		for i, m := range p.Models {
 			if m.ID == "" {
 				add("providers.%s.models[%d].id is required", id, i)
@@ -418,8 +540,60 @@ func (c Config) validateProviders(add func(string, ...any)) {
 			if m.OutputNanoUSD < 0 || m.OutputNanoUSD > MaxNanoUSDPerToken {
 				add("providers.%s.models[%d].output_nano_usd_per_token %d must be within 0..%d", id, i, m.OutputNanoUSD, MaxNanoUSDPerToken)
 			}
+			if m.ContextWindow < 0 || m.ContextWindow > MaxModelTokens || m.MaxOutputTokens < 0 || m.MaxOutputTokens > MaxModelTokens {
+				add("providers.%s.models[%d]: context_window and max_output_tokens must be within 0..%d", id, i, MaxModelTokens)
+			}
+			for _, level := range m.EffortLevels {
+				if !slices.Contains(modelEffortLevels, level) {
+					add("providers.%s.models[%d].effort_levels %q is not one of %v", id, i, level, modelEffortLevels)
+				}
+			}
 		}
 	}
+}
+
+// UpsertModel saves one model id in providers.<id>.models, so every picker
+// offers it and it is metered at its own price. Zero prices and an empty label
+// keep what the entry already says.
+func (c *Config) UpsertModel(id string, m LLMModelChoice) error {
+	if _, ok := c.LookupProvider(id); !ok {
+		return fmt.Errorf("config models: provider %q is not configured", id)
+	}
+	if m.ID == "" {
+		return errors.New("config models: a model needs an id")
+	}
+	if err := checkModelID(m.ID); err != nil {
+		return fmt.Errorf("config models: model %q: %w", m.ID, err)
+	}
+	p := cloneProviderConfig(c.Providers[id])
+	p.Models = mergeModels(p.Models, []LLMModelChoice{m})
+	c.Providers = maps.Clone(c.Providers)
+	if c.Providers == nil {
+		c.Providers = map[string]ProviderConfig{}
+	}
+	c.Providers[id] = p
+	return nil
+}
+
+// RemoveModel forgets a model id saved in providers.<id>.models. A built-in
+// preset is not in the config, so it is refused rather than silently kept.
+func (c *Config) RemoveModel(id, model string) error {
+	p := cloneProviderConfig(c.Providers[id])
+	n := len(p.Models)
+	p.Models = slices.DeleteFunc(p.Models, func(m LLMModelChoice) bool { return m.ID == model })
+	if len(p.Models) == n {
+		return fmt.Errorf("config models: %q is not a saved model of provider %q", model, id)
+	}
+	c.Providers = maps.Clone(c.Providers)
+	if reflect.DeepEqual(p, ProviderConfig{Models: []LLMModelChoice{}}) {
+		delete(c.Providers, id) // only the model list was overridden
+	} else {
+		c.Providers[id] = p
+	}
+	if len(c.Providers) == 0 {
+		c.Providers = nil
+	}
+	return nil
 }
 
 // UpsertProvider adds or updates a provider entry in c.Providers and
@@ -434,6 +608,9 @@ func (c *Config) UpsertProvider(id string, p ProviderConfig) error {
 	if p.Type != "" && !ValidProviderType(p.Type) {
 		return fmt.Errorf("config models: provider %q type %q is not supported", id, p.Type)
 	}
+	if err := c.ownKeyNames(id, p); err != nil {
+		return err
+	}
 	if c.Providers == nil {
 		c.Providers = map[string]ProviderConfig{}
 	}
@@ -444,10 +621,40 @@ func (c *Config) UpsertProvider(id string, p ProviderConfig) error {
 	return nil
 }
 
+// ownKeyNames refuses a provider of the owner's own that would read a built-in
+// provider's key: its variable and Keychain item are where that key lives, so
+// sharing them sends the key to this provider's host. A name can do it by
+// accident ("Google" derives GOOGLE_API_KEY, which Gemini reads). It guards what
+// is saved from here on; a config already written this way still loads.
+func (c *Config) ownKeyNames(id string, p ProviderConfig) error {
+	if IsBuiltinProvider(id) {
+		return nil
+	}
+	p = withDefaultKeyNames(id, cloneProviderConfig(p))
+	taken := map[string]string{"ANTHROPIC_API_KEY": "Claude"}
+	for _, b := range builtinProviders() {
+		for _, env := range b.KeyEnvs {
+			taken[env] = b.Label
+		}
+		if b.KeychainService != "" {
+			taken[b.KeychainService] = b.Label
+		}
+	}
+	if env := c.Decide.OpenRouterKeyEnv; env != "" {
+		taken[env] = "OpenRouter"
+	}
+	for _, name := range append(slices.Clone(p.KeyEnvs), p.KeychainService) {
+		if owner := taken[name]; owner != "" {
+			return fmt.Errorf("config models: %s holds the %s key, which provider %q must not be sent; give it its own name (Key variable and Keychain item, or --key-env and --keychain-service)", name, owner, id)
+		}
+	}
+	return nil
+}
+
 // RemoveProvider deletes a provider entry from c.Providers. Built-in providers
 // cannot be removed (though an override in c.Providers is cleared back to the
 // built-in default). Refuses removing a custom provider currently referenced
-// by llm.provider or decide.provider.
+// by llm.provider, decide.provider or a workflow.
 func (c *Config) RemoveProvider(id string) error {
 	if _, ok := c.Providers[id]; !ok {
 		return fmt.Errorf("config models: provider %q is not defined in providers", id)
@@ -458,6 +665,11 @@ func (c *Config) RemoveProvider(id string) error {
 		}
 		if c.Decide.Provider == id {
 			return fmt.Errorf("config models: provider %q is currently selected as decide.provider", id)
+		}
+		for _, s := range workflowSpecs {
+			if c.Workflows[s.Name].Provider == id {
+				return fmt.Errorf("config models: provider %q is still used by the workflow %s", id, s.Name)
+			}
 		}
 	}
 	delete(c.Providers, id)

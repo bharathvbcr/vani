@@ -331,7 +331,7 @@ func TestAllElevenCLIWorkflowsUseCentralFactory(t *testing.T) {
 	if _, ok := tdLLM.(*decide.Router); !ok {
 		t.Fatalf("teacherDecider LLM returned %T, want *decide.Router", tdLLM)
 	}
-	tdDec, err := teacherDecider(ctx, w, cfg.Decide.DecisionModel())
+	tdDec, err := teacherDecider(ctx, w, cfg.DecisionModel())
 	if err != nil {
 		t.Fatalf("teacherDecider decision model: %v", err)
 	}

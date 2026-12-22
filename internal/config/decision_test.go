@@ -21,10 +21,10 @@ func withProvider(t *testing.T, provider string) Config {
 
 func TestDecisionProviderDefaultsToOpenRouter(t *testing.T) {
 	c := withProvider(t, "")
-	if c.Decide.ProviderID() != DecisionOpenRouter || c.Decide.DecisionModel() != "liquid/d1-ultra" || c.Decide.DecisionName() != "d1-ultra" {
-		t.Errorf("id=%q model=%q name=%q", c.Decide.ProviderID(), c.Decide.DecisionModel(), c.Decide.DecisionName())
+	if c.Decide.ProviderID() != DecisionOpenRouter || c.DecisionModel() != "liquid/d1-ultra" || c.DecisionName() != "d1-ultra" {
+		t.Errorf("id=%q model=%q name=%q", c.Decide.ProviderID(), c.DecisionModel(), c.DecisionName())
 	}
-	if got := c.Decide.DecisionKeyEnvs(); !slices.Equal(got, []string{"OPENROUTER_API_KEY"}) {
+	if got := c.DecisionKeyEnvs(); !slices.Equal(got, []string{"OPENROUTER_API_KEY"}) {
 		t.Errorf("key envs = %v", got)
 	}
 	// An empty openrouter_model still turns the decision model off.
@@ -43,11 +43,11 @@ func TestSubQAndGeminiUseTheirOwnModelAndKeepOpenRouters(t *testing.T) {
 		{DecisionGemini, "gemini-decision-1", "gemini-decision-1", "generativelanguage.googleapis.com", []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"}},
 	} {
 		c := withProvider(t, tc.provider)
-		if !c.DecisionConfigured() || c.Decide.DecisionModel() != tc.model || c.Decide.DecisionName() != tc.name {
-			t.Errorf("%s: configured=%v model=%q name=%q", tc.provider, c.DecisionConfigured(), c.Decide.DecisionModel(), c.Decide.DecisionName())
+		if !c.DecisionConfigured() || c.DecisionModel() != tc.model || c.DecisionName() != tc.name {
+			t.Errorf("%s: configured=%v model=%q name=%q", tc.provider, c.DecisionConfigured(), c.DecisionModel(), c.DecisionName())
 		}
-		if !slices.Equal(c.Decide.DecisionKeyEnvs(), tc.envs) {
-			t.Errorf("%s: key envs = %v", tc.provider, c.Decide.DecisionKeyEnvs())
+		if !slices.Equal(c.DecisionKeyEnvs(), tc.envs) {
+			t.Errorf("%s: key envs = %v", tc.provider, c.DecisionKeyEnvs())
 		}
 		hosts := c.RequiredHosts()
 		if !slices.Contains(hosts, tc.host) || slices.Contains(hosts, "openrouter.ai") {
@@ -68,8 +68,8 @@ func TestSubQAndGeminiUseTheirOwnModelAndKeepOpenRouters(t *testing.T) {
 	}
 	c := withProvider(t, DecisionSubQ)
 	c.Decide.SubQModel = "subq-snap-latest"
-	if c.Decide.DecisionModel() != "subq-snap-latest" || c.Decide.DecisionName() != "subq-snap-latest" {
-		t.Errorf("explicit model = %q", c.Decide.DecisionModel())
+	if c.DecisionModel() != "subq-snap-latest" || c.DecisionName() != "subq-snap-latest" {
+		t.Errorf("explicit model = %q", c.DecisionModel())
 	}
 }
 

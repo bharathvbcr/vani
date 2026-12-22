@@ -332,7 +332,7 @@ func TestScoringParityCrossWorkflow(t *testing.T) {
 	refLive := svc.rankContext(allLive, mk, rankContextOpts{IncludeSemantic: true})
 
 	w := newWired(cfg, state, io.Discard)
-	pol := dropPolicy(cfg, cfg.Decide.DecisionName())
+	pol := dropPolicy(cfg, cfg.DecisionName())
 	runPlan := w.advancePlan(kindRun, pol, nil)
 	inboxPlan := w.advancePlan(kindInbox, pol, nil)
 
@@ -380,7 +380,7 @@ func TestScoringParityCrossWorkflow(t *testing.T) {
 	// role_fit (including Manual override), domain_fit, and kb_match, and ignore TitleBackend.
 	prefilterPol := dropPolicy(config.Config{
 		Exclude: config.Exclude{Titles: []string{"intern"}},
-	}, cfg.Decide.DecisionName())
+	}, cfg.DecisionName())
 	rep := prefilterOf(all, prefilterPol, nil, pipeline.ReopenScope{}, &ref.rc)
 	fitsByKey := map[posting.Key]prefilterRow{}
 	for _, f := range rep.Fits {

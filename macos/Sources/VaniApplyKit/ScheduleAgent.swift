@@ -200,11 +200,13 @@ public enum ScheduleAgent {
         }
         let route = models?.decisionKeyRoute ?? ModelSwitchClient.fallbackDecisionKeyRoute
         let llm = models?.llm.provider ?? ""
+        // A workflow moved to another provider needs that provider's key in the daemon too.
+        let workflowKeys = (models?.keyRoutes ?? []).map { "\($0.service) \($0.envVar)" }.sorted().joined(separator: ",")
         // Adding the first Adzuna board must restart the daemon too: it is started holding the
         // Adzuna variables only when the watchlist had such a board then.
         let adzuna = VaniConfig.hasAdzunaBoard(configPath: paths.configPath) ? "adzuna" : ""
         let jarvisState = jarvisFingerprint(jarvis, contactsCopied: contactsCopied)
-        return "\(paths.configPath)\n\(paths.stateDir)\n\(settings.anthropicAccount)\n\(route.service) \(route.envVar)\n\(llm)\n\(adzuna)\n\(jarvisState)"
+        return "\(paths.configPath)\n\(paths.stateDir)\n\(settings.anthropicAccount)\n\(route.service) \(route.envVar)\n\(llm)\n\(workflowKeys)\n\(adzuna)\n\(jarvisState)"
     }
 
     /// The fingerprint of the settings saved now; nil when they cannot be read, so an edit in

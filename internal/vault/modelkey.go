@@ -102,20 +102,7 @@ func ValidProviderKeychainService(service string) bool {
 	if slices.Contains(modelServices, service) {
 		return true
 	}
-	if service == "" || service == "anthropic-api-key" || len(service) > 128 || !strings.HasSuffix(service, "-api-key") {
-		return false
-	}
-	prefix := strings.TrimSuffix(service, "-api-key")
-	if prefix == "" || !((prefix[0] >= 'a' && prefix[0] <= 'z') || (prefix[0] >= '0' && prefix[0] <= '9')) {
-		return false
-	}
-	for i := 0; i < len(prefix); i++ {
-		c := prefix[i]
-		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-			return false
-		}
-	}
-	return true
+	return service != AnthropicService && IsValidModelService(service)
 }
 
 // ProviderKey reads a built-in or custom provider model key from the login
@@ -171,7 +158,7 @@ func (v *Vault) readGenericPassword(ctx context.Context, service, account string
 // Returns (false, nil) on exit 44 (not found), (false, ErrNoKeychain) off
 // macOS, and ErrKeychainTimeout / ErrKeychainDenied on timeout or refusal.
 func (v *Vault) ModelKeyExists(ctx context.Context, service, account string) (bool, error) {
-	if !slices.Contains(modelServices, service) {
+	if !ValidProviderKeychainService(service) {
 		return false, fmt.Errorf("vault: %q is not a model-key service", truncate(service))
 	}
 	if account == "" {

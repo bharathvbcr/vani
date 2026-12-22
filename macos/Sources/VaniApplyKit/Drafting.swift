@@ -438,6 +438,8 @@ public struct DraftRunner: Sendable {
     let aiStudioKey: KeyLookup
     /// The Adzuna item ("APP_ID:APP_KEY"), read for a run when the watchlist has an Adzuna board.
     let adzunaKey: KeyLookup
+    /// The key of a provider only a workflow uses, by its Keychain service.
+    let workflowKey: @Sendable (String) throws -> String?
     let timeout: TimeInterval
     public static let keychainTimeout: TimeInterval = 60
     let keychainTimeout: TimeInterval
@@ -465,8 +467,10 @@ public struct DraftRunner: Sendable {
                 decisionKey: KeyLookup? = nil,
                 aiStudioKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.geminiService) },
                 adzunaKey: @escaping KeyLookup = { try Keychain.genericPassword(service: Keychain.adzunaService) },
+                workflowKey: @escaping @Sendable (String) throws -> String? = { try Keychain.genericPassword(service: $0) },
                 jarvis: JarvisLocation.State = .absent,
                 refusal: DraftReply? = nil) {
+        self.workflowKey = workflowKey
         self.refusal = refusal
         self.vaniBinary = vaniBinary
         self.configPath = configPath
@@ -579,9 +583,18 @@ public struct DraftRunner: Sendable {
     /// vani itself. Both paths are absolute, because the child's PATH is only
     /// the system folders.
     func command(_ arguments: [String], usesModel: Bool = true, models: ModelChoices? = nil) -> Command {
-        guard usesModel, case let .anthropicAccount(launcher) = keys,
-              models?.llm.provider == "anthropic" else {
+        guard usesModel, case let .anthropicAccount(launcher) = keys, let models else {
             return .run(vaniBinary, arguments)
+        }
+        if models.llm.provider != "anthropic" {
+            // Claude on one workflow only still needs its key. Without the launcher that
+            // workflow reports it, and the rest of the run goes ahead.
+            guard models.workflows.contains(where: { $0.overridden && $0.provider == "anthropic" }),
+                  let launcher, FileManager.default.isExecutableFile(atPath: launcher.path),
+                  account.map({ $0.isEmpty || AnthropicAccount.isValidName($0) }) ?? true else {
+                return .run(vaniBinary, arguments)
+            }
+            return .run(launcher, AnthropicAccount.execArguments(account: account, command: vaniBinary, arguments: arguments))
         }
         guard let launcher, FileManager.default.isExecutableFile(atPath: launcher.path) else {
             let looked = launcher.map { [$0] } ?? AnthropicAccount.candidates
@@ -779,7 +792,23 @@ public struct DraftRunner: Sendable {
                 outcome = .failed(String(describing: error))
             }
         }
+        addWorkflowKeys(to: &env, models: models)
         return nil
+    }
+
+    /// The keys of providers only a workflow uses (cover letters on a custom gateway, say). An
+    /// absent or refused one never refuses the launch: that workflow alone reports it, and every
+    /// other runs. The decision model's and the llm's own keys are `addKeys`' to answer for.
+    private func addWorkflowKeys(to env: inout [String: String], models: ModelChoices?) {
+        guard keys != .noKey, let models else { return }
+        let lookup = workflowKey
+        for route in models.keyRoutes where env[route.envVar] == nil {
+            guard route.envVar != models.decisionKeyRoute.envVar, route.envVar != models.llmKeyRoute?.envVar,
+                  Keychain.isAllowedModelKeyService(route.service),
+                  let k = try? Self.bounded({ try lookup(route.service) }, seconds: keychainTimeout),
+                  !k.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+            env[route.envVar] = k
+        }
     }
 
     /// The vani commands that read the watchlist's boards: only they are given the Adzuna

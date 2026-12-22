@@ -60,7 +60,7 @@ func (w *wired) escalateProfile(p llm.Provider, d egress.Doer) decisionProfile {
 		Name:              "escalate",
 		Tiers:             []decisionTier{tierDecision},
 		Descriptions:      triageDescriptions(w.cfg.Decide),
-		Instructions:      triageInstructions(w.cfg.Decide),
+		Instructions:      triageInstructions(w.cfg),
 		Doer:              d,
 		LogErrors:         true,
 		RecordBackendErrs: true,

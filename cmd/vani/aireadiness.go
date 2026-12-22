@@ -98,10 +98,10 @@ func checkDecisionReadiness(
 			Detail:     "no decision model configured",
 		}
 	}
-	model := cfg.Decide.DecisionModel()
-	envs := slices.Clone(cfg.Decide.DecisionKeyEnvs())
+	model := cfg.DecisionModel()
+	envs := slices.Clone(cfg.DecisionKeyEnvs())
 	var service string
-	if p, ok := cfg.Decide.DecisionProvider(); ok {
+	if p, ok := cfg.LookupDecisionProvider(cfg.Decide.Provider); ok {
 		service = p.KeychainService
 	}
 	return checkKeyedComponent(ctx, "decision", providerID, model, envs, service, getenv, exists)
@@ -126,28 +126,9 @@ func checkLLMReadiness(
 			Hint:       "vani config models --set --llm anthropic --model claude-sonnet-5-5",
 		}
 	}
-	switch provider {
-	case "gemini":
-		return checkKeyedComponent(ctx, "llm", provider, model, slices.Clone(config.GeminiKeyEnvs), config.KeychainGemini, getenv, exists)
-	case "anthropic":
-		r := aiComponentReadiness{
-			Configured: true,
-			Provider:   provider,
-			Model:      model,
-			KeyEnvs:    []string{anthropicAPIKeyEnv},
-		}
-		if strings.TrimSpace(getenv(anthropicAPIKeyEnv)) != "" {
-			r.Ready = true
-			r.Status = aiStatusReady
-			r.Source = keyFromEnvironment
-			r.Detail = anthropicAPIKeyEnv + " is set"
-			return r
-		}
-		r.Status = aiStatusKeyMissing
-		r.Detail = fmt.Sprintf("%s is unset; set %s or run through anthropic-account", anthropicAPIKeyEnv, anthropicAPIKeyEnv)
-		r.Hint = "export " + anthropicAPIKeyEnv + "=... (or launch through anthropic-account)"
-		return r
-	default:
+	p, ok := cfg.LookupLLMProvider(provider)
+	switch {
+	case !ok:
 		return aiComponentReadiness{
 			Configured: true,
 			Ready:      false,
@@ -156,7 +137,35 @@ func checkLLMReadiness(
 			Model:      model,
 			Detail:     fmt.Sprintf("unknown llm provider %q", provider),
 		}
+	case p.KeychainService == "" && len(p.KeyEnvs) == 0 && p.Type != config.ProviderTypeAnthropic:
+		return aiComponentReadiness{
+			Configured: true,
+			Ready:      true,
+			Status:     aiStatusReady,
+			Provider:   provider,
+			Model:      model,
+			Detail:     p.Label + " takes no API key",
+		}
+	case p.KeychainService != "" || len(p.KeyEnvs) > 0:
+		return checkKeyedComponent(ctx, "llm", provider, model, p.KeyEnvs, p.KeychainService, getenv, exists)
 	}
+	r := aiComponentReadiness{
+		Configured: true,
+		Provider:   provider,
+		Model:      model,
+		KeyEnvs:    []string{anthropicAPIKeyEnv},
+	}
+	if strings.TrimSpace(getenv(anthropicAPIKeyEnv)) != "" {
+		r.Ready = true
+		r.Status = aiStatusReady
+		r.Source = keyFromEnvironment
+		r.Detail = anthropicAPIKeyEnv + " is set"
+		return r
+	}
+	r.Status = aiStatusKeyMissing
+	r.Detail = fmt.Sprintf("%s is unset; set %s or run through anthropic-account", anthropicAPIKeyEnv, anthropicAPIKeyEnv)
+	r.Hint = "export " + anthropicAPIKeyEnv + "=... (or launch through anthropic-account)"
+	return r
 }
 
 func checkAutofillReadiness(

@@ -131,7 +131,7 @@ func defaultOpenWhatIfTriager(ctx context.Context, cfg config.Config, stateDir s
 		Name:         "whatif-triage",
 		Tiers:        []decisionTier{tierDecision},
 		Descriptions: jdtriage.Descriptions(),
-		Instructions: triageInstructions(cfg.Decide),
+		Instructions: triageInstructions(cfg),
 		Spend:        spend,
 		SpendKey:     openRouterSpendKey,
 	})

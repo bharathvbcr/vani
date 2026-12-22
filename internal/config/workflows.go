@@ -28,17 +28,18 @@ const (
 type WorkflowClass string
 
 const (
-	// WorkflowClassDecision accepts decision providers (openrouter, subq, gemini;
-	// autofill_decision also accepts lappi).
+	// WorkflowClassDecision accepts decision providers, built-in or custom
+	// (autofill_decision also accepts lappi).
 	WorkflowClassDecision WorkflowClass = "decision"
-	// WorkflowClassLLM accepts Manvi LLM providers (anthropic, gemini).
+	// WorkflowClassLLM accepts every LLM provider in the registry.
 	WorkflowClassLLM WorkflowClass = "llm"
 	// WorkflowClassHybrid accepts both decision providers (openrouter, subq,
-	// gemini-decision) and Manvi LLM providers (anthropic, gemini).
+	// gemini-decision), Manvi LLM providers (anthropic, gemini) and custom ones
+	// of either kind.
 	WorkflowClassHybrid WorkflowClass = "hybrid"
 	// WorkflowClassAutofillReview accepts CLI providers (claude-code, antigravity),
 	// Manvi providers (manvi, anthropic, gemini), and dedicated decision providers
-	// (openrouter, subq, gemini-decision).
+	// (openrouter, subq, gemini-decision), and custom ones of either kind.
 	WorkflowClassAutofillReview WorkflowClass = "autofill_review"
 )
 
@@ -154,14 +155,6 @@ func (r ResolvedDecision) Configured() bool {
 	return r.Provider != "" && r.Provider != WorkflowLappi && r.Model != ""
 }
 
-// DecisionProvider returns the provider table row for r.
-func (r ResolvedDecision) DecisionProvider() (DecisionProvider, bool) {
-	if r.Provider == "" || r.Provider == WorkflowLappi {
-		return DecisionProvider{}, false
-	}
-	return LookupDecisionProvider(r.Provider)
-}
-
 // DecisionName returns the routing/ledger backend name for r.Model.
 func (r ResolvedDecision) DecisionName() string {
 	return BackendName(r.Model)
@@ -193,12 +186,6 @@ func (r ResolvedLLM) Prices() (int64, int64, error) {
 		}
 		return r.InputNanoUSD, r.OutputNanoUSD, nil
 	}
-	if in, out, ok := LLMModelPrices(r.Provider, r.Model); ok {
-		return in, out, nil
-	}
-	if r.Provider == "gemini" {
-		return GeminiInputNanoUSD, GeminiOutputNanoUSD, nil
-	}
 	return 0, 0, fmt.Errorf("workflows.%s: %s/%s has no configured per-token prices", r.Workflow, r.Provider, r.Model)
 }
 
@@ -219,7 +206,7 @@ func (c Config) classifyWorkflowProvider(spec WorkflowSpec, provider, model stri
 			return BackendKindDecision, DecisionGemini, true
 		}
 		if provider != "" {
-			if p, found := LookupDecisionProvider(provider); found {
+			if p, found := c.LookupDecisionProvider(provider); found {
 				return BackendKindDecision, p.ID, true
 			}
 		}
@@ -245,7 +232,7 @@ func (c Config) classifyWorkflowProvider(spec WorkflowSpec, provider, model stri
 			}
 			return BackendKindLLM, "gemini", true
 		}
-		return "", "", false
+		return c.classifyCustomProvider(provider)
 
 	case WorkflowClassAutofillReview:
 		switch provider {
@@ -265,30 +252,32 @@ func (c Config) classifyWorkflowProvider(spec WorkflowSpec, provider, model stri
 		case DecisionGeminiAlias:
 			return BackendKindDecision, DecisionGemini, true
 		}
-		return "", "", false
+		return c.classifyCustomProvider(provider)
 	}
 	return "", "", false
+}
+
+// classifyCustomProvider is the backend kind of a providers.<id> entry the
+// config defines itself: its type says which.
+func (c Config) classifyCustomProvider(id string) (kind, canonical string, ok bool) {
+	p, found := c.Providers[id]
+	if !found || IsBuiltinProvider(id) {
+		return "", "", false
+	}
+	if p.Type == ProviderTypeDecisions {
+		return BackendKindDecision, id, true
+	}
+	return BackendKindLLM, id, true
 }
 
 // defaultDecisionModel returns the model for a decision provider when a workflow
 // entry omits Model, falling back to Decide's configured model for that provider
 // and then the provider's built-in DefaultModel.
 func (c Config) defaultDecisionModel(providerID string) string {
-	switch providerID {
-	case DecisionOpenRouter:
-		if m := strings.TrimSpace(c.Decide.OpenRouterModel); m != "" {
-			return m
-		}
-	case DecisionSubQ:
-		if m := strings.TrimSpace(c.Decide.SubQModel); m != "" {
-			return m
-		}
-	case DecisionGemini:
-		if m := strings.TrimSpace(c.Decide.GeminiModel); m != "" {
-			return m
-		}
+	if m := c.DecisionModelOf(providerID); m != "" {
+		return m
 	}
-	if p, ok := LookupDecisionProvider(providerID); ok {
+	if p, ok := c.LookupDecisionProvider(providerID); ok {
 		return p.DefaultModel
 	}
 	return ""
@@ -296,7 +285,7 @@ func (c Config) defaultDecisionModel(providerID string) string {
 
 // defaultLLMModel returns the model for an LLM provider when a workflow entry
 // omits Model, preferring c.LLM when it uses the same provider, else the
-// provider's first offered model.
+// provider's default, else its first offered model.
 func (c Config) defaultLLMModel(providerID string, preferTriage bool) string {
 	if c.LLM.Provider == providerID {
 		if preferTriage && c.LLM.EffectiveTriageModel() != "" {
@@ -306,11 +295,21 @@ func (c Config) defaultLLMModel(providerID string, preferTriage bool) string {
 			return c.LLM.Model
 		}
 	}
-	if p, ok := c.LookupLLMProvider(providerID); ok && len(p.Models) > 0 {
+	p, ok := c.LookupLLMProvider(providerID)
+	switch {
+	case !ok:
+		return ""
+	case p.DefaultModel != "":
+		return p.DefaultModel
+	case len(p.Models) > 0:
 		return p.Models[0].ID
 	}
 	return ""
 }
+
+// DefaultLLMModel is the model provider id serves when nothing names one: the
+// configured llm.model on the configured provider, else the provider's default.
+func (c Config) DefaultLLMModel(id string) string { return c.defaultLLMModel(id, false) }
 
 // workflowEntry returns the configured WorkflowModel for name, if any.
 func (c Config) workflowEntry(name string) (WorkflowModel, bool) {
@@ -358,7 +357,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 		}
 		keyEnv := strings.TrimSpace(entry.KeyEnv)
 		kc := strings.TrimSpace(entry.KeychainService)
-		if p, ok := LookupDecisionProvider(canon); ok {
+		if p, ok := c.LookupDecisionProvider(canon); ok {
 			if kc == "" {
 				kc = p.KeychainService
 			}
@@ -403,7 +402,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 				}
 				keyEnv := strings.TrimSpace(ad.KeyEnv)
 				kc := strings.TrimSpace(ad.KeychainService)
-				if p, ok := LookupDecisionProvider(canon); ok {
+				if p, ok := c.LookupDecisionProvider(canon); ok {
 					if kc == "" {
 						kc = p.KeychainService
 					}
@@ -441,7 +440,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 		return ResolvedDecision{Workflow: name, Source: "autofill"}
 	}
 
-	p, ok := c.Decide.DecisionProvider()
+	p, ok := c.LookupDecisionProvider(c.Decide.Provider)
 	if !ok {
 		return ResolvedDecision{Workflow: name, Source: "decide"}
 	}
@@ -452,7 +451,7 @@ func (c Config) ResolveDecisionWorkflow(name string) ResolvedDecision {
 	return ResolvedDecision{
 		Workflow:        name,
 		Provider:        p.ID,
-		Model:           c.Decide.DecisionModel(),
+		Model:           c.DecisionModel(),
 		KeyEnv:          keyEnv,
 		KeychainService: p.KeychainService,
 		Source:          "decide",
@@ -494,7 +493,7 @@ func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
 				return
 			}
 		}
-		if in, out, ok := LLMModelPrices(r.Provider, r.Model); ok {
+		if in, out, ok := c.ModelPrices(r.Provider, r.Model); ok {
 			r.InputNanoUSD, r.OutputNanoUSD = in, out
 			return
 		}
@@ -503,9 +502,6 @@ func (c Config) ResolveLLMWorkflow(name string) ResolvedLLM {
 				r.InputNanoUSD, r.OutputNanoUSD = in, out
 				return
 			}
-		}
-		if r.Provider == "gemini" {
-			r.InputNanoUSD, r.OutputNanoUSD = GeminiInputNanoUSD, GeminiOutputNanoUSD
 		}
 	}
 
@@ -812,7 +808,7 @@ func (c Config) ResolveWorkflow(name string) ResolvedWorkflow {
 			model := c.defaultDecisionModel(canon)
 			kc := ""
 			keyEnv := ""
-			if p, ok := LookupDecisionProvider(canon); ok {
+			if p, ok := c.LookupDecisionProvider(canon); ok {
 				kc = p.KeychainService
 				if canon == DecisionOpenRouter {
 					keyEnv = c.Decide.OpenRouterKeyEnv
@@ -874,14 +870,6 @@ func (c Config) anyWorkflowLLM() bool {
 	return false
 }
 
-func validKeychainService(s string) bool {
-	switch s {
-	case "", KeychainOpenRouter, KeychainSubQ, KeychainGemini:
-		return true
-	}
-	return false
-}
-
 func checkEnvVarName(s string) error {
 	if s == "" {
 		return nil
@@ -937,8 +925,8 @@ func (c Config) validateWorkflows(add func(string, ...any)) {
 		if err := checkEnvVarName(w.KeyEnv); err != nil {
 			add("%s.key_env %q: %v", prefix, w.KeyEnv, err)
 		}
-		if !validKeychainService(w.KeychainService) {
-			add("%s.keychain_service %q is not one of %s, %s, %s", prefix, w.KeychainService, KeychainOpenRouter, KeychainSubQ, KeychainGemini)
+		if err := ValidKeychainService(w.KeychainService); err != nil {
+			add("%s.keychain_service %q: %v", prefix, w.KeychainService, err)
 		}
 
 		prov := w.Provider
@@ -971,7 +959,7 @@ func (c Config) validateWorkflows(add func(string, ...any)) {
 
 		switch kind {
 		case BackendKindDecision:
-			dp, ok := LookupDecisionProvider(canon)
+			dp, ok := c.LookupDecisionProvider(canon)
 			if !ok {
 				add("%s.provider %q is not a known decision provider", prefix, w.Provider)
 				continue
@@ -979,13 +967,13 @@ func (c Config) validateWorkflows(add func(string, ...any)) {
 			if w.Model != "" {
 				if owner := modelFamilyProvider(w.Model); owner == "anthropic" {
 					add("%s.model %q belongs to anthropic, not decision provider %s", prefix, w.Model, canon)
-				} else if canon != DecisionGemini && strings.HasPrefix(w.Model, "gemini-") {
+				} else if IsBuiltinProvider(canon) && canon != DecisionGemini && strings.HasPrefix(w.Model, "gemini-") {
 					add("%s.model %q belongs to gemini, not decision provider %s", prefix, w.Model, canon)
 				} else if canon == DecisionGemini && strings.HasPrefix(w.Model, "subq-") {
 					add("%s.model %q belongs to subq, not decision provider %s", prefix, w.Model, canon)
 				}
 			}
-			if !allowed[strings.ToLower(dp.Host)] {
+			if dp.Host != "" && !allowed[strings.ToLower(dp.Host)] {
 				add("%s: decision provider %s requires %q in allowed_hosts", prefix, dp.ID, dp.Host)
 			}
 
@@ -999,10 +987,11 @@ func (c Config) validateWorkflows(add func(string, ...any)) {
 				continue
 			}
 			if w.Model != "" {
-				if owner := modelFamilyProvider(w.Model); owner != "" && owner != actualProv {
+				direct, isDirect := c.IsDirectFirstPartyProvider(actualProv)
+				if owner := modelFamilyProvider(w.Model); isDirect && owner != "" && owner != direct {
 					add("%s.model %q belongs to the %s provider, but %s.provider is %s", prefix, w.Model, owner, prefix, actualProv)
 				}
-				if isDecisionModelName(w.Model) {
+				if isDirect && isDecisionModelName(w.Model) {
 					add("%s.model %q is a decision model, not an llm model for %s", prefix, w.Model, actualProv)
 				}
 			}

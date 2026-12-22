@@ -40,7 +40,7 @@ func TestWorkflowsBackwardsCompatibleWithoutSection(t *testing.T) {
 			t.Errorf("%s resolved to %+v, want inherited openrouter", name, r)
 		}
 		d := cfg.ResolveDecisionWorkflow(name)
-		dp, ok := d.DecisionProvider()
+		dp, ok := cfg.DecisionProviderFor(d)
 		if d.Provider != DecisionOpenRouter || d.Model != "liquid/d1.2-ultra" || !ok || dp.Host != "openrouter.ai" {
 			t.Errorf("%s decision resolved to %+v (dp=%+v, ok=%v)", name, d, dp, ok)
 		}

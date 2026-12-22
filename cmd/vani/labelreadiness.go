@@ -23,7 +23,7 @@ func configuredBackends(cfg config.Config) []string {
 		}
 	}
 	if cfg.DecisionConfigured() {
-		add(cfg.Decide.DecisionName())
+		add(cfg.DecisionName())
 	}
 	if cfg.LLM.Provider != "" {
 		add(llmbackend.DefaultName)
@@ -41,7 +41,7 @@ func configuredBackends(cfg config.Config) []string {
 func readinessOptionsFromConfig(cfg config.Config) rankfit.ReadinessOptions {
 	var n eval.Names
 	if cfg.DecisionConfigured() {
-		n.OpenRouter = cfg.Decide.DecisionName()
+		n.OpenRouter = cfg.DecisionName()
 	}
 	return rankfit.ReadinessOptions{
 		Names:              n,
