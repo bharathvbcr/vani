@@ -229,7 +229,11 @@ GO_NESTED="${VANI_TEST_GO_NESTED:-decide rkb}"   # nested modules tested on thei
 
 run_go() {
   local t0 log="$RUN_DIR/go.log"; t0=$(now)
-  local flags=(-timeout 15m)   # never empty: bash 3.2 under set -u treats an empty array as unbound
+  # Go's limit is per test process and is there to end a hang. Under the race detector a cmd/vani shard that
+  # shares GitHub's runner with the other packages runs past 15 minutes while still making progress, so a race
+  # run gets 30, which still ends inside go-quality.yml's 45-minute job.
+  local limit=15m; [ "$RACE" = 1 ] && limit=30m
+  local flags=(-timeout "$limit")   # never empty: bash 3.2 under set -u treats an empty array as unbound
   [ "$FRESH" = 1 ] && flags+=(-count=1)
   [ "$RACE" = 1 ] && flags+=(-race)
   # decide lives in this repo. A go.work that still `use`s an outside copy wins over go.mod's replace, so

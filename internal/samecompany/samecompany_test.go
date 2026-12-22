@@ -9,6 +9,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/marks"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/sources"
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 var t0 = time.Date(2026, 10, 27, 12, 0, 0, 0, time.UTC)
@@ -655,7 +656,7 @@ func TestRepostLookupIsBoundedAtScale(t *testing.T) {
 			flagged++
 		}
 	}
-	if d := time.Since(start); d > 15*time.Second {
+	if d := time.Since(start); d > timelimit.Limit(15*time.Second) {
 		t.Fatalf("%d lookups took %v", n, d)
 	}
 	// Everything is first seen within 60000 minutes (~41 days) of the rest, so

@@ -7,18 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/bharathvbcr/Vani/internal/childenv"
 	"github.com/bharathvbcr/Vani/internal/testutil/fakepath"
+	"github.com/bharathvbcr/Vani/internal/testutil/stuckwrite"
 )
 
 // TestHelperProcess is the fake DevPrism server: the test binary re-execs
@@ -171,6 +172,13 @@ func runFakeServer() {
 			if msStr, ok := strings.CutPrefix(a.JD, "DELAY:"); ok {
 				if ms, err := strconv.Atoi(msStr); err == nil && ms > 0 {
 					time.Sleep(time.Duration(ms) * time.Millisecond)
+				}
+			}
+			if addr, ok := strings.CutPrefix(a.JD, "HOLD:"); ok {
+				// Hold the call until the test, listening on addr, hangs up.
+				if conn, err := net.Dial("tcp", addr); err == nil {
+					_, _ = io.Copy(io.Discard, conn)
+					conn.Close()
 				}
 			}
 			switch req.Params.Name {
@@ -545,65 +553,14 @@ func TestCloseIsBoundedAndIdempotent(t *testing.T) {
 // while the server is not reading.
 var bigRequest = strings.Repeat("x", 4<<20)
 
-// watchedStdin wraps a process's stdin and reports when a request of at
-// least min bytes starts to be written, and when that write returns. Tests
-// act on a write known to be in flight instead of on a timer. Every write
-// and Close goes to the real pipe.
-type watchedStdin struct {
-	io.WriteCloser
-	min      int
-	once     sync.Once
-	entered  chan struct{}
-	returned chan struct{}
-}
-
-func (w *watchedStdin) Write(b []byte) (int, error) {
-	if len(b) < w.min {
-		return w.WriteCloser.Write(b)
-	}
-	first := false
-	w.once.Do(func() { first = true; close(w.entered) })
-	n, err := w.WriteCloser.Write(b)
-	if first {
-		close(w.returned)
-	}
-	return n, err
-}
-
-// watchStdin installs a watchedStdin on c's current process.
-func watchStdin(c *Client, min int) *watchedStdin {
+// watchStdin installs a stuckwrite.Stdin on c's current process.
+func watchStdin(c *Client, min int) *stuckwrite.Stdin {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	w := &watchedStdin{WriteCloser: c.p.stdin, min: min, entered: make(chan struct{}), returned: make(chan struct{})}
+	w := stuckwrite.Watch(c.p.stdin, min)
 	c.p.stdin = w
 	return w
 }
-
-// handDeadline is a context whose deadline the test ends by hand: Done
-// closes on expire and Err is then context.DeadlineExceeded, so a call
-// bounded by a deadline can be ended at a chosen moment, not a raced one.
-type handDeadline struct {
-	context.Context // Background: no values and no real deadline
-	done            chan struct{}
-	once            sync.Once
-}
-
-func newHandDeadline() *handDeadline {
-	return &handDeadline{Context: context.Background(), done: make(chan struct{})}
-}
-
-func (d *handDeadline) Done() <-chan struct{} { return d.done }
-
-func (d *handDeadline) Err() error {
-	select {
-	case <-d.done:
-		return context.DeadlineExceeded
-	default:
-		return nil
-	}
-}
-
-func (d *handDeadline) expire() { d.once.Do(func() { close(d.done) }) }
 
 // stoppedServer starts the fake and makes it stop reading stdin. CallTimeout
 // is the maximum so no real timer races the test; each test ends its calls
@@ -659,15 +616,15 @@ func waitClosed(t *testing.T, ch <-chan struct{}, limit time.Duration, what stri
 func TestWriteToServerThatStopsReadingIsBounded(t *testing.T) {
 	c, p := stoppedServer(t)
 	w := watchStdin(c, len(bigRequest))
-	ctx := newHandDeadline()
+	ctx := stuckwrite.NewDeadline()
 	go func() {
-		<-w.entered
-		ctx.expire()
+		<-w.Entered()
+		ctx.Expire()
 	}()
 	if err := gapAsync(t, c, p, ctx, bigRequest)(10 * time.Second); !errors.Is(err, ErrCallTimeout) {
 		t.Fatalf("blocked write: err = %v, want ErrCallTimeout", err)
 	}
-	waitClosed(t, w.returned, 2*closeGrace+time.Second, "the stuck write did not return")
+	waitClosed(t, w.Returned(), 2*closeGrace+time.Second, "the stuck write did not return")
 
 	_ = c.Stderr() // the lock is free
 	if _, err := c.Gap(context.Background(), "after", ""); !errors.Is(err, ErrServerGone) {
@@ -689,13 +646,13 @@ func TestBlockedWriteHonoursCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		<-w.entered
+		<-w.Entered()
 		cancel()
 	}()
 	if err := gapAsync(t, c, p, ctx, bigRequest)(10 * time.Second); !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled write: err = %v, want context.Canceled", err)
 	}
-	waitClosed(t, w.returned, 2*closeGrace+time.Second, "the stuck write did not return")
+	waitClosed(t, w.Returned(), 2*closeGrace+time.Second, "the stuck write did not return")
 	if _, err := c.Gap(context.Background(), "after", ""); !errors.Is(err, ErrServerGone) {
 		t.Fatalf("call after the killed process: err = %v, want ErrServerGone", err)
 	}
@@ -709,13 +666,13 @@ func TestDeadlineBeforeWriteKeepsTheProcess(t *testing.T) {
 	cfg.CallTimeout = MaxCallTimeout
 	c := startFake(t, cfg)
 	w := watchStdin(c, 0)
-	expired := newHandDeadline()
-	expired.expire()
+	expired := stuckwrite.NewDeadline()
+	expired.Expire()
 	if _, err := c.Gap(expired, "never sent", ""); !errors.Is(err, ErrCallTimeout) {
 		t.Fatalf("expired deadline: err = %v, want ErrCallTimeout", err)
 	}
 	select {
-	case <-w.entered:
+	case <-w.Entered():
 		t.Fatal("a request was written after its deadline had ended")
 	default:
 	}
@@ -736,7 +693,7 @@ func TestServerDiesMidWrite(t *testing.T) {
 	c, p := stoppedServer(t)
 	w := watchStdin(c, len(bigRequest))
 	go func() {
-		<-w.entered
+		<-w.Entered()
 		_ = p.cmd.Process.Kill()
 	}()
 	if err := gapAsync(t, c, p, context.Background(), bigRequest)(10 * time.Second); !errors.Is(err, ErrServerGone) {

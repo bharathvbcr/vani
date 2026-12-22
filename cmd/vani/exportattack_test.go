@@ -12,6 +12,7 @@ import (
 	"github.com/bharathvbcr/Vani/internal/eval"
 	"github.com/bharathvbcr/Vani/internal/posting"
 	"github.com/bharathvbcr/Vani/internal/testutil/ownermode"
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 func newExportEnv(t *testing.T, state string) (*env, *bytes.Buffer) {
@@ -180,7 +181,7 @@ func TestAfterWriteLatencyThousandPostings(t *testing.T) {
 	e.reexportHeldout(s)
 	d := time.Since(start)
 	t.Logf("one hook run: 1000 ledger postings (~5KB each), 200 labels: %v", d)
-	if d > 5*time.Second {
+	if d > timelimit.Limit(5*time.Second) {
 		t.Errorf("hook took %v per label write", d)
 	}
 }

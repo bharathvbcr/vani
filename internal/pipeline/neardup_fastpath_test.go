@@ -13,6 +13,7 @@ import (
 
 	"github.com/bharathvbcr/Vani/internal/ledger"
 	"github.com/bharathvbcr/Vani/internal/posting"
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 	"github.com/bharathvbcr/Vani/internal/textsim"
 )
 
@@ -454,17 +455,34 @@ func TestDigestedEmployerFastPathSkipsTokenIndexAndRespectsStop(t *testing.T) {
 	})
 }
 
-// TestNearDupLargeEmployerCompletesUnderDeadline verifies that a single large
-// employer with thousands of open and digested postings completes with
-// Partial: false under NearDupDeadline.
-func TestNearDupLargeEmployerCompletesUnderDeadline(t *testing.T) {
+// TestNearDupLargeEmployerStaysCheap verifies that a single large employer with
+// thousands of open and digested postings is decided whole (Partial: false) and
+// without the per-pair allocations the title fast path removed.
+//
+// The cost is read as bytes allocated, which does not depend on the machine:
+// about 57 MB now, about 475 MB before the fast path. The race detector adds
+// allocations of its own (about 350 MB with the fast path), so the bytes are
+// held to the limit only without it. The time could not tell the two apart (0.4 s and 0.9 s of comparing on a developer Mac, both under
+// NearDupDeadline) while a hosted runner overran that deadline with the fast
+// code. The deadline here is only a stop for a runaway stage;
+// BenchmarkNearDupStageLargeEmployer measures the stage against NearDupDeadline.
+func TestNearDupLargeEmployerStaysCheap(t *testing.T) {
+	const maxBytes = 200 << 20
 	l := nearDupLargeEmployerLedger(t)
-	rep, err := AnnotateNearDuplicates(ctx, l, time.Now(), NearDupOptions{Deadline: NearDupDeadline})
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	rep, err := AnnotateNearDuplicates(ctx, l, time.Now(), NearDupOptions{Deadline: timelimit.Limit(5 * NearDupDeadline)})
+	runtime.ReadMemStats(&after)
 	if err != nil {
 		t.Fatalf("AnnotateNearDuplicates: %v", err)
 	}
-	if rep.Partial {
-		t.Fatalf("large-employer stress test hit Partial=true (CompareTook=%v, Examined=%d/%d)",
-			rep.CompareTook, rep.Examined, rep.Subjects)
+	if rep.Partial || rep.Subjects == 0 || rep.Examined != rep.Subjects {
+		t.Fatalf("large-employer stage was not decided whole: Partial=%v CompareTook=%v Examined=%d/%d",
+			rep.Partial, rep.CompareTook, rep.Examined, rep.Subjects)
+	}
+	got := after.TotalAlloc - before.TotalAlloc
+	t.Logf("%d subjects: %d MB allocated, compared in %v", rep.Subjects, got>>20, rep.CompareTook)
+	if !timelimit.RaceEnabled && got > maxBytes {
+		t.Errorf("large-employer stage allocated %d MB, want at most %d MB", got>>20, uint64(maxBytes)>>20)
 	}
 }

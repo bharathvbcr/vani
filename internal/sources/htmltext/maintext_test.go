@@ -6,6 +6,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bharathvbcr/Vani/internal/testutil/timelimit"
 )
 
 func TestMainTextNonJSONLDCareerPage(t *testing.T) {
@@ -452,7 +454,7 @@ func TestMainTextHostileAndLinearTime(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			got := MainText(in, 1<<16)
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > timelimit.Limit(5*time.Second) {
 				t.Fatalf("took %s: not linear time", d)
 			}
 			if len(got) > 1<<16 {
@@ -483,7 +485,7 @@ func TestMainTextHostileAndLinearTime(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			got := MainText(in, 1<<16)
-			if d := time.Since(start); d > 5*time.Second {
+			if d := time.Since(start); d > timelimit.Limit(5*time.Second) {
 				t.Fatalf("took %s: not linear time", d)
 			}
 			if len(got) > 1<<16 {
