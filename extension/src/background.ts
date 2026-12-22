@@ -1939,7 +1939,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
         return { ok: false, code: "unavailable", error: `Draft cancelled: could not read your Jarvis contacts (${loadedContacts.note}).` };
       }
       const job = typeof msg.job === "object" && msg.job !== null ? msg.job : { company: "", title: "", description: "" };
-      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const pageOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      const activeSecrets = credentialSecrets(await credentials.hydrateActiveSecrets(pageOrigin));
       const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       const safe = sanitizeDraftPayload(str(msg.question), { company: str(job.company), title: str(job.title), description: str(job.description) });
       const scrubbedDraft = hasSecrets ? scrub(safe, [], activeSecrets) : safe;
@@ -1955,7 +1956,8 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "jobStart": {
       if (msg.kind !== "suggest" && msg.kind !== "draft" && msg.kind !== "resume" && msg.kind !== "resumeJob" && msg.kind !== "autofill") return { error: "unknown job kind", code: "bad_request" };
       if (typeof msg.request !== "object" || msg.request === null || Array.isArray(msg.request)) return { error: "bad job request", code: "bad_request" };
-      const activeSecrets = credentialSecrets(credentials.activeSecrets());
+      const pageOrigin = originOfUrl(ctx.tabURL) ?? ctx.origin;
+      const activeSecrets = credentialSecrets(await credentials.hydrateActiveSecrets(pageOrigin));
       const hasSecrets = activeSecrets.passwords.length > 0 || activeSecrets.logins.length > 0;
       if (msg.kind === "draft" || msg.kind === "suggest") {
         let held: Bank;
@@ -2066,11 +2068,18 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
     case "vaultReset":
       await locked(() => resetEncryptedVault({ orphanOnly: msg.orphanOnly === true }));
       return { ok: true, vault: await vaultStatus() };
+    case "credCheck":
+      try {
+        return await credentials.checkOrigin(ctx.origin);
+      } catch (e) {
+        return credErrorReply(e);
+      }
     case "credStatus":
       return { ok: true, credentials: await credentials.status() };
     case "credListOrigins":
       try {
-        return { ok: true, origins: await credentials.listOrigins() };
+        const items = await credentials.listSummaries();
+        return { ok: true, origins: items.map(item => item.origin), items };
       } catch (e) {
         return credErrorReply(e);
       }
@@ -2088,9 +2097,16 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       } catch (e) {
         return credErrorReply(e);
       }
+    case "credReset":
+      try {
+        await credentials.reset();
+        return { ok: true, credentials: await credentials.status() };
+      } catch (e) {
+        return credErrorReply(e);
+      }
     case "credMigrate":
       try {
-        const result = await credentials.migrateToKeychain(msg.passphrase);
+        const result = await credentials.migrate(msg.passphrase);
         return { ok: true, ...result, credentials: await credentials.status() };
       } catch (e) {
         return credErrorReply(e);
@@ -2552,9 +2568,14 @@ async function handle(msg: ToBackground, ctx: SenderContext): Promise<unknown> {
       return reply;
     }
     default:
-      // Unreachable for a message that passed checkToBackground; kept so a missed case answers, never `undefined`.
-      return { error: UNKNOWN_MESSAGE };
+      // Compile-time exhaustiveness check: fails typechecking if any ToBackground["type"] case is missing.
+      return assertNever(msg);
   }
+}
+
+function assertNever(x: never): { error: string } {
+  void x;
+  return { error: UNKNOWN_MESSAGE };
 }
 
 chrome.runtime.onMessage.addListener((raw, sender, sendResponse) => {

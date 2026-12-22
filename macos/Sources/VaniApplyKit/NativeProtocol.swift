@@ -476,7 +476,15 @@ public enum NativeProtocol {
         do {
             switch op {
             case "credListOrigins":
-                return ["origins": try credentials.listOrigins()]
+                let summaries = try credentials.listSummaries()
+                return [
+                    "origins": summaries.map(\.origin),
+                    "items": summaries.map { [
+                        "origin": $0.origin,
+                        "username": $0.username,
+                        "updatedAt": $0.updatedAt,
+                    ] },
+                ]
             case "credGet":
                 let origin = try CredentialValidation.origin(req["origin"])
                 guard let cred = try credentials.get(origin: origin.canonical) else {

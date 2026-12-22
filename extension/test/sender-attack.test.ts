@@ -416,17 +416,11 @@ describe("attack: rights", () => {
     vaultDisable: { type: "vaultDisable", passphrase: "correct horse battery staple" },
     vaultKeepOsDisk: { type: "vaultKeepOsDisk" },
     vaultReset: { type: "vaultReset" },
-    signInStoreStatus: { type: "signInStoreStatus" },
-    signInStoreEnable: { type: "signInStoreEnable", passphrase: "correct horse battery staple" },
-    signInStoreUnlock: { type: "signInStoreUnlock", passphrase: "correct horse battery staple" },
-    signInStoreLock: { type: "signInStoreLock" },
-    signInStoreReset: { type: "signInStoreReset" },
-    signInCredPut: { type: "signInCredPut", origin: "https://acme.myworkdayjobs.com", username: "synthetic@example.test", password: "synthetic-password-1" },
-    signInCredDelete: { type: "signInCredDelete", origin: "https://acme.myworkdayjobs.com" },
     credStatus: { type: "credStatus" },
     credListOrigins: { type: "credListOrigins" },
     credUnlock: { type: "credUnlock", passphrase: "correct horse battery staple" },
     credLock: { type: "credLock" },
+    credReset: { type: "credReset" },
     credMigrate: { type: "credMigrate", passphrase: "correct horse battery staple" },
     exportDiagnosticBundle: { type: "exportDiagnosticBundle" },
 
@@ -437,6 +431,19 @@ describe("attack: rights", () => {
     for (const k of popupOnly) for (const s of [top, sub]) expect(refused(await ask(popupBodies[k], s)), k).toBe(true);
     expect(nativeSent).toEqual([]);
     expect(tabSent).toEqual([]);
+    expect(local).toEqual({});
+  });
+
+  test("subframes are refused on credCheck, credGet, credPut, and credDelete and run nothing", async () => {
+    for (const msg of [
+      { type: "credCheck" },
+      { type: "credGet" },
+      { type: "credPut", username: "a@example.test", password: "secret-password" },
+      { type: "credDelete" },
+    ]) {
+      expect(refused(await ask(msg, sub)), msg.type).toBe(true);
+    }
+    expect(nativeSent).toEqual([]);
     expect(local).toEqual({});
   });
 
