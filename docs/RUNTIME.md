@@ -110,8 +110,10 @@ can read it, once the user allows the `vani` binary at the Keychain prompt; an u
 is a new binary and prompts again. The read is bounded (60 s), `VANI_NO_KEYCHAIN` disables it
 and the environment overrides it. The value is never logged or put in an error, and it is only
 ever sent to `openrouter.ai` (decide's jev client calls the lookup only for that endpoint).
-Spend stays capped by `decide.daily_usd.openrouter`. `vani` reads only the three model-key
-items below (never the Anthropic key) and has no Keychain write.
+Spend stays capped by `decide.daily_usd.openrouter`. `vani` reads only model-key items: the three
+below and any `providers.<id>.keychain_service` the config names (lowercase letters, digits and
+single hyphens ending in `-api-key`, at most 64 bytes; never `anthropic-api-key`). It has no
+Keychain write.
 
 ### Switching the decision model and the language model (`vani config models`)
 
@@ -133,19 +135,54 @@ model is chosen: read `vani eval` after a switch before trusting drops.
 
 `llm.provider` is `anthropic` (Claude through Manvi and anthropic-account) or `gemini` (Google
 AI Studio: `GEMINI_API_KEY` / `GOOGLE_API_KEY`, then the same `gemini-api-key` item; Gemini 4
-Hydrogen). `vani config models --set --llm P --model M [--triage-model T]` writes the provider,
-both models and both prices together, and `Validate` refuses a `claude-` model under `gemini`
-or a `gemini-` model under `anthropic`.
+Hydrogen), `openrouter`, or an entry of `providers`. `vani config models --set --llm P --model M
+[--triage-model T]` writes the provider, both models and both prices together, and `Validate`
+refuses a `claude-` model under `gemini` or a `gemini-` model under `anthropic`.
 
-The Mac app's Settings → Models drives `vani config models` and saves pasted keys to the three
-items above (validated, one line; the Keychain only, never vani's argv, stdin or a file). Each
-launch carries the configured provider's key in that provider's variable; a `gemini` llm with
-no AI Studio key is refused with the fix rather than started keyless.
+**Any model id is accepted; a new one needs no rebuild.** The compiled lists are presets. An id
+they do not hold is saved under `providers.<id>.models` with what is known about it, and wins over
+a preset with the same id:
+
+| command | does |
+|---|---|
+| `config models --set --decision-model M` | the decision model of the configured provider, or of `--decision P` |
+| `config models --set --llm P --model M` | any id; with `--input-price` / `--output-price` in nano-USD per token |
+| `config models --set --workflow W=P[:M]` | one workflow's provider and model; `W=default` clears it |
+| `config models --set --save-model '{"provider":P,"id":M,...}'` | keeps a model's label, prices, `context_window`, `max_output_tokens`, `effort_levels` |
+| `config models --remove-model P=M` | forgets a saved id (a preset stays) |
+| `config models --add-provider ID ...` | adds a provider, or changes only the fields its flags name; an empty value clears one |
+| `config models --remove-provider ID` | refused while `llm`, `decide` or a workflow uses it |
+| `config models --catalog P` | the models P serves now, read live; calls no model and saves nothing |
+
+What is not known is assumed on the safe side. A Claude id with no price is metered at $10 in and
+$50 out per 1M tokens, so the daily cap can only stop early; a provider on this Mac is metered at
+the smallest unit; Gemini and OpenRouter have a default price; any other provider needs one, for
+the model or the provider, and is refused without it. A price is never carried over from another
+model. An id Manvi's adapters do not know is declared to
+them (`DeclareModel`) with the saved limits, or 200,000 tokens of context and 32,000 of output;
+Manvi's own entry always wins.
+
+The reply's `keys` lists each Keychain item and variable the configured workflows need. The Mac
+app's Settings → Models drives these commands and saves pasted keys (validated, one line; the
+Keychain only, never vani's argv, stdin or a file). Each launch carries the configured providers'
+keys in their variables; a language model with a missing key is refused with the fix rather than
+started keyless, and a provider only a workflow uses is reported by that workflow alone. A daemon
+is restarted when the set of keys changes.
 
 Security impact: two more Keychain items (`subq-api-key`, `gemini-api-key`) are readable by
 `vani` under the rules above (environment first, `VANI_NO_KEYCHAIN`, bounded, never logged), and
-each key is sent only to its own provider's host. The app can now write and delete the three
+each key is sent only to its own provider's host. The app can now write and delete the
 model-key items for the current user when asked to in Settings.
+
+Security impact of custom providers and live model lists: `vani` and the app read the Keychain item
+a `providers` entry names, within the name rule above. A provider's key goes only to that
+provider's `base_url`; its host is added to `allowed_hosts` when it is saved. Saving a provider
+that names a built-in provider's variable or Keychain item is refused, because that would send it
+the built-in's key; a config written by hand that way still loads and does. An Anthropic-type
+gateway gets only its own key: before, one with no key of its own would have been sent the owner's
+`ANTHROPIC_API_KEY`. `--catalog` sends one provider's key to that provider's list endpoint and
+follows no redirect, with at most 5 pages, 8 MB, 2,000 models and 20 s; OpenRouter's list is public
+and read without a key.
 
 ### Claude (Anthropic)
 

@@ -614,7 +614,7 @@ func watchedIn(watchlist []sources.Board, mb discover.MergedBoard) (as string, w
 // from the title drops it. A result with no title passes only when include is
 // empty; one with no location is kept by the location rules, as in a run.
 func profileKeep(cfg config.Config) func(discover.Posting) bool {
-	drops := dropPolicy(cfg, cfg.Decide.DecisionName()).ListedDrops()
+	drops := dropPolicy(cfg, cfg.DecisionName()).ListedDrops()
 	sig := cfg.TitleSignals
 	return func(p discover.Posting) bool {
 		r := sig.Rank(p.Title)

@@ -674,6 +674,10 @@ func (l LLM) EffectiveTriageModel() string {
 const (
 	GeminiInputNanoUSD  = 1500
 	GeminiOutputNanoUSD = 7500
+	// Claude Fable's list price, the highest of the Claude models: what an
+	// unlisted Claude id is metered at until its own price is saved.
+	AnthropicInputNanoUSD  = 10_000
+	AnthropicOutputNanoUSD = 50_000
 	// MaxNanoUSDPerToken bounds a configured price ($1,000 per million tokens).
 	MaxNanoUSDPerToken = 1_000_000
 )

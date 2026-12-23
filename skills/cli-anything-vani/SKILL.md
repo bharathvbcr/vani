@@ -293,7 +293,7 @@ can do it without the app:
 | Pipeline ▸ Run now | `vani run-request` when a daemon runs, else `vani run-once` (ask first: both spend) |
 | Pipeline status, schedule kept or not | `vani --json status` (`daemon`, last run, spend) |
 | Copy failures | `vani --json runs failures` |
-| Settings ▸ model switch | `vani config models` to read; `--set` switches (a config change: ask first) |
+| Settings ▸ model switch | `vani config models` to read, `--catalog P` for the models P serves now; `--set`, `--add-provider`, `--save-model` change the config (ask first). Any model id works without a rebuild |
 | Jobs tab (list, show, mark, notes) | `vani --json jobs list`, `jobs show`, `jobs mark`, `jobs note` |
 | Re-triage N with Sonnet | `vani --json jobs retriage --batch --dry-run`, then without `--dry-run` (spends) |
 | Resume Studio | `vani --json jobs resume show`, `build`, `render`, `use`, `diff`, `coverage` |

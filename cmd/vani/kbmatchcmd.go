@@ -523,7 +523,7 @@ func (e *env) kbmatchRunBody(jr *kbmatchRunReply, top int, dry bool, backendFlag
 	fmt.Fprintf(e.stdout, "kbmatch: %d postings to ask about (left out: %d mismatch readings, %d too thin, %d already answered)\n", len(cands), mismatch, thin, current)
 	where := cfg.LLM.Provider + " model " + model
 	if backend == config.KBMatchOpenRouter {
-		where = decisionWhere(cfg.Decide) + " decision model " + model
+		where = decisionWhere(cfg) + " decision model " + model
 	}
 	view := fmt.Sprintf("a %d-byte digest of your knowledge base", len(digest.Text))
 	if retrieve {

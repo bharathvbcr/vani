@@ -1,6 +1,7 @@
 package config
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"slices"
@@ -14,6 +15,12 @@ type LLMModelChoice struct {
 	Label         string `json:"label"`
 	InputNanoUSD  int64  `json:"input_nano_usd_per_token"`
 	OutputNanoUSD int64  `json:"output_nano_usd_per_token"`
+	// ContextWindow, MaxOutputTokens and EffortLevels are what the provider's
+	// own model list states, saved with a model this build does not know. Zero
+	// or empty means not stated.
+	ContextWindow   int      `json:"context_window,omitempty"`
+	MaxOutputTokens int      `json:"max_output_tokens,omitempty"`
+	EffortLevels    []string `json:"effort_levels,omitempty"`
 }
 
 // LLMProviderChoice is one llm.provider the switch offers.
@@ -108,15 +115,6 @@ func (c Config) LookupLLMProvider(id string) (LLMProviderChoice, bool) {
 	return providerChoiceFromConfig(id, p, !IsBuiltinProvider(id)), true
 }
 
-func (p LLMProviderChoice) model(id string) (LLMModelChoice, bool) {
-	for _, m := range p.Models {
-		if m.ID == id {
-			return m, true
-		}
-	}
-	return LLMModelChoice{}, false
-}
-
 // distinctTriagePreset returns a preset model ID on p that differs from model,
 // preferring p.DefaultTriageModel, or "" when no distinct preset exists.
 func (p LLMProviderChoice) distinctTriagePreset(model string) string {
@@ -131,22 +129,6 @@ func (p LLMProviderChoice) distinctTriagePreset(model string) string {
 	return ""
 }
 
-// LLMModelPrices returns the conservative per-token prices (nano-USD) for a
-// known provider/model pair from the switch's table.
-func LLMModelPrices(providerID, modelID string) (inputNanoUSD, outputNanoUSD int64, ok bool) {
-	p, found := (Config{}).LookupLLMProvider(providerID)
-	if !found {
-		return 0, 0, false
-	}
-	if modelID == "" && len(p.Models) > 0 {
-		return p.Models[0].InputNanoUSD, p.Models[0].OutputNanoUSD, true
-	}
-	if m, found := p.model(modelID); found {
-		return m.InputNanoUSD, m.OutputNanoUSD, true
-	}
-	return 0, 0, false
-}
-
 // WorkflowSelection sets or clears one per-workflow routing entry in
 // Config.Workflows during ApplyModelSelection.
 type WorkflowSelection struct {
@@ -159,11 +141,20 @@ type WorkflowSelection struct {
 	Clear bool
 }
 
+// SavedModel is one model entry to keep under a provider.
+type SavedModel struct {
+	Provider string `json:"provider"`
+	LLMModelChoice
+}
+
 // ModelSelection is what the Mac app's model switch sets (`vani config models
 // --set`). An empty field leaves that part of the config as it is.
 type ModelSelection struct {
 	// DecisionProvider is a DecisionProviders id.
 	DecisionProvider string
+	// DecisionModel is the model id DecisionProvider (or, when that is empty,
+	// the configured decision provider) is asked.
+	DecisionModel string
 	// LLMProvider is an LLMProviders id; Model and TriageModel are any valid
 	// model IDs served by that provider (TriageModel empty means Model, or a
 	// distinct triage preset when decide.escalate / drop_candidates llm shadow
@@ -175,6 +166,9 @@ type ModelSelection struct {
 	// (nano-USD) for custom model IDs not listed in the provider's preset table.
 	InputNanoUSD  int64
 	OutputNanoUSD int64
+	// SaveModels are model entries to save first (from the provider's live
+	// list), so the selection finds their prices and limits.
+	SaveModels []SavedModel
 	// Workflows updates individual entries in Config.Workflows atomically.
 	Workflows []WorkflowSelection
 }
@@ -187,7 +181,7 @@ var ErrNoSelection = errors.New("config models: nothing to set")
 // allowed_hosts, so choosing it is one step; its other settings, and the other
 // providers', are kept.
 func (c *Config) ApplyModelSelection(s ModelSelection) error {
-	if s.DecisionProvider == "" && s.LLMProvider == "" && len(s.Workflows) == 0 {
+	if s.DecisionProvider == "" && s.DecisionModel == "" && s.LLMProvider == "" && len(s.Workflows) == 0 && len(s.SaveModels) == 0 {
 		return ErrNoSelection
 	}
 	next := *c
@@ -196,6 +190,11 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		next.Workflows = make(map[string]WorkflowModel, len(c.Workflows))
 		for k, v := range c.Workflows {
 			next.Workflows[k] = v
+		}
+	}
+	for _, m := range s.SaveModels {
+		if err := next.UpsertModel(m.Provider, m.LLMModelChoice); err != nil {
+			return err
 		}
 	}
 	if s.DecisionProvider != "" {
@@ -217,6 +216,11 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 		}
 		if p.Host != "" && !slices.Contains(next.AllowedHosts, p.Host) {
 			next.AllowedHosts = append(next.AllowedHosts, p.Host)
+		}
+	}
+	if s.DecisionModel != "" {
+		if err := next.setDecisionModel(next.Decide.ProviderID(), s.DecisionModel); err != nil {
+			return err
 		}
 	}
 	if s.LLMProvider == "" {
@@ -253,44 +257,44 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 			triageModel = p.distinctTriagePreset(s.Model)
 		}
 
-		// Resolve conservative per-token pricing: explicit selection prices win;
-		// otherwise preset table (higher of draft & triage tiers); otherwise
-		// provider defaults; otherwise preserve existing positive config prices.
+		// llm.input/output_nano_usd_per_token meter both llm models, so they are
+		// the higher of the two: the selection's own prices, else each model's
+		// (ModelPrices). What the config already says is kept only for the very
+		// models it was said of: another model's price would misstate the spend
+		// the daily cap measures. A model left without one is refused.
 		inPrice, outPrice := s.InputNanoUSD, s.OutputNanoUSD
 		if inPrice < 0 || outPrice < 0 || inPrice > MaxNanoUSDPerToken || outPrice > MaxNanoUSDPerToken {
 			return fmt.Errorf("config models: per-token prices must be within 0..%d nano-USD", MaxNanoUSDPerToken)
 		}
-		mPreset, hasM := p.model(s.Model)
-		tPreset, hasT := p.model(triageModel)
-		if inPrice == 0 {
-			switch {
-			case hasM && hasT:
-				inPrice = max(mPreset.InputNanoUSD, tPreset.InputNanoUSD)
-			case hasM:
-				inPrice = mPreset.InputNanoUSD
-			case hasT:
-				inPrice = tPreset.InputNanoUSD
-			case p.InputNanoUSD > 0:
-				inPrice = p.InputNanoUSD
-			case next.LLM.InputNanoUSDPerToken > 0:
-				inPrice = next.LLM.InputNanoUSDPerToken
+		if err := next.rememberModel(p.ID, s.Model, inPrice, outPrice); err != nil {
+			return err
+		}
+		if triageModel != s.Model {
+			if err := next.rememberModel(p.ID, triageModel, 0, 0); err != nil {
+				return err
 			}
+		}
+		reg, _ := next.LookupProvider(p.ID)
+		mi, mo := reg.modelPrices(s.Model)
+		if triageModel != "" {
+			ti, to := reg.modelPrices(triageModel)
+			mi, mo = bothPrices(mi, ti), bothPrices(mo, to)
+		}
+		if priced := func(id string) bool { return id == "" || id == next.LLM.Model || id == next.LLM.TriageModel }; p.ID == next.LLM.Provider && priced(s.Model) && priced(triageModel) {
+			mi, mo = cmp.Or(mi, next.LLM.InputNanoUSDPerToken), cmp.Or(mo, next.LLM.OutputNanoUSDPerToken)
+		}
+		if inPrice == 0 {
+			inPrice = mi
 		}
 		if outPrice == 0 {
-			switch {
-			case hasM && hasT:
-				outPrice = max(mPreset.OutputNanoUSD, tPreset.OutputNanoUSD)
-			case hasM:
-				outPrice = mPreset.OutputNanoUSD
-			case hasT:
-				outPrice = tPreset.OutputNanoUSD
-			case p.OutputNanoUSD > 0:
-				outPrice = p.OutputNanoUSD
-			case next.LLM.OutputNanoUSDPerToken > 0:
-				outPrice = next.LLM.OutputNanoUSDPerToken
-			}
+			outPrice = mo
 		}
-
+		if inPrice == 0 || outPrice == 0 {
+			return fmt.Errorf("config models: no price is known for %s; give its input and output price", strings.Join(slices.Compact(slices.DeleteFunc([]string{s.Model, triageModel}, func(id string) bool {
+				mi, mo := reg.modelPrices(id)
+				return id == "" || mi > 0 && mo > 0
+			})), " and "))
+		}
 		next.LLM.Provider, next.LLM.Model = p.ID, s.Model
 		next.LLM.TriageModel = ""
 		if triageModel != "" && triageModel != s.Model {
@@ -312,6 +316,14 @@ func (c *Config) ApplyModelSelection(s ModelSelection) error {
 	}
 	*c = next
 	return nil
+}
+
+// bothPrices is the higher of two models' prices, or 0 (unknown) when either is.
+func bothPrices(a, b int64) int64 {
+	if a == 0 || b == 0 {
+		return 0
+	}
+	return max(a, b)
 }
 
 func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
@@ -343,22 +355,22 @@ func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
 	if err := checkEnvVarName(ws.KeyEnv); err != nil {
 		return fmt.Errorf("config models: workflow %s key_env %q: %v", ws.Workflow, ws.KeyEnv, err)
 	}
-	if !validKeychainService(ws.KeychainService) {
-		return fmt.Errorf("config models: workflow %s keychain_service %q is not supported", ws.Workflow, ws.KeychainService)
+	if err := ValidKeychainService(ws.KeychainService); err != nil {
+		return fmt.Errorf("config models: workflow %s keychain_service %q: %w", ws.Workflow, ws.KeychainService, err)
 	}
 	switch kind {
 	case BackendKindDecision:
-		dp, ok := LookupDecisionProvider(canon)
+		dp, ok := c.LookupDecisionProvider(canon)
 		if !ok {
 			return fmt.Errorf("config models: workflow %s decision provider %q is unknown", ws.Workflow, prov)
 		}
 		if model == "" {
-			model = dp.DefaultModel
+			model = c.defaultDecisionModel(canon)
 		}
 		if owner := modelFamilyProvider(model); owner == "anthropic" {
 			return fmt.Errorf("config models: workflow %s model %q belongs to anthropic, not %s", ws.Workflow, model, dp.ID)
 		}
-		if !slices.Contains(c.AllowedHosts, dp.Host) {
+		if dp.Host != "" && !slices.Contains(c.AllowedHosts, dp.Host) {
 			c.AllowedHosts = append(c.AllowedHosts, dp.Host)
 		}
 	case BackendKindLLM:
@@ -374,11 +386,20 @@ func (c *Config) applyWorkflowSelection(ws WorkflowSelection) error {
 			return fmt.Errorf("config models: workflow %s llm provider %q is not one of %s", ws.Workflow, actual, c.llmIDs())
 		}
 		if model == "" {
-			if len(p.Models) > 0 {
-				model = p.Models[0].ID
+			model = c.defaultLLMModel(p.ID, workflowPrefersTriageModel(ws.Workflow))
+		}
+		if direct, ok := c.IsDirectFirstPartyProvider(p.ID); ok {
+			if owner := modelFamilyProvider(model); owner != "" && owner != direct {
+				return fmt.Errorf("config models: workflow %s model %q belongs to the %s provider, not %s", ws.Workflow, model, owner, p.ID)
 			}
-		} else if _, ok := p.model(model); !ok && len(p.Models) > 0 {
-			return fmt.Errorf("config models: workflow %s model %q is not a %s model this switch offers (%s)", ws.Workflow, model, p.ID, modelIDs(p))
+		}
+		if err := c.rememberModel(p.ID, model, 0, 0); err != nil {
+			return err
+		}
+		if raw, ok := c.LookupProvider(p.ID); ok {
+			if host := selectedProviderHost(raw); host != "" && !slices.Contains(c.AllowedHosts, host) {
+				c.AllowedHosts = append(c.AllowedHosts, host)
+			}
 		}
 	case BackendKindCLI:
 		if model != "" && !autofillModelRE.MatchString(model) {
@@ -422,14 +443,6 @@ func (c Config) llmIDs() string {
 	var ids []string
 	for _, p := range c.LLMProviders() {
 		ids = append(ids, p.ID)
-	}
-	return fmt.Sprint(ids)
-}
-
-func modelIDs(p LLMProviderChoice) string {
-	var ids []string
-	for _, m := range p.Models {
-		ids = append(ids, m.ID)
 	}
 	return fmt.Sprint(ids)
 }

@@ -279,12 +279,12 @@ func TestSwiftKeyRoutesMatchTheProviderTable(t *testing.T) {
 // one combined prompt. Each slot of the unified question has a distinct,
 // non-empty question.
 func TestTriageInstructionsPerProvider(t *testing.T) {
-	if got := triageInstructions(config.Decide{OpenRouterModel: "google/gemini-decision-2"}); got != nil {
+	if got := triageInstructions(config.Config{Decide: config.Decide{OpenRouterModel: "google/gemini-decision-2"}}); got != nil {
 		t.Errorf("openrouter got per-slot questions: %v", got)
 	}
 	q := jobcategory.UnifiedQuestion(posting.Posting{Title: "Engineer", Description: "Build things."}, "")
 	for _, provider := range []string{config.DecisionSubQ, config.DecisionGemini} {
-		instr := triageInstructions(config.Decide{Provider: provider})
+		instr := triageInstructions(config.Config{Decide: config.Decide{Provider: provider}})
 		seen := map[string]string{}
 		for _, s := range q.Slots {
 			text := instr[s.Name]
@@ -303,7 +303,7 @@ func TestTriageInstructionsPerProvider(t *testing.T) {
 	// End to end through the Gemini wire: each slot carries its own instructions.
 	w := providerWired(t, config.DecisionGemini)
 	t.Setenv("GEMINI_API_KEY", providerKeySentinel)
-	jc, err := w.decisionJev(jev.Config{Descriptions: jobcategory.UnifiedDescriptions(), Instructions: triageInstructions(w.cfg.Decide)}, "")
+	jc, err := w.decisionJev(jev.Config{Descriptions: jobcategory.UnifiedDescriptions(), Instructions: triageInstructions(w.cfg)}, "")
 	if err != nil {
 		t.Fatal(err)
 	}

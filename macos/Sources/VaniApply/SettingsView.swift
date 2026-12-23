@@ -127,7 +127,8 @@ struct SettingsView: View {
                 Button("Open guided setup") { model.openOnboardingWizard() }
             }
 
-            ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary))
+            ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary),
+                                 catalog: model.draftSettings.modelCatalogClient(vaniBinary: model.vaniBinary))
 
             Section("What you care about (for \u{201C}Why this company?\u{201D} drafts)") {
                 AccessibleTextEditor("Motivation notes", text: $notes)
@@ -289,7 +290,7 @@ struct SettingsView: View {
                 LabeledContent("Privacy Policy") {
                     Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
                 }
-                LabeledContent("Disclosure version", value: "2026-12-14.1")
+                LabeledContent("Disclosure version", value: "2026-12-21.1")
                 Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

@@ -68,7 +68,7 @@ func (w *wired) decisionJevSpec(rd config.ResolvedDecision, c jev.Config, endpoi
 }
 
 func (w *wired) decisionJevSpecCtx(ctx context.Context, rd config.ResolvedDecision, c jev.Config, endpoint string) (jev.Config, error) {
-	p, ok := rd.DecisionProvider()
+	p, ok := w.cfg.DecisionProviderFor(rd)
 	if !ok {
 		return c, fmt.Errorf("workflow %s: provider %q is not a cloud decision provider", rd.Workflow, rd.Provider)
 	}
@@ -188,9 +188,9 @@ func triagePerSlotInstructions(d config.Decide) map[string]string {
 // triage question: nil for providers configured with CombinedTriagePrompt
 // (keeping OpenRouter's Liquid requests byte-identical), and every slot's own
 // question for providers that answer each named question on its own.
-func triageInstructions(d config.Decide) map[string]string {
-	p, _ := d.DecisionProvider()
-	return triageInstructionsFor(p, d.DomainFit)
+func triageInstructions(cfg config.Config) map[string]string {
+	p, _ := cfg.LookupDecisionProvider(cfg.Decide.Provider)
+	return triageInstructionsFor(p, cfg.Decide.DomainFit)
 }
 
 func triageInstructionsFor(p config.DecisionProvider, domainFit bool) map[string]string {
@@ -202,11 +202,11 @@ func triageInstructionsFor(p config.DecisionProvider, domainFit bool) map[string
 
 // decisionWhere names where the decision model is asked, for a dry run's
 // account of what a command will send: the provider's host.
-func decisionWhere(d config.Decide) string {
-	if p, ok := d.DecisionProvider(); ok {
+func decisionWhere(cfg config.Config) string {
+	if p, ok := cfg.LookupDecisionProvider(cfg.Decide.Provider); ok {
 		return p.Host
 	}
-	return "decide.provider " + d.Provider
+	return "decide.provider " + cfg.Decide.Provider
 }
 
 // decisionKey is the configured decision model's key, where it came from and,
@@ -226,7 +226,7 @@ func (w *wired) decisionKeyFor(rd config.ResolvedDecision) (key, from, why strin
 }
 
 func (w *wired) decisionKeyForCtx(ctx context.Context, rd config.ResolvedDecision) (key, from, why string) {
-	p, ok := rd.DecisionProvider()
+	p, ok := w.cfg.DecisionProviderFor(rd)
 	if !ok {
 		return "", "", "decision provider " + rd.Provider + " is unknown"
 	}

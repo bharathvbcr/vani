@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -145,7 +146,7 @@ func (e *env) autofillOnce() (autofillReply, string, error) {
 	}
 	extraContacts := autofill.ContactAnswers(jarvisValues)
 	jarvisStrings := jarvisContactStrings(jarvisValues)
-	if isAutofillDecisionProvider(name) {
+	if isAutofillDecisionProvider(cfg, name) {
 		return e.autofillWithDecision(ctx, cfg, req, name, reqModel, jarvisStrings, extraContacts)
 	}
 	ask, model, code, err := e.autofillAsker(ctx, cfg, name, reqModel, jarvisStrings)
@@ -202,12 +203,34 @@ func (e *env) autofillFieldDecisions(ctx context.Context, cfg config.Config, req
 	return out
 }
 
-func isAutofillDecisionProvider(name string) bool {
+// isAutofillDecisionProvider reports whether name is answered by a Decisions
+// API: a dedicated built-in, or a custom provider of type "decisions".
+func isAutofillDecisionProvider(cfg config.Config, name string) bool {
 	switch name {
 	case config.AutofillOpenRouter, config.AutofillSubQ, config.AutofillGeminiDecision:
 		return true
 	}
-	return false
+	return cfg.Providers[name].Type == config.ProviderTypeDecisions
+}
+
+// isAutofillLLMProvider reports whether name is asked through a Manvi adapter:
+// Claude or Gemini directly, or a custom LLM provider from the config.
+func isAutofillLLMProvider(cfg config.Config, name string) bool {
+	switch name {
+	case config.AutofillAnthropic, config.AutofillGemini:
+		return true
+	}
+	p, ok := cfg.LookupLLMProvider(name)
+	return ok && p.Custom
+}
+
+// autofillLLMModel is the model an explicitly named LLM provider reviews with
+// when the request names none.
+func autofillLLMModel(cfg config.Config, name string) string {
+	if rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview); rl.Provider == name && rl.Model != "" {
+		return rl.Model
+	}
+	return cfg.DefaultLLMModel(name)
 }
 
 // autofillWithDecision runs form-field decisions through fielddecide backed by
@@ -219,7 +242,7 @@ func (e *env) autofillWithDecision(ctx context.Context, cfg config.Config, req a
 	if canon == config.AutofillGeminiDecision {
 		canon = config.DecisionGemini
 	}
-	dp, ok := config.LookupDecisionProvider(canon)
+	dp, ok := cfg.LookupDecisionProvider(canon)
 	if !ok {
 		return autofillReply{Provider: name}, draft.CodeBadRequest, fmt.Errorf("autofill: unknown decision provider %q", name)
 	}
@@ -227,7 +250,7 @@ func (e *env) autofillWithDecision(ctx context.Context, cfg config.Config, req a
 		if rd := cfg.ResolveDecisionWorkflow(config.WorkflowAutofillDecision); rd.Overridden && rd.Provider == canon && rd.Model != "" {
 			model = rd.Model
 		} else {
-			model = dp.DefaultModel
+			model = cmp.Or(cfg.DecisionModelOf(canon), dp.DefaultModel)
 		}
 	}
 	rd := config.ResolvedDecision{
@@ -387,34 +410,18 @@ func (e *env) autofillAsker(ctx context.Context, cfg config.Config, name, model 
 			return nil, model, codeConfig, err
 		}
 		return turnAsker(p, model, nil), model, "", nil
-	case config.AutofillAnthropic, config.AutofillGemini:
-		rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
-		spec := config.ResolvedLLM{
-			Workflow: config.WorkflowAutofillReview,
-			Provider: name,
-			Model:    model,
-		}
+	}
+	if isAutofillLLMProvider(cfg, name) {
+		spec := config.ResolvedLLM{Workflow: config.WorkflowAutofillReview, Provider: name, Model: model}
 		if spec.Model == "" {
-			if rl.Provider == name && rl.Model != "" {
-				spec.Model = rl.Model
-			} else if cfg.LLM.Provider == name && cfg.LLM.Model != "" {
-				spec.Model = cfg.LLM.Model
-			} else {
-				for _, lp := range config.LLMProviders() {
-					if lp.ID == name && len(lp.Models) > 0 {
-						spec.Model = lp.Models[0].ID
-						break
-					}
-				}
-			}
+			spec.Model = autofillLLMModel(cfg, name)
 		}
-		if rl.Provider == name {
-			spec.KeyEnv = rl.KeyEnv
-			spec.KeychainService = rl.KeychainService
+		if rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview); rl.Provider == name {
+			spec.KeyEnv, spec.KeychainService = rl.KeyEnv, rl.KeychainService
+		} else if p, ok := cfg.LookupLLMProvider(name); ok {
+			spec.KeychainService = p.KeychainService
 		}
-		if name == config.AutofillGemini && spec.KeychainService == "" {
-			spec.KeychainService = config.KeychainGemini
-		}
+		spec.InputNanoUSD, spec.OutputNanoUSD, _ = cfg.ModelPrices(name, spec.Model)
 		if _, err := w.ownerIdentity(ctx); err != nil {
 			return nil, spec.Model, codeConfig, err
 		}
@@ -507,20 +514,7 @@ func (e *env) autofillProbe(live bool) error {
 				row.Detail = "the config could not be read: " + oneLine(cfgErr.Error(), 300)
 				break
 			}
-			rl := cfg.ResolveLLMWorkflow(config.WorkflowAutofillReview)
-			m := ""
-			if rl.Provider == name {
-				m = rl.Model
-			} else if cfg.LLM.Provider == name {
-				m = cfg.LLM.Model
-			} else {
-				for _, lp := range config.LLMProviders() {
-					if lp.ID == name && len(lp.Models) > 0 {
-						m = lp.Models[0].ID
-						break
-					}
-				}
-			}
+			m := autofillLLMModel(cfg, name)
 			row.Available, row.Model = m != "", m
 			row.Detail = "Manvi " + name + ", metered by the llm daily cap"
 		case config.AutofillOpenRouter, config.AutofillSubQ, config.AutofillGeminiDecision:
@@ -528,8 +522,8 @@ func (e *env) autofillProbe(live bool) error {
 			if canon == config.AutofillGeminiDecision {
 				canon = config.DecisionGemini
 			}
-			if dp, ok := config.LookupDecisionProvider(canon); ok {
-				row.Available, row.Model = cfgErr == nil, dp.DefaultModel
+			if dp, ok := cfg.LookupDecisionProvider(canon); ok {
+				row.Available, row.Model = cfgErr == nil, cmp.Or(cfg.DecisionModelOf(canon), dp.DefaultModel)
 				row.Detail = dp.Label + " decision backend, metered by decide.daily_usd.openrouter"
 			}
 		default:

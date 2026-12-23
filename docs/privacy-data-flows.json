@@ -1,5 +1,5 @@
 {
-  "manifestVersion": "2026-12-14.1",
+  "manifestVersion": "2026-12-21.1",
   "productName": "Vani",
   "canonicalPrivacyUrl": "https://github.com/bharathvbcr/vani/blob/main/PRIVACY.md",
   "sourceRepoUrl": "https://github.com/bharathvbcr/vani",
@@ -147,9 +147,27 @@
       "name": "OpenRouter (decision model)",
       "category": "Cloud AI",
       "defaultState": "When running vanid triage or browser Suggest question classification (when OpenRouter key is configured)",
-      "destination": "openrouter.ai (google/gemini-decision-2 decision model)",
+      "destination": "openrouter.ai (the decision model set in your Vani config; google/gemini-decision-2 unless you change it)",
       "dataLeavingDevice": "Public job-posting text (for triage) or free-text question labels only (for Suggest). Never receives saved personal answers, secrets, or self-ID.",
       "retentionWindow": "Governed by your OpenRouter account terms"
+    },
+    {
+      "id": "custom_model_provider",
+      "name": "A model provider you add in Settings",
+      "category": "Cloud AI",
+      "defaultState": "Off until you add a provider and choose it for the language model, the decision model or a workflow",
+      "destination": "The API address you enter for that provider, which can be a server on this Mac",
+      "dataLeavingDevice": "The same data the workflow you give it would send to a built-in provider, and that provider's own API key. Never another provider's key.",
+      "retentionWindow": "Governed by your terms with that provider"
+    },
+    {
+      "id": "model_list",
+      "name": "Model list (Browse in Settings, vani config models --catalog)",
+      "category": "Cloud AI",
+      "defaultState": "On demand (when you click Browse beside a model)",
+      "destination": "The model-list endpoint of the provider you are browsing",
+      "dataLeavingDevice": "That provider's own API key, or nothing for OpenRouter's public list. No job, answer or resume data.",
+      "retentionWindow": "Governed by your terms with that provider"
     },
     {
       "id": "review_claude_code",

@@ -67,10 +67,15 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
     public var llm: LLM
     public var autofill: AIReadiness?
     public var workflows: [WorkflowStatus]
+    /// Every key the config's workflows need, each once. Empty from an older vani.
+    public var keyRoutes: [ModelKeyRoute]
 
     enum CodingKeys: String, CodingKey {
         case decision, llm, autofill, workflows
+        case keyRoutes = "keys"
     }
+
+    private struct WireKeyRoute: Decodable { let service: String, env: String }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -78,12 +83,15 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         llm = try c.decode(LLM.self, forKey: .llm)
         autofill = try c.decodeIfPresent(AIReadiness.self, forKey: .autofill)
         workflows = try c.decodeIfPresent([WorkflowStatus].self, forKey: .workflows) ?? []
+        keyRoutes = (try c.decodeIfPresent([WireKeyRoute].self, forKey: .keyRoutes) ?? [])
+            .map { ModelKeyRoute(service: $0.service, envVar: $0.env) }
     }
 
     public init(decision: Decision, llm: LLM, workflows: [WorkflowStatus] = []) {
         self.decision = decision
         self.llm = llm
         self.workflows = workflows
+        keyRoutes = []
     }
 
     public struct WorkflowStatus: Decodable, Equatable, Sendable, Identifiable {
@@ -258,6 +266,12 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
             models = try c.decodeIfPresent([LLMModel].self, forKey: .models) ?? []
         }
 
+        /// The provider runs on this Mac, so its calls cost nothing.
+        public var isOnThisMac: Bool {
+            guard let host = URL(string: baseURL)?.host()?.lowercased() else { return false }
+            return host == "localhost" || host == "::1" || host.hasPrefix("127.")
+        }
+
         /// The default triage model to assign when switching to this provider:
         /// prefers `defaultTriageModel` when distinct from `draft`, otherwise any
         /// distinct preset model, falling back to `draft`.
@@ -272,9 +286,50 @@ public struct ModelChoices: Decodable, Equatable, Sendable {
         }
     }
 
-    public struct LLMModel: Decodable, Equatable, Sendable, Identifiable {
+    /// One model, as a preset, a saved entry or a row of a live list. A zero price or limit,
+    /// or an empty list, is "not stated".
+    public struct LLMModel: Codable, Equatable, Sendable, Identifiable {
         public var id: String
         public var label: String
+        public var inputNanoUSD: Int64
+        public var outputNanoUSD: Int64
+        public var contextWindow: Int
+        public var maxOutputTokens: Int
+        public var effortLevels: [String]
+
+        /// The label, or the id when there is none.
+        public var name: String { label.isEmpty ? id : label }
+
+        enum CodingKeys: String, CodingKey {
+            case id, label
+            case inputNanoUSD = "input_nano_usd_per_token"
+            case outputNanoUSD = "output_nano_usd_per_token"
+            case contextWindow = "context_window"
+            case maxOutputTokens = "max_output_tokens"
+            case effortLevels = "effort_levels"
+        }
+
+        public init(id: String, label: String = "", inputNanoUSD: Int64 = 0, outputNanoUSD: Int64 = 0,
+                    contextWindow: Int = 0, maxOutputTokens: Int = 0, effortLevels: [String] = []) {
+            self.id = id
+            self.label = label
+            self.inputNanoUSD = inputNanoUSD
+            self.outputNanoUSD = outputNanoUSD
+            self.contextWindow = contextWindow
+            self.maxOutputTokens = maxOutputTokens
+            self.effortLevels = effortLevels
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            id = try c.decode(String.self, forKey: .id)
+            label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
+            inputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .inputNanoUSD) ?? 0
+            outputNanoUSD = try c.decodeIfPresent(Int64.self, forKey: .outputNanoUSD) ?? 0
+            contextWindow = try c.decodeIfPresent(Int.self, forKey: .contextWindow) ?? 0
+            maxOutputTokens = try c.decodeIfPresent(Int.self, forKey: .maxOutputTokens) ?? 0
+            effortLevels = try c.decodeIfPresent([String].self, forKey: .effortLevels) ?? []
+        }
     }
 
     /// The model keys Settings lets the user paste: each Keychain item once, with what uses it.
@@ -340,7 +395,7 @@ public struct ModelKeyItem: Equatable, Sendable, Identifiable {
         case Keychain.openRouterService: "OpenRouter API key"
         case Keychain.subqService: "SubQ API key"
         case Keychain.geminiService: "Google AI Studio API key"
-        default: service
+        default: usedBy.first.map { "\($0) API key" } ?? service
         }
     }
 }
@@ -371,9 +426,38 @@ public struct WorkflowSelection: Equatable, Sendable {
     }
 }
 
+/// A model entry kept under a provider (`--save-model`), so it is offered from then on.
+public struct SavedModel: Encodable, Equatable, Sendable {
+    public var provider: String
+    public var model: ModelChoices.LLMModel
+
+    public init(provider: String, model: ModelChoices.LLMModel) {
+        self.provider = provider
+        self.model = model
+    }
+
+    private enum CodingKeys: String, CodingKey { case provider }
+
+    public func encode(to encoder: Encoder) throws {
+        try model.encode(to: encoder)
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(provider, forKey: .provider)
+    }
+
+    /// The value passed to `--save-model`: one JSON object, keys sorted.
+    var flagValue: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(self)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}
+
 /// What the switch saves: an empty field leaves that part of the config as it is.
 public struct ModelSelection: Equatable, Sendable {
     public var decisionProvider: String
+    /// The model id for `decisionProvider`, or for the configured provider when that is empty.
+    public var decisionModel: String
+    public var saveModels: [SavedModel]
     public var llmProvider: String
     public var model: String
     public var triageModel: String
@@ -383,6 +467,8 @@ public struct ModelSelection: Equatable, Sendable {
 
     public init(
         decisionProvider: String = "",
+        decisionModel: String = "",
+        saveModels: [SavedModel] = [],
         llmProvider: String = "",
         model: String = "",
         triageModel: String = "",
@@ -391,6 +477,8 @@ public struct ModelSelection: Equatable, Sendable {
         workflows: [WorkflowSelection] = []
     ) {
         self.decisionProvider = decisionProvider
+        self.decisionModel = decisionModel
+        self.saveModels = saveModels
         self.llmProvider = llmProvider
         self.model = model
         self.triageModel = triageModel
@@ -400,13 +488,15 @@ public struct ModelSelection: Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        decisionProvider.isEmpty && llmProvider.isEmpty && workflows.isEmpty
+        decisionProvider.isEmpty && decisionModel.isEmpty && llmProvider.isEmpty && workflows.isEmpty && saveModels.isEmpty
     }
 
     /// `vani config models --set` arguments for this selection.
     public var arguments: [String] {
         var args = ["config", "models", "--set"]
+        for m in saveModels { args += ["--save-model", m.flagValue] }
         if !decisionProvider.isEmpty { args += ["--decision", decisionProvider] }
+        if !decisionModel.isEmpty { args += ["--decision-model", decisionModel] }
         if !llmProvider.isEmpty {
             args += ["--llm", llmProvider, "--model", model]
             if !triageModel.isEmpty, triageModel != model { args += ["--triage-model", triageModel] }
@@ -432,6 +522,9 @@ public struct CustomProviderSpec: Equatable, Sendable {
     public var defaultModel: String
     public var inputNanoUSD: Int64
     public var outputNanoUSD: Int64
+    /// An edit: every field the form holds is sent, so one the person emptied is cleared. The
+    /// default model and the saved models, which the form does not hold, are left alone.
+    public var replacesFields: Bool
 
     public init(
         id: String,
@@ -442,8 +535,10 @@ public struct CustomProviderSpec: Equatable, Sendable {
         keychainService: String = "",
         defaultModel: String = "",
         inputNanoUSD: Int64 = 0,
-        outputNanoUSD: Int64 = 0
+        outputNanoUSD: Int64 = 0,
+        replacesFields: Bool = false
     ) {
+        self.replacesFields = replacesFields
         self.id = id
         self.type = type
         self.label = label
@@ -458,21 +553,25 @@ public struct CustomProviderSpec: Equatable, Sendable {
     /// `vani config models --add-provider` arguments for this provider entry.
     public var arguments: [String] {
         var args = ["config", "models", "--add-provider", id]
-        if !type.isEmpty { args += ["--provider-type", type] }
-        if !label.isEmpty { args += ["--provider-label", label] }
-        if !baseURL.isEmpty { args += ["--base-url", baseURL] }
-        if !keyEnv.isEmpty { args += ["--key-env", keyEnv] }
-        if !keychainService.isEmpty { args += ["--keychain-service", keychainService] }
+        func add(_ flag: String, _ value: String, when present: Bool) {
+            if present || replacesFields { args += [flag, value] }
+        }
+        add("--provider-type", type, when: !type.isEmpty)
+        add("--provider-label", label, when: !label.isEmpty)
+        add("--base-url", baseURL, when: !baseURL.isEmpty)
+        add("--key-env", keyEnv, when: !keyEnv.isEmpty)
+        add("--keychain-service", keychainService, when: !keychainService.isEmpty)
         if !defaultModel.isEmpty { args += ["--default-model", defaultModel] }
-        if inputNanoUSD > 0 { args += ["--input-price", String(inputNanoUSD)] }
-        if outputNanoUSD > 0 { args += ["--output-price", String(outputNanoUSD)] }
+        add("--input-price", String(inputNanoUSD), when: inputNanoUSD > 0)
+        add("--output-price", String(outputNanoUSD), when: outputNanoUSD > 0)
         return args
     }
 }
 
 public struct ModelSwitchClient: Sendable {
     public static let timeout: TimeInterval = 15
-    static let maxOutputBytes = 64 << 10
+    /// Every provider with its presets and saved models (at most 200 each), for every workflow.
+    static let maxOutputBytes = 1 << 20
     /// Fallback decision key route used when `vani config models` is unavailable or times out.
     public static let fallbackDecisionKeyRoute = ModelKeyRoute(service: Keychain.openRouterService, envVar: "OPENROUTER_API_KEY")
 

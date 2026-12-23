@@ -610,7 +610,7 @@ func TestAllCloudDecisionPathsScrubUnifiedOwnerIdentity(t *testing.T) {
 	w := &wired{cfg: cfg, stateDir: stateDir, warn: io.Discard}
 	db, err := w.decisionBackend(ctx, jev.Config{
 		Descriptions: triageDescriptions(cfg.Decide),
-		Instructions: triageInstructions(cfg.Decide),
+		Instructions: triageInstructions(cfg),
 	}, srv.URL+"/v1/systemone", loopDoer)
 	if err != nil {
 		t.Fatalf("decisionBackend: %v", err)

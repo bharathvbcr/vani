@@ -37,8 +37,8 @@ func TestDefaultNamesNoLLM(t *testing.T) {
 	if c.LLM != (config.LLM{}) {
 		t.Errorf("Default llm %+v, want none", c.LLM)
 	}
-	if c.Decide.OpenRouterModel != "google/gemini-decision-2" || c.Decide.DecisionName() != "gemini-decision-2" {
-		t.Errorf("Default decision model %q (%q), want google/gemini-decision-2 (gemini-decision-2)", c.Decide.OpenRouterModel, c.Decide.DecisionName())
+	if c.Decide.OpenRouterModel != "google/gemini-decision-2" || c.DecisionName() != "gemini-decision-2" {
+		t.Errorf("Default decision model %q (%q), want google/gemini-decision-2 (gemini-decision-2)", c.Decide.OpenRouterModel, c.DecisionName())
 	}
 	if err := c.Validate(); err != nil {
 		t.Errorf("Default invalid: %v", err)

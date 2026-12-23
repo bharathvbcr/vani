@@ -151,7 +151,7 @@ Verified in code, not fixed (larger, or a design call):
 - Fixture sanitizer: tag-finding patterns such as `<input\b[^>]*>` still end a tag at a `>` inside a quoted value, which could let a value slip past; event-handler and href/src stripping still match text inside quotes (over-strips only).
 - Sources: `dice.go` starts its own row counter and also runs a detail step, so its listing count may be counted twice (same at the base commit).
 - Local-only extension failures (also on main, not in CI): "no time left in the shared budget" and "a probe whose Delete failed stays tracked".
-- The root `go.work` of the main checkout says `go 1.27.4`, but the local Manvi checkout now needs 1.27.5, and it has drifted past the `scripts/deps.lock` pin (e599aaa5), which is why `cmd/vani TestProviderWithoutTableMetersAtConfiguredRates` fails locally (CI builds against the pin and passes).
+- The root `go.work` of the main checkout says `go 1.27.4`, but the local Manvi checkout now needs 1.27.5, and it has drifted past the `scripts/deps.lock` pin (4dd24a43), which is why `cmd/vani TestProviderWithoutTableMetersAtConfiguredRates` fails locally (CI builds against the pin and passes).
 
 ## Stitch backlog integration (2026-12-11, PR #210): what is left
 

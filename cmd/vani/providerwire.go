@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -203,8 +204,8 @@ func (w *wired) provider(ctx context.Context) (llm.Provider, error) {
 		InputNanoUSD:  in,
 		OutputNanoUSD: out,
 	}
-	if spec.Provider == "gemini" {
-		spec.KeychainService = config.KeychainGemini
+	if p, ok := w.cfg.LookupProvider(spec.Provider); ok {
+		spec.KeychainService = p.KeychainService
 	}
 	return w.providerForSpec(ctx, spec)
 }
@@ -238,6 +239,18 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 		return nil, fmt.Errorf("provider %q has type %q and cannot serve llm requests", name, pc.Type)
 	}
 
+	// A workflow's own key route replaces the provider's.
+	if spec.KeyEnv != "" {
+		pc.KeyEnvs = []string{spec.KeyEnv}
+	}
+	if spec.KeychainService != "" {
+		pc.KeychainService = spec.KeychainService
+	}
+
+	if err := declareModels(pc, spec.Model); err != nil {
+		return nil, fmt.Errorf("provider %q: %w", name, err)
+	}
+
 	var inner llm.Provider
 	switch pc.Type {
 	case config.ProviderTypeAnthropic:
@@ -257,6 +270,13 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 				resolve = func() (credentials.Secret, error) {
 					return credentials.NewSecret(key, "login Keychain item "+spec.KeychainService), nil
 				}
+			}
+		}
+		if resolve == nil && !config.IsBuiltinProvider(name) {
+			// A gateway the config defines gets the key it names, never the
+			// owner's ANTHROPIC_API_KEY.
+			if resolve, err = w.resolveProviderSecret(ctx, name, pc, false); err != nil {
+				return nil, err
 			}
 		}
 		if resolve == nil {
@@ -382,6 +402,7 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 		inner = &openAICompatProvider{
 			Adapter:          adapter,
 			defaultMaxTokens: llmbackend.DefaultMaxTokens,
+			models:           pc.Models,
 		}
 
 	default:
@@ -403,6 +424,45 @@ func (w *wired) providerForSpec(ctx context.Context, spec config.ResolvedLLM) (l
 	}
 	scrubbed := llmbackend.WrapScrubbingWithScrubber(newPricedProvider(inner, pricedModel, in, out), ident.Scrubber())
 	return &budget.Provider{Inner: scrubbed, Ledger: l}, nil
+}
+
+// Limits assumed for a Claude or Gemini id nobody has stated any for: low enough
+// that every current model of either family accepts them. A model picked from
+// the provider's live list carries its own.
+const (
+	assumedContextWindow   = 200_000
+	assumedMaxOutputTokens = 32_000
+)
+
+// declareModels tells Manvi's adapter about the config's models it was not built
+// with: p's saved ones and model, the one about to be asked. Manvi refuses an id
+// it does not know, so without this a model released after this binary was built
+// could be chosen but never answer. A model Manvi ships keeps its own facts.
+func declareModels(p config.ProviderConfig, model string) error {
+	var declare func(llm.Capability) error
+	switch p.Type {
+	case config.ProviderTypeAnthropic:
+		declare = anthropic.DeclareModel
+	case config.ProviderTypeGemini:
+		declare = gemini.DeclareModel
+	default:
+		return nil // the OpenAI-compatible adapter takes any id
+	}
+	models := slices.Clone(p.Models)
+	if model != "" && !slices.ContainsFunc(models, func(m config.LLMModelChoice) bool { return m.ID == model }) {
+		models = append(models, config.LLMModelChoice{ID: model})
+	}
+	for _, m := range models {
+		window := cmp.Or(m.ContextWindow, assumedContextWindow)
+		// Reasoning is declared whether or not effort levels are known: it only
+		// leaves temperature unset and allows for thinking in the token budget,
+		// which a model that does not reason accepts too.
+		if err := declare(llm.Capability{Model: m.ID, ContextWindow: window, MaxOutputTokens: min(cmp.Or(m.MaxOutputTokens, assumedMaxOutputTokens), window),
+			SupportsTools: true, SupportsStreaming: true, SupportsReasoning: true, EffortLevels: m.EffortLevels}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // resolveProviderSecret resolves the API key for a non-Anthropic provider from
@@ -446,6 +506,8 @@ func (w *wired) resolveProviderSecret(ctx context.Context, name string, pc confi
 type openAICompatProvider struct {
 	*openaicompat.Adapter
 	defaultMaxTokens int
+	// models state the limits of the models the provider's list described.
+	models []config.LLMModelChoice
 }
 
 var (
@@ -459,10 +521,14 @@ func (p *openAICompatProvider) Capability(model string) (llm.Capability, bool) {
 	if strings.TrimSpace(model) == "" {
 		return llm.Capability{}, false
 	}
+	window := 128_000
+	if i := slices.IndexFunc(p.models, func(m config.LLMModelChoice) bool { return m.ID == model }); i >= 0 && p.models[i].ContextWindow > 0 {
+		window = p.models[i].ContextWindow
+	}
 	return llm.Capability{
 		Provider:          p.Name(),
 		Model:             model,
-		ContextWindow:     128_000,
+		ContextWindow:     window,
 		MaxOutputTokens:   p.defaultMaxTokens,
 		SupportsTools:     true,
 		SupportsStreaming: true,

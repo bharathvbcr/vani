@@ -10,9 +10,12 @@
 # Manvi moved to e599aaa5 on 2026-12-04 (59 commits, no go.mod or go.sum change; the first that serves
 # gemini-4-hydrogen, which Vani offers): fresh-install CI on Linux and macOS, and locally a -tags tessl build,
 # vet and `go test ./...` against that commit.
+# Manvi moved to 4dd24a43 on 2026-12-22 (1 commit on top of e599aaa5, on the branch feat/host-declared-models, which must
+# outlive this pin; no go.mod or go.sum change; adapters take a model the host declares, which Vani's settings need):
+# locally a bootstrap with an empty module cache, vet, `go test ./...` and a -tags tessl build (CI on Linux and macOS to follow).
 #
 # name        url                                         commit
-Manvi         https://github.com/bharathvbcr/Manvi        e599aaa57394df48fd30ceb0939066f8978356c0
+Manvi         https://github.com/bharathvbcr/Manvi        4dd24a434b5a09a50a2a44acd58a0158a3ae65ec
 DevCouncil    https://github.com/bharathvbcr/DevCouncil   b049bf73d2b3d6818fc34306f3eac7b1e56cad97
 gusset        https://github.com/bharathvbcr/gusset       f288266e41884a666def8abe0d12aecbe34ab2c1
 tessl         https://github.com/bharathvbcr/tessl        e5b4f4bf7031d7cb9617d40c516156430d739432

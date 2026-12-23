@@ -572,7 +572,7 @@ func newInsightWith(cfg config.Config, err error, stateDir string, halfLife floa
 		in.warn(w)
 	}
 	if err == nil {
-		if p := dropPolicy(cfg, cfg.Decide.DecisionName()); p.Prefilters() {
+		if p := dropPolicy(cfg, cfg.DecisionName()); p.Prefilters() {
 			in.drop, in.dropReadsText = &p, cfg.Exclude.ReadsDescriptions()
 		}
 	}

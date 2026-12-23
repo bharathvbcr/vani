@@ -542,9 +542,9 @@ compacting back to 448 MiB) and with `-tags tessl` if you use semantic matching.
 - **What it never sees:** your name, contact details, location or work authorization. Vani never
   reads the bank header, and entry locations are dropped. A test checks the prompt for a synthetic
   name and email.
-- **The key.** Vani takes LLM provider keys from the environment only (Manvi's policy). The one
-  exception is the Liquid decision model's OpenRouter key, which `vani` reads from the Keychain item
-  `openrouter-api-key` when `OPENROUTER_API_KEY` is unset ([`docs/RUNTIME.md`](../docs/RUNTIME.md)).
+- **The key.** Vani takes Claude's key from the environment only. The other model keys are read from
+  their provider's Keychain item (`openrouter-api-key`, or the one a provider you added names) when
+  the variable is unset ([`docs/RUNTIME.md`](../docs/RUNTIME.md)).
   When the Vani
   config's `llm.provider` is `anthropic`, the app and the Chrome host start
   `anthropic-account exec [--account NAME] -- <bundled vani> draft` instead of `vani` itself.

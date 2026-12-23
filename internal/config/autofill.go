@@ -152,7 +152,7 @@ func AutofillProviderLabel(name string) string {
 	case AutofillSubQ:
 		return "SubQ Snap (Decision)"
 	case AutofillOpenRouter:
-		return "Liquid (OpenRouter Decision)"
+		return "OpenRouter (Decision)"
 	case AutofillGeminiDecision:
 		return "Gemini Decision (AI Studio)"
 	}

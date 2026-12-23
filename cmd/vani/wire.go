@@ -42,7 +42,7 @@ func (w *wired) openRouterName() string {
 	if !w.cfg.DecisionConfigured() {
 		return ""
 	}
-	return w.cfg.Decide.DecisionName()
+	return w.cfg.DecisionName()
 }
 
 // shadowName maps decide.shadow to the backend name it selects: the role
@@ -492,7 +492,7 @@ func (w *wired) runnerFor(ctx context.Context, d egress.Doer, advance bool) (*pi
 		w.mu.Unlock()
 	}
 
-	triageProvider, _ := triageDec.DecisionProvider()
+	triageProvider, _ := w.cfg.DecisionProviderFor(triageDec)
 	triageProf := decisionProfile{
 		Name:              "triage",
 		Workflow:          config.WorkflowTriage,

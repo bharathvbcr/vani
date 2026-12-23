@@ -53,10 +53,10 @@ func TestTriageModelIDAndWiringIsolateDomainFit(t *testing.T) {
 		t.Fatalf("DomainFit=true descriptions[domain_fit] = %v", descOn[jdtriage.SlotDomainFit])
 	}
 
-	if instr := triageInstructions(config.Decide{Provider: config.DecisionGemini, DomainFit: true}); instr[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
+	if instr := triageInstructions(config.Config{Decide: config.Decide{Provider: config.DecisionGemini, DomainFit: true}}); instr[jdtriage.SlotDomainFit] != jdtriage.DomainFitPrompt {
 		t.Fatalf("Gemini triageInstructions missing domain_fit prompt: %v", instr)
 	}
-	if instr := triageInstructions(config.Decide{OpenRouterModel: "google/gemini-decision-2", DomainFit: true}); instr != nil {
+	if instr := triageInstructions(config.Config{Decide: config.Decide{OpenRouterModel: "google/gemini-decision-2", DomainFit: true}}); instr != nil {
 		t.Fatalf("OpenRouter triageInstructions should stay nil, got %v", instr)
 	}
 

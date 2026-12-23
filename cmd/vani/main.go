@@ -60,10 +60,12 @@ commands:
   config target-summary [--set | --set-words [--replace]]
                              print target_summary and identifying-words status as JSON; --set replaces target_summary with stdin; --set-words merges stdin terms into identifying-words.txt (0600), --replace overwrites it
   config motivation [--set]  print motivation_notes as JSON; --set replaces them with stdin
-  config models [--set [--decision P] [--llm P --model M [--triage-model M]]]
+  config models [--set [--decision P] [--decision-model M] [--llm P --model M [--triage-model M]] [--workflow W=P[:M]]]
                              print the decision model and llm choices as JSON; --set switches
-                             decide.provider (openrouter, subq, gemini) and/or llm.provider
-                             (anthropic, gemini) with its models and prices in one write
+                             providers, models and prices in one write. Any model id is accepted
+  config models --catalog P  list the models provider P serves now (calls no model)
+  config models --add-provider ID --base-url URL | --remove-provider ID | --remove-model P=M
+                             add, change or remove a provider or a saved model
   config exclude [--set [--revision R] | --patch]
                              print the exclusions (titles, title_unless, companies, locations,
                              descriptions) as JSON with their revision; --patch applies

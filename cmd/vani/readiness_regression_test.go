@@ -17,7 +17,7 @@ import (
 )
 
 // defaultBackend is the name the default config's decision model answers under.
-func defaultBackend() string { return config.Default().Decide.DecisionName() }
+func defaultBackend() string { return config.Default().DecisionName() }
 
 // Regression test: a configured backend with zero judged postings (the default
 // config's decision model) must appear in `vani rankfit --dry-run` with 0/100
