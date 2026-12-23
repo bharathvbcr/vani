@@ -81,8 +81,32 @@ final class FeedbackCoordinatorTests: XCTestCase {
 
     // MARK: - Undo toast queue, expiration, and reversal
 
+    /// Waits for work a timer started in a Task. The limit only ends a test that would never finish.
+    private func eventually(_ what: String, _ done: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(30)
+        while !done() {
+            if ContinuousClock.now > deadline { return XCTFail("timed out waiting for \(what)") }
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    /// Moves `clock` far past every timeout used here while expiry is paused. The real waits only give
+    /// a timer that wrongly runs the chance to start and fire; a slow machine cannot fail the test.
+    private func advanceExpectingNoExpiry(_ clock: ManualClock) async throws {
+        try await Task.sleep(for: .milliseconds(20))
+        XCTAssertEqual(clock.sleeperCount, 0, "a timer is running while expiry is paused")
+        clock.advance(by: .seconds(60))
+        try await Task.sleep(for: .milliseconds(20))
+    }
+
     func testUndoToastReversesMutationAndCancelsTimer() async throws {
-        let coordinator = FeedbackCoordinator(undoTimeout: .milliseconds(120))
+        let clock = ManualClock()
+        let coordinator = FeedbackCoordinator(
+            undoTimeout: .milliseconds(120),
+            clock: clock,
+            isVoiceOverEnabled: { false },
+            observesVoiceOverChanges: false
+        )
         var hosts = ["jobs.lever.co"]
         let removed = hosts.removeFirst()
 
@@ -92,17 +116,20 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertEqual(coordinator.currentToast?.message, "Removed “jobs.lever.co” from disabled sites.")
         XCTAssertEqual(hosts, [])
 
+        try await eventually("the timer to start") { clock.sleeperCount == 1 }
         await coordinator.performUndo()
+        XCTAssertEqual(clock.sleeperCount, 0, "undo cancels the timer")
         XCTAssertNil(coordinator.currentToast)
         XCTAssertEqual(hosts, ["jobs.lever.co"])
 
         // Wait past the original timeout to ensure the cancelled timer does not interfere.
-        try await Task.sleep(for: .milliseconds(180))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertNil(coordinator.currentToast)
         XCTAssertEqual(hosts, ["jobs.lever.co"])
     }
 
     func testUndoToastExpiresAfterTimeout() async throws {
+        // On the real clock, as the app runs it: however late the toast goes, it goes by itself.
         // Isolated from the machine's live VoiceOver setting, which would pause expiration.
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(60),
@@ -117,8 +144,7 @@ final class FeedbackCoordinatorTests: XCTestCase {
         }
         XCTAssertNotNil(coordinator.currentToast)
 
-        try await Task.sleep(for: .milliseconds(150))
-        XCTAssertNil(coordinator.currentToast)
+        try await eventually("the toast to expire") { coordinator.currentToast == nil }
         XCTAssertFalse(undone)
     }
 
@@ -169,8 +195,10 @@ final class FeedbackCoordinatorTests: XCTestCase {
     }
 
     func testUndoToastTimerPausesOnHoverAndFocusAndResumesRemainingDuration() async throws {
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(160),
+            clock: clock,
             announcer: AccessibilityAnnouncer { _, _ in },
             isVoiceOverEnabled: { false }
         )
@@ -179,31 +207,38 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertNotNil(coordinator.currentToast)
         XCTAssertFalse(coordinator.isToastTimerPaused)
 
-        try await Task.sleep(for: .milliseconds(60))
+        try await eventually("the timer to start") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(60))
         coordinator.setToastHovered(true)
         XCTAssertTrue(coordinator.isToastTimerPaused)
 
-        // Wait well past the original 160 ms timeout while hovered; toast must remain visible.
-        try await Task.sleep(for: .milliseconds(240))
+        // Move well past the original 160 ms timeout while hovered; toast must remain visible.
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertNotNil(coordinator.currentToast)
 
         // Focus takes over before hover leaves; timer must stay paused.
         coordinator.setToastFocused(true)
         coordinator.setToastHovered(false)
         XCTAssertTrue(coordinator.isToastTimerPaused)
-        try await Task.sleep(for: .milliseconds(180))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertNotNil(coordinator.currentToast)
 
         // Once both hover and focus end, the remaining duration resumes and expires cleanly.
         coordinator.setToastFocused(false)
         XCTAssertFalse(coordinator.isToastTimerPaused)
-        try await Task.sleep(for: .milliseconds(240))
-        XCTAssertNil(coordinator.currentToast)
+        try await eventually("the timer to resume") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(99))
+        XCTAssertEqual(clock.sleeperCount, 1, "100 ms of the 160 ms were left when the pointer arrived")
+        XCTAssertNotNil(coordinator.currentToast)
+        clock.advance(by: .milliseconds(1))
+        try await eventually("the toast to expire") { coordinator.currentToast == nil }
     }
 
     func testUndoToastKeepOpenDisablesAutoDismissForCurrentToastOnly() async throws {
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(80),
+            clock: clock,
             announcer: AccessibilityAnnouncer { _, _ in },
             isVoiceOverEnabled: { false }
         )
@@ -215,28 +250,31 @@ final class FeedbackCoordinatorTests: XCTestCase {
         XCTAssertTrue(coordinator.isToastKeptOpen)
         XCTAssertTrue(coordinator.isToastTimerPaused)
 
-        try await Task.sleep(for: .milliseconds(200))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertEqual(coordinator.currentToast?.message, "First")
 
         // Hovering and unhovering must not re-arm expiration while kept open.
         coordinator.setToastHovered(true)
         coordinator.setToastHovered(false)
-        try await Task.sleep(for: .milliseconds(150))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertEqual(coordinator.currentToast?.message, "First")
 
         // Dismissing advances to the next queued toast with a fresh timer and reset Keep Open state.
         coordinator.dismissToast()
         XCTAssertEqual(coordinator.currentToast?.message, "Second")
         XCTAssertFalse(coordinator.isToastKeptOpen)
-        try await Task.sleep(for: .milliseconds(200))
-        XCTAssertNil(coordinator.currentToast)
+        try await eventually("the timer to start") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(80))
+        try await eventually("the toast to expire") { coordinator.currentToast == nil }
     }
 
     /// The banner keeps its view identity when the next queued toast replaces the current one, so no
     /// new hover event arrives while the pointer stays on it: the hover the view reported still holds.
     func testUndoToastUnderPointerDoesNotExpireWhenNextQueuedToastReplacesIt() async throws {
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(80),
+            clock: clock,
             announcer: AccessibilityAnnouncer { _, _ in },
             isVoiceOverEnabled: { false }
         )
@@ -248,25 +286,28 @@ final class FeedbackCoordinatorTests: XCTestCase {
         coordinator.dismissToast()
         XCTAssertEqual(coordinator.currentToast?.message, "Second")
         XCTAssertTrue(coordinator.isToastTimerPaused, "the pointer is still on the banner")
-        try await Task.sleep(for: .milliseconds(240))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertEqual(coordinator.currentToast?.message, "Second", "a toast under the pointer must not expire")
 
         // The banner reports hover end (or disappearance); the remaining time then runs out.
         coordinator.setToastHovered(false)
-        try await Task.sleep(for: .milliseconds(240))
-        XCTAssertNil(coordinator.currentToast)
+        try await eventually("the timer to start") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(80))
+        try await eventually("the toast to expire") { coordinator.currentToast == nil }
     }
 
     func testUndoToastSuspendsAutoDismissWhenVoiceOverEnabled() async throws {
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(60),
+            clock: clock,
             announcer: AccessibilityAnnouncer { _, _ in },
             isVoiceOverEnabled: { true }
         )
 
         coordinator.showUndo(message: "Excluded “Acme”.") {}
         XCTAssertTrue(coordinator.isToastTimerPaused)
-        try await Task.sleep(for: .milliseconds(180))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertNotNil(coordinator.currentToast)
 
         coordinator.dismissToast()
@@ -278,8 +319,10 @@ final class FeedbackCoordinatorTests: XCTestCase {
     func testUndoToastResumesExpirationWhenVoiceOverTurnsOff() async throws {
         var voiceOver = true
         var announced: [String] = []
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(60),
+            clock: clock,
             announcer: AccessibilityAnnouncer { message, _ in announced.append(message) },
             isVoiceOverEnabled: { voiceOver },
             observesVoiceOverChanges: false
@@ -287,26 +330,26 @@ final class FeedbackCoordinatorTests: XCTestCase {
 
         coordinator.showUndo(message: "First") {}
         coordinator.showUndo(message: "Second") {}
-        try await Task.sleep(for: .milliseconds(180))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertEqual(coordinator.currentToast?.message, "First", "paused while VoiceOver is on")
 
         voiceOver = false
         coordinator.voiceOverStatusChanged()
         XCTAssertFalse(coordinator.isToastTimerPaused)
-        // Wait (bounded) for the first toast to expire and the queue to present the second.
-        let deadline = ContinuousClock.now + .seconds(10)
-        while announced.count < 2, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        try await eventually("the timer to start") { clock.sleeperCount == 1 }
+        clock.advance(by: .milliseconds(60))
+        try await eventually("the queue to advance") { announced.count == 2 }
         XCTAssertEqual(announced.count, 2, "the first toast expires and the queue advances")
-        XCTAssertNotEqual(coordinator.currentToast?.message, "First")
+        XCTAssertEqual(coordinator.currentToast?.message, "Second")
     }
 
     /// Keep Open stays separate from VoiceOver: turning VoiceOver off does not re-arm a kept-open toast.
     func testUndoToastKeptOpenStaysOpenWhenVoiceOverTurnsOff() async throws {
         var voiceOver = true
+        let clock = ManualClock()
         let coordinator = FeedbackCoordinator(
             undoTimeout: .milliseconds(60),
+            clock: clock,
             announcer: AccessibilityAnnouncer { _, _ in },
             isVoiceOverEnabled: { voiceOver },
             observesVoiceOverChanges: false
@@ -317,7 +360,7 @@ final class FeedbackCoordinatorTests: XCTestCase {
         voiceOver = false
         coordinator.voiceOverStatusChanged()
         XCTAssertTrue(coordinator.isToastTimerPaused)
-        try await Task.sleep(for: .milliseconds(180))
+        try await advanceExpectingNoExpiry(clock)
         XCTAssertEqual(coordinator.currentToast?.message, "Kept", "a kept-open toast does not expire")
     }
 
