@@ -82,6 +82,14 @@ struct UndoToastItem: Identifiable {
     }
 }
 
+private extension Clock where Duration == Swift.Duration {
+    /// Starts now; each call returns the time since.
+    func stopwatch() -> () -> Swift.Duration {
+        let start = now
+        return { start.duration(to: now) }
+    }
+}
+
 /// Shared main-window coordinator for destructive confirmation dialogs, timed undo toasts,
 /// and modal sheet inline error routing.
 @MainActor
@@ -103,12 +111,14 @@ final class FeedbackCoordinator {
     private(set) var isToastKeptOpen = false
 
     @ObservationIgnored private let undoTimeout: Duration
+    @ObservationIgnored private let clock: any Clock<Duration>
     @ObservationIgnored private let announcer: AccessibilityAnnouncer
     @ObservationIgnored private let isVoiceOverEnabled: @MainActor () -> Bool
     @ObservationIgnored private var isToastHovered = false
     @ObservationIgnored private var isToastFocused = false
     @ObservationIgnored private var toastRemainingDuration: Duration?
-    @ObservationIgnored private var toastTimerStartedAt: ContinuousClock.Instant?
+    /// Time since the running timer started, on `clock`.
+    @ObservationIgnored private var toastTimerElapsed: (() -> Duration)?
     @ObservationIgnored private var toastTimer: Task<Void, Never>?
     @ObservationIgnored private var lastExecutedConfirmationID: UUID?
     @ObservationIgnored private var lastRetriedAlertID: UUID?
@@ -123,11 +133,13 @@ final class FeedbackCoordinator {
 
     init(
         undoTimeout: Duration = FeedbackCoordinator.defaultUndoTimeout,
+        clock: any Clock<Duration> = ContinuousClock(),
         announcer: AccessibilityAnnouncer = .live,
         isVoiceOverEnabled: @escaping @MainActor () -> Bool = { NSWorkspace.shared.isVoiceOverEnabled },
         observesVoiceOverChanges: Bool = true
     ) {
         self.undoTimeout = undoTimeout
+        self.clock = clock
         self.announcer = announcer
         self.isVoiceOverEnabled = isVoiceOverEnabled
         if observesVoiceOverChanges {
@@ -283,14 +295,14 @@ final class FeedbackCoordinator {
         currentToast = nil
         isToastKeptOpen = false
         toastRemainingDuration = nil
-        toastTimerStartedAt = nil
+        toastTimerElapsed = nil
     }
 
     private func presentToast(_ item: UndoToastItem) {
         currentToast = item
         isToastKeptOpen = false
         toastRemainingDuration = undoTimeout
-        toastTimerStartedAt = nil
+        toastTimerElapsed = nil
         announcer.announce(Self.toastAnnouncement(for: item))
         updateToastTimer()
     }
@@ -305,7 +317,7 @@ final class FeedbackCoordinator {
         guard let toast = currentToast else {
             toastTimer?.cancel()
             toastTimer = nil
-            toastTimerStartedAt = nil
+            toastTimerElapsed = nil
             toastRemainingDuration = nil
             return
         }
@@ -313,27 +325,26 @@ final class FeedbackCoordinator {
             if toastTimer != nil {
                 toastTimer?.cancel()
                 toastTimer = nil
-                if let startedAt = toastTimerStartedAt, let remaining = toastRemainingDuration {
-                    let elapsed = startedAt.duration(to: ContinuousClock().now)
+                if let elapsed = toastTimerElapsed?(), let remaining = toastRemainingDuration {
                     toastRemainingDuration = remaining > elapsed ? (remaining - elapsed) : .zero
                 }
-                toastTimerStartedAt = nil
+                toastTimerElapsed = nil
             }
             return
         }
         guard toastTimer == nil else { return }
         let remaining = toastRemainingDuration ?? undoTimeout
         toastRemainingDuration = remaining
-        toastTimerStartedAt = ContinuousClock().now
+        toastTimerElapsed = clock.stopwatch()
         startToastTimer(for: toast.id, duration: remaining)
     }
 
     private func startToastTimer(for id: UUID, duration: Duration) {
         toastTimer?.cancel()
-        toastTimer = Task { [weak self] in
+        toastTimer = Task { [weak self, clock] in
             if duration > .zero {
                 do {
-                    try await Task.sleep(for: duration)
+                    try await clock.sleep(for: duration)
                 } catch {
                     return
                 }
