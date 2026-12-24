@@ -177,7 +177,8 @@
     font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, system-ui, sans-serif;
     margin: 0;
     padding: 0;
-    width: min(494px, 100vw);
+    /* Fixed, never vw or %: the browser sizes the popup from this, so a viewport-relative width collapses it. */
+    width: 494px;
     min-width: 0;
     background: var(--bg);
     color: var(--text);

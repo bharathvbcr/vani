@@ -310,10 +310,13 @@ describe("forced-colors coverage and ASCII guardrails", () => {
     const popup = readFileSync(join(root, "static/popup.html"), "utf8");
     const picker = readFileSync(join(root, "static/picker.html"), "utf8");
 
-    // popup.html uses fluid width, container-type on main/.card, and @container (max-width: 420px)
+    // popup.html uses a fixed width, container-type on main/.card, and @container (max-width: 420px).
+    // The browser sizes a popup from its content, so a viewport-relative body width is circular: in Safari
+    // the popup keeps whatever small width it opened with and shows a sliver.
     const popupBodyMatch = /body\s*\{([^}]*)\}/.exec(popup);
     expect(popupBodyMatch).not.toBeNull();
-    expect(popupBodyMatch![1]).toContain("width: min(494px, 100vw)");
+    expect(popupBodyMatch![1]).toMatch(/(?:^|[;\s])width:\s*494px;/);
+    expect(popupBodyMatch![1]).not.toMatch(/width:[^;]*(?:\d(?:[sld]?v(?:w|i|min|max))\b|%)/);
     expect(popupBodyMatch![1]).not.toContain("overflow-x: hidden");
     expect(popupBodyMatch![1]).not.toContain("container-type");
     expect(popup).toMatch(/main\s*\{[^}]*container-type:\s*inline-size/);
