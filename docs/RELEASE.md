@@ -11,10 +11,16 @@ and `rkb`) and the Chrome Web Store extension bundle (`dist-chrome-store.zip`) o
 - **Trigger.** Pushing a `vMAJOR.MINOR.PATCH` tag (for example `v0.1.0`) validates version agreement,
   builds and verifies all assets, generates SLSA v1.0 provenance attestations, and publishes a GitHub
   Release via `gh release create`.
+- **Only tested commits on `main`.** `scripts/release-guard.mjs` refuses the tag unless its commit is on
+  `main` and the latest `extension-ci`, `fresh-install`, `go-quality` and `macos-swift-ci` runs on `main`
+  for that commit passed. `security` is not required: it runs only when dependency files change.
+- **No Tessl engine.** The `vani` archives are built without it, so semantic knowledge-base matching
+  reports "not run"; the release notes say so.
 - **Dry-run rehearsal.** Triggering `release.yml` via `workflow_dispatch` with `dry_run=true` (the
   default) runs every validation, cross-compilation, compliance, smoke-test, checksum, and SBOM step
   and uploads the outputs as workflow artifacts without publishing a GitHub Release. A pull request
-  that changes `release.yml`, `scripts/compliance.sh` or `extension/build.ts` runs the same rehearsal.
+  that changes `release.yml`, `scripts/compliance.sh`, `scripts/release-guard.mjs` (or its test) or
+  `extension/build.ts` runs the same rehearsal. A rehearsal does not check the commit's own checks.
 - **Version agreement.** Before building, the workflow verifies that the tag matches
   `CFBundleShortVersionString` in `macos/Support/App-Info.plist` and
   `macos/Support/Extension-Info.plist`, and `version` in `extension/static/manifest.json`.
@@ -38,7 +44,9 @@ and `rkb`) and the Chrome Web Store extension bundle (`dist-chrome-store.zip`) o
    `macos/Support/Extension-Info.plist`, and `extension/static/manifest.json` and merge to `main`.
 2. Rehearse via **Actions ▸ release ▸ Run workflow** (`dry_run=true`) on `main` and inspect the
    uploaded artifacts.
-3. Tag and push:
+3. Wait for the four checks above to pass on `main` for the commit you will tag. If you tag too early the
+   workflow refuses; once they pass, re-run its failed jobs.
+4. Tag and push:
 
    ```bash
    git tag -a v0.1.0 -m "Vani v0.1.0"
@@ -60,8 +68,7 @@ Signed macOS app packaging (`Vani-Apply-vX.Y.Z.zip`) and Apple notarization are 
 of `.github/workflows/release.yml` and remain handled locally via `scripts/release.sh`.
 
 The source repository was made public on 2026-11-07. The local macOS release script was not changed
-with it, so `scripts/release.sh` still refuses to publish while `isPrivate` is false; it remains
-functional for local macOS `--dry-run` builds and verification.
+with it, so `scripts/release.sh` still refuses to run while `isPrivate` is false, with `--dry-run` too.
 
 - **Private release.** Local app releases were GitHub releases in the then-private repo `bharathvbcr/vani`. The
   script refuses to publish if `gh repo view --json isPrivate` is not `true`.
