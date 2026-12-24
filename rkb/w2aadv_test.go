@@ -1,9 +1,9 @@
 package main
 
 import (
+	"runtime"
 	"strings"
 	"testing"
-	"time"
 )
 
 // Adversarial review of slice w2a: each test here fails against 562b822 and
@@ -64,17 +64,23 @@ func TestW2AAdvSpacedWordMultiplier(t *testing.T) {
 // pasted quote or a verifier's found_value) take seconds; the old numbersIn
 // took milliseconds.
 //
-// The test compares growth, not an absolute time, so a loaded host or -race
-// slows both sizes alike: quadrupling the input must multiply the time by
-// less than growthLimit (linear is about 4, quadratic about 16). A doubling
-// with a 3.5 limit sat on the edge for the quadratic copy (measured 3.2-4.1).
-const growthLimit = 8
+// The test counts bytes allocated, not time: a busy host changes every timing
+// (as a time ratio, the quadratic copy once read as linear on a CI runner) but
+// not what is allocated. The input is 200 numbers and then a long run of µ,
+// which unitTail rewrites, so each re-scan of the remainder allocates a copy of
+// it: over 300 copies of the input, against about 9 for a linear figuresIn (37
+// under -race, where regexps reuse less memory). A re-scan that allocates
+// nothing is not seen here; BenchmarkW2AFiguresIn shows that one.
+const (
+	copiesNumbers = 200
+	copiesLimit   = 100
+)
 
 func TestW2AAdvFiguresInIsLinear(t *testing.T) {
-	r := w2aadvGrowth(figuresIn, 20000, 7)
-	t.Logf("figuresIn: quadrupling multiplied the time by %.2f", r)
-	if r >= growthLimit {
-		t.Errorf("figuresIn: quadrupling 20k to 80k numbers multiplied the time by %.2f; want < %d (linear)", r, growthLimit)
+	c := w2aadvCopies(t, figuresIn)
+	t.Logf("figuresIn allocated %.1f times its input", c)
+	if c >= copiesLimit {
+		t.Errorf("figuresIn allocated %.1f times its input for %d numbers; want < %d (linear)", c, copiesNumbers, copiesLimit)
 	}
 }
 
@@ -91,28 +97,25 @@ func w2aadvFiguresInQuadratic(s string) []figure {
 	return out
 }
 
-// The ratio test must be able to fail: it flags the quadratic copy.
-func TestW2AAdvGrowthRatioCatchesQuadratic(t *testing.T) {
-	r := w2aadvGrowth(w2aadvFiguresInQuadratic, 4000, 2)
-	t.Logf("quadratic copy: quadrupling multiplied the time by %.2f", r)
-	if r < growthLimit {
-		t.Errorf("the quadratic copy grew by only %.2f when quadrupled; the ratio test cannot catch a quadratic figuresIn", r)
+// The allocation test must be able to fail: it flags the quadratic copy.
+func TestW2AAdvAllocationCatchesQuadratic(t *testing.T) {
+	c := w2aadvCopies(t, w2aadvFiguresInQuadratic)
+	t.Logf("the quadratic copy allocated %.1f times its input", c)
+	if c < copiesLimit {
+		t.Errorf("the quadratic copy allocated only %.1f times its input; the test cannot catch a quadratic figuresIn", c)
 	}
 }
 
-// w2aadvGrowth is min-of-reps time of f on 4n numbers over the same for n.
-func w2aadvGrowth(f func(string) []figure, n, reps int) float64 {
-	best := func(n int) time.Duration {
-		s := strings.Repeat("1 ", n)
-		m := time.Duration(1<<63 - 1)
-		for i := 0; i < reps; i++ {
-			st := time.Now()
-			f(s)
-			if d := time.Since(st); d < m {
-				m = d
-			}
-		}
-		return m
+// w2aadvCopies is the bytes f allocates per byte of input.
+func w2aadvCopies(t *testing.T, f func(string) []figure) float64 {
+	t.Helper()
+	s := strings.Repeat("1 µs ", copiesNumbers) + strings.Repeat("µ", 80000)
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	got := len(f(s))
+	runtime.ReadMemStats(&after)
+	if got != copiesNumbers {
+		t.Fatalf("found %d numbers, want %d", got, copiesNumbers)
 	}
-	return float64(best(4*n)) / float64(best(n))
+	return float64(after.TotalAlloc-before.TotalAlloc) / float64(len(s))
 }
