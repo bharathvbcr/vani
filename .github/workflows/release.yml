@@ -16,6 +16,8 @@ on:
     paths:
       - ".github/workflows/release.yml"
       - "scripts/compliance.sh"
+      - "scripts/release-guard.mjs"
+      - "scripts/release-guard.test.mjs"
       - "extension/build.ts"
   workflow_dispatch:
     inputs:
@@ -44,6 +46,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: read
+      actions: read # the guard reads the results of main's workflows
     outputs:
       version: ${{ steps.check.outputs.version }}
       dry_run: ${{ steps.check.outputs.dry_run }}
@@ -51,6 +54,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Release guard self-tests
+        run: node --test scripts/release-guard.test.mjs
+
+      - name: Refuse a tag whose commit is not on main or whose checks did not pass
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release-guard.mjs
 
       - name: Validate tag format and version agreement across plists and manifest
         id: check
@@ -281,6 +293,7 @@ jobs:
             echo
             echo "- Commit: \`${COMMIT_SHA}\`"
             echo "- Cross-platform pure-Go CLI archives (\`vani\` and \`rkb\`) for \`darwin/arm64\`, \`darwin/amd64\`, \`linux/amd64\`, and \`linux/arm64\`"
+            echo "- **\`vani\` is built WITHOUT the Tessl embedding engine**: semantic knowledge-base matching reports \"not run\"."
             echo "- Chrome Web Store extension archive (\`dist-chrome-store.zip\`)"
             echo "- Checksums (\`SHA256SUMS\`), CycloneDX SBOM (\`vani-${RELEASE_VERSION}.cdx.json\`), and SPDX SBOM (\`vani-${RELEASE_VERSION}.spdx.json\`)"
             echo "- Signed macOS app bundle (\`Vani-Apply-${RELEASE_VERSION}.zip\`) is packaged separately via local \`scripts/release.sh\`"
