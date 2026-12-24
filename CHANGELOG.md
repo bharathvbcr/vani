@@ -9,6 +9,12 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **Claude Opus 5.6 and Sonnet 5.6** (2026-12-24, the owner's request). They are the Claude presets for
+  `llm.model` and `llm.triage_model`; the 5.5 models stay on the list. The pinned Manvi predates them, so
+  the presets carry their limits and effort levels, which vani declares to it, and their prices, so Sonnet
+  5.6 is not metered at the Opus rate. Resumes run on Opus 5.6 (`config.ResumeModel`) and the form review
+  defaults to Sonnet 5.6. A changed triage model makes the escalation backfill ask again for open postings the
+  previous model read, within `decide.escalate.max_per_run` and the daily cap.
 - **Demo studio: an agent can drive the Mac app and record demo videos** (2026-12-23). A separate
   `Vani Apply Demo.app` (`macos/scripts/demo-bundle.sh`) runs only on a private root of invented data;
   `vani-demo` (`cmd/vani-demo`) seeds it, stands in for `vani` with scripted paid and network answers, and

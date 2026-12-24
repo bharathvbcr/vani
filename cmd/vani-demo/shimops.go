@@ -606,7 +606,7 @@ func scriptModelCatalog(s *shim) error {
 		return obj{"id": id, "label": label, "input_nano_usd_per_token": in, "output_nano_usd_per_token": out, "context_window": window}
 	}
 	lists := map[string][]obj{
-		"anthropic": {model("claude-opus-5-5", "Claude Opus 5.5", 4000, 20000, 1000000), model("claude-sonnet-5-5", "Claude Sonnet 5.5", 2000, 10000, 1000000), model("claude-haiku-5-5", "Claude Haiku 5.5", 500, 2500, 200000)},
+		"anthropic": {model("claude-opus-5-6", "Claude Opus 5.6", 4000, 20000, 1000000), model("claude-sonnet-5-6", "Claude Sonnet 5.6", 2000, 10000, 1000000), model("claude-opus-5-5", "Claude Opus 5.5", 4000, 20000, 1000000), model("claude-sonnet-5-5", "Claude Sonnet 5.5", 2000, 10000, 1000000), model("claude-haiku-5-5", "Claude Haiku 5.5", 500, 2500, 200000)},
 		"gemini":    {model("gemini-4-hydrogen", "Gemini 4 Hydrogen", 1500, 7500, 1000000), model("gemini-3.8-flash", "Gemini 3.8 Flash", 1500, 7500, 1000000)},
 		"openrouter": {model("google/gemini-decision-2", "Gemini Decision 2", 300, 1200, 256000), model("demo/quiet-heron-1", "Quiet Heron 1", 150, 600, 128000),
 			model("demo/long-otter-2", "Long Otter 2", 900, 3600, 400000)},

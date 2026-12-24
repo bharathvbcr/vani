@@ -20,7 +20,7 @@ it before relying on it after the code changes.
   Swift / `SystemLanguageModel`). Classifies novel application form fields into semantic slot/question
   kinds and choice option mappings on-device with zero API cost and strict JSON schema output.
 - **Claude:** through Manvi, which Vani imports as its LLM orchestrator (`llm.provider`
-  `anthropic`; the live config uses `claude-opus-5-5`). Jarvis also runs on Manvi; it has no
+  `anthropic`; the live config uses `claude-opus-5-6`, and `claude-sonnet-5-6` for triage). Jarvis also runs on Manvi; it has no
   code link to Vani (no reference either way, checked 2026-10-20).
 
 ## Config and state: one pair
@@ -518,7 +518,7 @@ Providers (`autofill.provider`, or the request's `provider`; default `claude-cod
 
 | provider | runs | sign-in | spend |
 |---|---|---|---|
-| `claude-code` | `claude -p` (`internal/agentcli`), model `autofill.claude_model` (default `claude-sonnet-5-5`) | the Claude Code login in `autofill.claude_config_dir` (else the inherited `CLAUDE_CONFIG_DIR`, else `~/.claude`) | the owner's Claude plan, not an API key |
+| `claude-code` | `claude -p` (`internal/agentcli`), model `autofill.claude_model` (default `claude-sonnet-5-6`) | the Claude Code login in `autofill.claude_config_dir` (else the inherited `CLAUDE_CONFIG_DIR`, else `~/.claude`) | the owner's Claude plan, not an API key |
 | `antigravity` | `agy --print` with session-only deny rules, model `autofill.antigravity_model` (empty: agy's default; `agy models` lists them) | the Antigravity login | the owner's Antigravity plan |
 | `manvi` | the configured Manvi provider (`llm.provider`, `llm.model`) | the llm key, as for `draft` | the llm daily cap |
 
@@ -704,7 +704,7 @@ code `render` and keeps the text.
 | `kb.bank`, `kb.rkb`, `kb.code_root` | as above; `code_root` is rkb's `RKB_CODE_ROOT` |
 | `kb.selections`, `kb.base_selection` | eligibility (above), and the selection tailored: its header, meta, layout, `lines` sections and per-entry overrides are kept as written; it must be one of `kb.selections`, 1 to 2 pages, every entry listing its bullets |
 | `kb.vm_report` | the rkb validator report the claims export reads (which figures count as verified). Validated via `rkbresume.CheckVMReport` (rejects empty, crashed, truncated and quiet/problems-only reports lacking `PRIMARY`/`LEDGER` verdict lines). Set but missing or unusable is code `config` (never a fallback); unset, `vm_report_full.txt` else `vm_report.txt` under `<code_root>/career/CurriculumVitae` and then `filepath.Dir(kb.bank)` is checked for a usable report, naming the chosen file (and any skipped unusable file) in `notes`, or failing with `config` if only unusable reports exist |
-| `llm.provider` | must be `anthropic` unless `workflows.resume` names another provider and model: by default the tailoring turn runs on `config.ResumeModel` (Opus 5.5), not on `llm.model`, at high effort (`llmbackend.ShapeHigh`), and the provider must serve and price it (Resume Studio, below); spends from the same daily `decide.daily_usd.llm` ledger as `vani draft`. Two live runs on 2026-10-24 (before the pin) cost $0.22 and $0.13 (each one retry) |
+| `llm.provider` | must be `anthropic` unless `workflows.resume` names another provider and model: by default the tailoring turn runs on `config.ResumeModel` (Opus 5.6), not on `llm.model`, at high effort (`llmbackend.ShapeHigh`), and the provider must serve and price it (Resume Studio, below); spends from the same daily `decide.daily_usd.llm` ledger as `vani draft`. Two live runs on 2026-10-24 (before the pin) cost $0.22 and $0.13 (each one retry) |
 
 Steps: claims export, `kbsync.Eligible`, one `claims export --used-in` of the base (proves rkb runs
 and names figures rkb has not double-verified), one tool-less model turn, then in a 0700 temp dir
@@ -765,7 +765,7 @@ a page Vani does not track (it keeps nothing); both build through one config own
 work and lock folders and the Opus pin are the same. The Studio window, the Resume card and the
 extension's keyed path are the app's and the extension's (FOLLOWUPS, "Resume Studio").
 
-Owner decisions (2026-10-25): **Opus only** (`config.ResumeModel`, `claude-opus-5-5`, whatever
+Owner decisions (2026-10-25): **Opus only** (`config.ResumeModel`, `claude-opus-5-6` since 2026-12-24, whatever
 `llm.model` says; `llm.provider` must be `anthropic` and the provider must serve and price it), unless
 an explicit `workflows.resume` in the config names another; the
 Studio swaps **bank bullets and rkb entry overrides only** (title, org, stack, dates, lead), never

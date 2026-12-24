@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bharathvbcr/Manvi/manvi/llm"
+	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
 	"github.com/bharathvbcr/Vani/internal/config"
 )
@@ -87,17 +88,43 @@ func (p pricedProvider) PriceOf(model string) (budget.Prices, bool) {
 
 // tablePrices is the provider's published price for model, only when the
 // provider publishes one and it is usable: every rate positive and bounded
-// (budget.Prices.Validate), so a zero or garbled entry reads as unknown.
+// (budget.Prices.Validate), so a zero or garbled entry reads as unknown. A Claude
+// model the linked Manvi does not price yet is priced from vani's own preset
+// (claudePresetPrices).
 func tablePrices(p llm.Provider, model string) (budget.Prices, bool) {
 	pr, ok := p.(budget.Pricer)
 	if !ok {
 		return budget.Prices{}, false
 	}
 	t, ok := pr.PriceOf(model)
+	if !ok {
+		t, ok = claudePresetPrices(p.Name(), model)
+	}
 	if !ok || t.Validate() != nil {
 		return budget.Prices{}, false
 	}
 	return t, true
+}
+
+// claudePresetPrices is the list price of a Claude model vani offers but the
+// linked Manvi does not know. Without it Sonnet 5.6 as llm.triage_model would be
+// metered at llm.model's Opus price, twice its own, so the daily cap would stop
+// at half the spend it names. Cache rates are the Claude 5.6 models': writes
+// 1.25x input, reads 0.05x.
+func claudePresetPrices(provider, model string) (budget.Prices, bool) {
+	if provider != anthropic.Name {
+		return budget.Prices{}, false
+	}
+	p, _ := config.Config{}.LookupProvider(provider)
+	for _, m := range p.Models {
+		if m.ID == model {
+			return budget.Prices{
+				Rates:             budget.Rates{Input: m.InputNanoUSD, Output: m.OutputNanoUSD, CacheWrite: m.InputNanoUSD * 5 / 4, CacheRead: m.InputNanoUSD / 20},
+				ReasoningInOutput: true,
+			}, true
+		}
+	}
+	return budget.Prices{}, false
 }
 
 // providerDisplayName formats a provider identifier for user-facing price

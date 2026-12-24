@@ -33,7 +33,7 @@ const (
 	// DefaultAutofillClaudeModel is the Claude Code model an empty
 	// autofill.claude_model means: quick enough for a form, careful enough to
 	// tell two questions apart.
-	DefaultAutofillClaudeModel = "claude-sonnet-5-5"
+	DefaultAutofillClaudeModel = "claude-sonnet-5-6"
 	// MaxAutofillTimeoutSeconds bounds autofill.timeout_seconds. vani autofill adds 30 s for its own work, and the
 	// Mac app stops the job at 200 s (JobKind.autofill), so a longer CLI call would only end in the app's worse error.
 	MaxAutofillTimeoutSeconds = 165

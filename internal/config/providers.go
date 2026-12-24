@@ -63,7 +63,10 @@ type ProviderConfig struct {
 
 // builtinProviders returns a fresh map of Vani's built-in provider definitions.
 // Prices are list prices, in nano-USD per token ($1 per million tokens = 1000):
-//   - Claude: Anthropic's model table (claude-api skill, cached 2026-11-03).
+//   - Claude: Anthropic's model table (claude-api skill, cached 2026-12-10).
+//     The 5.6 models state their limits and effort levels because the pinned
+//     Manvi does not list them: declareModels passes these on, and without
+//     them the models would run at assumed limits and their default effort.
 //     Haiku 5.5 is $0.10/$0.50 up to 100K-token prompts and $0.50/$2.50
 //     beyond; the higher rate is used, since over-stating only refuses early.
 //   - Gemini 4 Hydrogen: $1.50/$7.50 paid tier, thinking included
@@ -77,9 +80,13 @@ func builtinProviders() map[string]ProviderConfig {
 		"anthropic": {
 			Type:               ProviderTypeAnthropic,
 			Label:              "Claude (Manvi)",
-			DefaultModel:       "claude-opus-5-5",
-			DefaultTriageModel: "claude-sonnet-5-5",
+			DefaultModel:       "claude-opus-5-6",
+			DefaultTriageModel: "claude-sonnet-5-6",
 			Models: []LLMModelChoice{
+				{ID: "claude-opus-5-6", Label: "Claude Opus 5.6", InputNanoUSD: 4000, OutputNanoUSD: 20000,
+					ContextWindow: 1_000_000, MaxOutputTokens: 128_000, EffortLevels: slices.Clone(modelEffortLevels)},
+				{ID: "claude-sonnet-5-6", Label: "Claude Sonnet 5.6", InputNanoUSD: 2000, OutputNanoUSD: 10000,
+					ContextWindow: 1_000_000, MaxOutputTokens: 128_000, EffortLevels: slices.Clone(modelEffortLevels)},
 				{ID: "claude-opus-5-5", Label: "Claude Opus 5.5", InputNanoUSD: 4000, OutputNanoUSD: 20000},
 				{ID: "claude-sonnet-5-5", Label: "Claude Sonnet 5.5", InputNanoUSD: 2000, OutputNanoUSD: 10000},
 				{ID: "claude-haiku-5-5", Label: "Claude Haiku 5.5", InputNanoUSD: 500, OutputNanoUSD: 2500},

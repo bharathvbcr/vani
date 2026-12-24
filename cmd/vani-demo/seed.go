@@ -14,9 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bharathvbcr/Manvi/manvi/llm/budget"
-	"github.com/bharathvbcr/Manvi/manvi/llm/transport"
-
 	"github.com/bharathvbcr/Vani/internal/atomicfile"
 	"github.com/bharathvbcr/Vani/internal/config"
 	"github.com/bharathvbcr/Vani/internal/decide/jdreasons"
@@ -37,7 +34,7 @@ const (
 	day              = 24 * time.Hour
 	slotRoleFit      = "role_fit"
 	demoResumeModel  = config.ResumeModel
-	demoTriageModel  = "claude-sonnet-5-5"
+	demoTriageModel  = "claude-sonnet-5-6"
 	decisionBackend  = "openrouter"
 	deadBoardToken   = "demo-thistledown"
 	deadBoardCompany = "Thistledown Freight"
@@ -550,26 +547,6 @@ func (s *seeder) spend(ctx context.Context) error {
 		}
 	}
 	return chargeLLM(ctx, s.l, s.now, 0.42)
-}
-
-// chargeLLM records usd against today's language-model cap in Manvi's own
-// ledger format, through its own package.
-func chargeLLM(ctx context.Context, l layout, now time.Time, usd float64) error {
-	path := filepath.Join(l.state(), "budget", "llm-"+now.UTC().Format("2006-01-02")+".json")
-	led, err := budget.Open(ctx, path, 1000*1e9)
-	if err != nil {
-		return err
-	}
-	nano := int64(usd * 1e9)
-	id, err := led.Reserve(ctx, budget.ReserveRequest{Provider: "anthropic", Model: demoResumeModel, AmountNanoUSD: nano})
-	if err != nil {
-		return err
-	}
-	if err := led.TransportResult(ctx, id, transport.AttemptResult{State: transport.AttemptAccepted, Status: 200}, false); err != nil {
-		return err
-	}
-	_, err = led.Settle(ctx, budget.SettleRequest{AttemptID: id, ChargeNanoUSD: nano})
-	return err
 }
 
 func (s *seeder) doctorReport(context.Context) error {

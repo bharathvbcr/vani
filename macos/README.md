@@ -123,7 +123,7 @@ many the role fit changed, what failed or was not asked and why, and what it cos
 
 **Resume Studio.** A role's detail has a *Tailored resume* card (`vani jobs resume`, docs/RUNTIME.md "Resume Studio"): the
 current version, whether it fits and whether your knowledge base still vouches for it (a state that did not run is grey,
-never green), Build (Opus 5.5, after a cost confirmation), Use for this job, Revalidate and Open in Preview (any version's
+never green), Build (Opus 5.6, after a cost confirmation), Use for this job, Revalidate and Open in Preview (any version's
 PDF: `show` names its path). **Open Studio** opens one window per job (`WindowGroup(for: String.self)`; opening a job again
 brings its window forward): a version picker, a preview, and an outline of the page you can edit.
 The outline lists the sections in page order, each entry with its bullets. A bullet has a checkbox (off keeps its place,
@@ -151,7 +151,7 @@ The right pane has three views (the picker above it): **Page** (the preview), **
   scalars of the trimmed text, as Go counts runes). Only what Go certainly refuses is refused here (over 500, a control or
   invisible character); the phone and email screen is Go's, and its refusal comes back on the form in its own words. **Estimate
   cost…** runs `build --dry-run --from=vN …` and shows the confirmation inside the sheet (the Jobs window's sheet does not
-  open for a redraft a Studio window started); **Redraft with Opus 5.5** builds, the sheet closes and the status band shows
+  open for a redraft a Studio window started); **Redraft with Opus 5.6** builds, the sheet closes and the status band shows
   the build with Stop. A refusal of the redraft itself (`bad_instruction`, `bad_scope`, `scope`, `redraft`) opens the form
   again with what you typed and the refusal on it; any other failure stays in the band. A redraft never offers "build the
   base selection anyway": the base would not keep what you kept. The flags go as `--from=v3 --scope=NAME --lock=NAME

@@ -123,7 +123,7 @@ func checkLLMReadiness(
 			Provider:   provider,
 			Model:      model,
 			Detail:     "no llm.provider and llm.model configured (optional; needed for drafts, doctor, and manvi autofill)",
-			Hint:       "vani config models --set --llm anthropic --model claude-sonnet-5-5",
+			Hint:       "vani config models --set --llm anthropic --model claude-sonnet-5-6",
 		}
 	}
 	p, ok := cfg.LookupLLMProvider(provider)

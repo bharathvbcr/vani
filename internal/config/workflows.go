@@ -472,7 +472,7 @@ func workflowPrefersTriageModel(name string) bool {
 // "Opus only" rule (docs/RUNTIME.md). llm.model never changes it, and an
 // llm.provider other than anthropic leaves the workflow unconfigured, so
 // resume content is not sent to a provider nobody chose for it.
-const ResumeModel = "claude-opus-5-5"
+const ResumeModel = "claude-opus-5-6"
 
 // ResolveLLMWorkflow resolves the Manvi LLM provider, model, key settings, and
 // per-token prices for an LLM-capable workflow.

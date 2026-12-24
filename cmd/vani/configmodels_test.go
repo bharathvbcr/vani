@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bharathvbcr/Manvi/manvi/llm"
 	"github.com/bharathvbcr/Manvi/manvi/llm/anthropic"
 	"github.com/bharathvbcr/Manvi/manvi/llm/gemini"
 	"github.com/bharathvbcr/Vani/internal/config"
@@ -103,17 +105,26 @@ func TestGeminiProviderReadsTheAIStudioKeychainItem(t *testing.T) {
 	}
 }
 
-// Every model the switch offers is one the linked Manvi adapter serves: a model
-// it does not know is refused when the provider is built, which fails a run
-// that advances. gemini-4-hydrogen needs Manvi with feat/gemini-4-hydrogen
-// (e599aaa); against an older Manvi this test is the alarm.
+// Every model the switch offers is one the linked Manvi adapter serves with its
+// real limits: Manvi's own entry, or the preset's declared to it (declareModels),
+// as the Claude 5.6 models are while the pin predates them. A preset neither
+// describes would run at assumed limits and the API's default effort, so this
+// test is the alarm.
 func TestEveryOfferedModelIsServedByTheLinkedManvi(t *testing.T) {
+	builtin := config.Config{}.EffectiveProviders()
 	for _, p := range config.LLMProviders() {
+		if err := declareModels(builtin[p.ID], ""); err != nil {
+			t.Fatalf("%s: %v", p.ID, err)
+		}
 		for _, m := range p.Models {
 			var ok bool
 			switch p.ID {
 			case "anthropic":
-				_, ok = anthropic.Capability(m.ID)
+				var c llm.Capability
+				c, ok = anthropic.Capability(m.ID)
+				if ok && (c.MaxOutputTokens != 128_000 || c.ContextWindow != 1_000_000 || !c.SupportsReasoning || !slices.Contains(c.EffortLevels, "low")) {
+					t.Errorf("%s is served as %+v, not with its published limits", m.ID, c)
+				}
 			case "gemini":
 				_, ok = gemini.Capability(m.ID)
 			case "openrouter":

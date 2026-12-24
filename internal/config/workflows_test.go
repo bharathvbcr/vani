@@ -59,8 +59,12 @@ func TestWorkflowsBackwardsCompatibleWithoutSection(t *testing.T) {
 	// Primary LLM workflows inherit llm.provider + llm.model.
 	for _, name := range []string{WorkflowDraft, WorkflowCover, WorkflowResume, WorkflowDoctor} {
 		r := cfg.ResolveLLMWorkflow(name)
-		if r.Overridden || r.Provider != "anthropic" || r.Model != "claude-opus-5-5" {
-			t.Errorf("%s resolved to %+v, want inherited anthropic/claude-opus-5-5", name, r)
+		want := "claude-opus-5-5"
+		if name == WorkflowResume {
+			want = ResumeModel
+		}
+		if r.Overridden || r.Provider != "anthropic" || r.Model != want {
+			t.Errorf("%s resolved to %+v, want inherited anthropic/%s", name, r, want)
 		}
 	}
 
