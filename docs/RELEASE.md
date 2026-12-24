@@ -13,7 +13,8 @@ and `rkb`) and the Chrome Web Store extension bundle (`dist-chrome-store.zip`) o
   Release via `gh release create`.
 - **Dry-run rehearsal.** Triggering `release.yml` via `workflow_dispatch` with `dry_run=true` (the
   default) runs every validation, cross-compilation, compliance, smoke-test, checksum, and SBOM step
-  and uploads the outputs as workflow artifacts without publishing a GitHub Release.
+  and uploads the outputs as workflow artifacts without publishing a GitHub Release. A pull request
+  that changes `release.yml`, `scripts/compliance.sh` or `extension/build.ts` runs the same rehearsal.
 - **Version agreement.** Before building, the workflow verifies that the tag matches
   `CFBundleShortVersionString` in `macos/Support/App-Info.plist` and
   `macos/Support/Extension-Info.plist`, and `version` in `extension/static/manifest.json`.
