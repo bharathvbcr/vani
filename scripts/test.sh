@@ -194,9 +194,10 @@ run_swift() {
   local kit; kit=$(skip_capable_classes "$pkg/Tests")
   local serial="$kit" notrun=0
   if [ "$UI" = 1 ]; then serial="$kit|$WINDOW_TESTS"; else notrun=$(count_window_tests "$pkg/Tests"); fi
-  swift test --skip-build --parallel --package-path "$pkg" --skip "$kit|$WINDOW_TESTS" > "$log" 2>&1
+  # Whole class names: the list also holds helper classes, and a bare `V` would match every VaniApplyUITests test.
+  swift test --skip-build --parallel --package-path "$pkg" --skip "[.]($kit|$WINDOW_TESTS)/" > "$log" 2>&1
   local rc1=$?
-  swift test --skip-build --package-path "$pkg" --filter "$serial" > "$RUN_DIR/swift-serial.log" 2>&1
+  swift test --skip-build --package-path "$pkg" --filter "[.]($serial)/" > "$RUN_DIR/swift-serial.log" 2>&1
   local rc2=$?
   local skipped; skipped=$(grep -c "' skipped (" "$RUN_DIR/swift-serial.log")
   local ran; ran=$(grep -Eo 'Executed [0-9]+ tests' "$RUN_DIR/swift-serial.log" | tail -1)

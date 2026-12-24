@@ -30,10 +30,11 @@ esac
 `
 
 const fakeSwift = `#!/bin/sh
-# build and a parallel pass always succeed; the serial pass (--filter) prints FAKE_SWIFT_SKIPS skipped tests.
+# build and a parallel pass always succeed; FAKE_SWIFT_ARGS names a file each test call is appended to; the serial pass (--filter) prints FAKE_SWIFT_SKIPS skipped tests.
 case "$1" in
   build) exit 0 ;;
 esac
+[ -n "$FAKE_SWIFT_ARGS" ] && echo "$*" >> "$FAKE_SWIFT_ARGS"
 case "$*" in
   *--filter*)
     n=${FAKE_SWIFT_SKIPS:-0}
@@ -295,6 +296,35 @@ func TestTestScriptWindowTestsCoverEveryJobsTabSessionClass(t *testing.T) {
 	}
 	if found["NSApplication.shared.run()"] < 2 {
 		t.Fatalf("found only %d window host classes (JobsTabHost, ResumeStudioHost) in macos/Tests: the check did not run", found["NSApplication.shared.run()"])
+	}
+}
+
+// The class list also names helper classes, one as short as V. As a bare pattern that matched every
+// VaniApplyUITests test, so a default run launched the window tests it reports as not run.
+func TestTestScriptMatchesWholeSwiftClassNames(t *testing.T) {
+	args := filepath.Join(t.TempDir(), "args")
+	if out, code, _ := runTestScript(t, []string{"FAKE_SWIFT_ARGS=" + args}, "--suite", "swift"); code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	b, err := os.ReadFile(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--skip", "--filter"} {
+		m := regexp.MustCompile("(?m) " + flag + " (\\S+)$").FindStringSubmatch(string(b))
+		if m == nil {
+			t.Fatalf("no %s pattern in:\n%s", flag, b)
+		}
+		re := regexp.MustCompile(m[1])
+		if !re.MatchString("VaniApplyUITests.DemoRecorderTests/testX") {
+			t.Errorf("%s %s misses a class it lists", flag, m[1])
+		}
+		if re.MatchString("VaniApplyUITests.FeedbackCoordinatorTests/testX") {
+			t.Errorf("%s %s matches a class it does not list", flag, m[1])
+		}
+		if got := re.MatchString("VaniApplyUITests.JobsTabInvisibleTests/testX"); got != (flag == "--skip") {
+			t.Errorf("%s %s matches a window test: %v", flag, m[1], got)
+		}
 	}
 }
 

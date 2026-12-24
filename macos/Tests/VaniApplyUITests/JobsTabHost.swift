@@ -60,6 +60,7 @@ private final class HostFeedbackOverlay {
 }
 
 private struct HostRootView: View {
+    let app: AppModel
     let model: JobsModel
     let feedback: FeedbackCoordinator
     let overlay: HostFeedbackOverlay
@@ -76,6 +77,7 @@ private struct HostRootView: View {
                 .padding(.vertical, 8)
             }
             NavigationStack { JobsView() }
+                .environment(app)
                 .environment(model)
         }
         .environment(feedback)
@@ -88,6 +90,8 @@ private final class HostController {
     static let maxLifetime: TimeInterval = 180
     static let maxLine = 4096
 
+    /// Over the fixture's own store, and with no agent registration, so it touches nothing of the owner's.
+    let app: AppModel
     let model: JobsModel
     let feedback = FeedbackCoordinator(undoTimeout: .seconds(60))
     let overlay = HostFeedbackOverlay()
@@ -101,6 +105,8 @@ private final class HostController {
         // read the owner's live App Support state.
         let dir = vani.deletingLastPathComponent()
         let stateDir = dir.appendingPathComponent("state").path, config = dir.appendingPathComponent("config.json").path
+        app = AppModel(store: BankStore(directory: dir.appendingPathComponent("store")), autoRegisterAgent: false, autoStartTimer: false,
+                       loadDraftSettings: { _ in DraftSettings() })
         model = JobsModel { JobsClient(vaniBinary: vani, configPath: config, stateDir: stateDir, timeout: 10) }
         window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 1200, height: 820),
                           styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
@@ -115,7 +121,7 @@ private final class HostController {
         // key once the user clicks it; this stands in for that first click
         // (JobsTabSession skips before macOS 15) and changes nothing else.
         guard #available(macOS 15, *) else { exit(4) }
-        let view = NSHostingView(rootView: HostRootView(model: model, feedback: feedback, overlay: overlay).allowsWindowActivationEvents(true))
+        let view = NSHostingView(rootView: HostRootView(app: self.app, model: model, feedback: feedback, overlay: overlay).allowsWindowActivationEvents(true))
         view.sceneBridgingOptions = [.toolbars, .title]
         window.isReleasedWhenClosed = false
         window.contentView = view
