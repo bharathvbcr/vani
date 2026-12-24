@@ -1,0 +1,21 @@
+{
+  "name": "activity",
+  "title": "Activity",
+  "description": "What was captured and filled, newest first.",
+  "labs": false,
+  "window": {"width": 1280, "height": 820},
+  "appearance": "light",
+  "steps": [
+    {"op": "dismiss"},
+    {"op": "show", "args": {"surface": "activity"}},
+    {"op": "wait", "args": {"until": "loaded", "timeout_ms": 30000}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "spotlight", "args": {"anchor": "activity.list"}},
+    {"op": "caption", "args": {"text": "Saves, fills and edits. Answer text is never logged."}, "hold_ms": 7000},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "activity.clear"}},
+    {"op": "caption", "args": {"text": "Clearing the log asks first"}, "hold_ms": 5500},
+    {"op": "dismiss", "args": {"surface": "activity.clear"}},
+    {"op": "clear", "hold_ms": 500}
+  ]
+}

@@ -16,6 +16,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     let exclusions: ExclusionsEditor
     let feedback: FeedbackCoordinator
     private var pollTask: Task<Void, Never>?
+    #if !MAC_APP_STORE
+    /// The demo's control server and wiring; nil in every normal run.
+    private var demo: DemoWiring?
+    #endif
+
+    /// Not without a bundle, which has no notification center, and not in a demo, which asks and posts nothing.
+    private static let usesNotifications = Bundle.main.bundleIdentifier != nil && DemoMode.root == nil
 
     override init() {
         // A screenshot or fixture rig passes -VaniApplyNoAgent YES so it does not
@@ -26,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         let feedback = FeedbackCoordinator()
         self.feedback = feedback
-        let model = AppModel(autoRegisterAgent: launch.mode == .register)
+        let model = AppModel(autoRegisterAgent: launch.mode == .register && DemoMode.root == nil)
         model.feedback = feedback
         self.model = model
         let jobs = JobsModel(client: { model.jobsClient }, retriage: { model.retriageClient },
@@ -46,29 +53,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         // so the app announces nothing and leaves the notifier lock, and with it
         // the run notices, to the daemon. A launch by the daemon to announce a
         // run (AnnounceLaunch) also announces the run that just finished.
-        let announcer = Bundle.main.bundleIdentifier == nil ? nil
+        let announcer = !Self.usesNotifications ? nil
             : RunAnnouncer(store: DefaultsAnnouncedRuns(), poster: UserNotificationPoster(), lock: NotifierLock(),
                            handoffGrace: AnnounceLaunch.handoffGrace(arguments: CommandLine.arguments))
         pipeline = PipelineModel(client: { model.pipelineClient }, launcher: { model.manualRunLauncher }, announcer: announcer, feedback: feedback)
         doctor = DoctorModel(client: { model.doctorClient })
         super.init()
+        #if !MAC_APP_STORE
+        if DemoMode.root != nil {
+            let registry = DemoRegistry()
+            DemoRegistry.current = registry
+            demo = DemoWiring(app: self, registry: registry)
+        }
+        #endif
     }
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        guard Bundle.main.bundleIdentifier != nil else { return }
+        guard Self.usesNotifications else { return }
         UNUserNotificationCenter.current().delegate = self
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if Bundle.main.bundleIdentifier != nil { Self.requestPermissionOnce() }
+        if Self.usesNotifications { Self.requestPermissionOnce() }
         pollTask = Task { [pipeline] in await pipeline.poll() }
         // The label table is read once at launch, before any pane shows a menu or a chart.
         Task { [jobs] in await jobs.loadLabels() }
+        #if !MAC_APP_STORE
+        if let root = DemoMode.root { demo?.serve(root) }
+        #endif
     }
 
     /// ⌘Q asks once when any Resume Studio window holds edits that were not fitted: they are a draft, never a
     /// version, so quitting would drop them. A window's own close button asks for itself (WindowCloseGuard).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // A demo's edits are synthetic, and its `quit` must not wait on a question nobody is there to answer.
+        guard DemoMode.root == nil else { return .terminateNow }
         let studio = StudioWindows.shared.terminateReply(ask: StudioWindows.askWithAlert)
         guard studio == .terminateNow, jobs.hasNoteDrafts else { return studio }
         // Open note drafts are saved first, for at most JobsModel.quitFlushTimeout. A draft that could
@@ -92,6 +111,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     func applicationWillTerminate(_ notification: Notification) {
         pollTask?.cancel()
+        #if !MAC_APP_STORE
+        demo?.stop()
+        #endif
     }
 
     /// Closing the window leaves the app running, still holding the notifier

@@ -18,7 +18,7 @@ struct JobsView: View {
         @Bindable var jobs = jobs
         VStack(spacing: 0) {
             HStack {
-                ViewSwitcher()
+                ViewSwitcher().demoAnchor("jobs.view_picker")
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 12)
@@ -41,6 +41,7 @@ struct JobsView: View {
             ActiveFiltersBar()
             HSplitView {
                 JobList()
+                    .demoRegion("jobs.list")
                     .frame(minWidth: 260, idealWidth: 340, maxWidth: 560)
                 JobDetail()
                     .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
@@ -81,6 +82,7 @@ struct JobsView: View {
                 .help("Sort: \(jobs.sort.title)")
                 .labelStyle(.titleAndIcon)
                 FilterMenu()
+                    .demoAnchor("jobs.filter_button")
                     .labelStyle(.titleAndIcon)
                 LocationMenu()
                 ExportMenu()
@@ -117,7 +119,7 @@ struct JobsView: View {
         }
         .alert("Exported to Excel", isPresented: Binding(get: { jobs.exported != nil }, set: { if !$0 { jobs.exported = nil } })) {
             if let url = jobs.exported?.url {
-                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                Button("Show in Finder") { External.reveal([url]) }
             }
             Button("OK", role: .cancel) {}
         } message: {
@@ -148,6 +150,7 @@ struct JobsView: View {
             }
             .frame(width: 0, height: 0)
         }
+        .demoSurface("jobs.triage.top", isPresented: $askTopTriage)
         .confirmationDialog(topTriagePrompt.title, isPresented: $askTopTriage, titleVisibility: .visible) {
             let shown = jobsOnScreen
             ForEach(topTriagePrompt.choices, id: \.count) { choice in
@@ -245,7 +248,7 @@ private struct SavedSearchesSection: View {
                 .help(s.terms.joined(separator: "\n"))
             Spacer(minLength: 0)
             if let url = s.openURL {
-                Button("Open") { NSWorkspace.shared.open(url) }
+                Button("Open") { External.open(url) }
                     .controlSize(.small)
                     .help(url.absoluteString)
             }
@@ -363,25 +366,18 @@ struct ExportPanels {
     @MainActor static let live = ExportPanels(
         ask: { askAboutExported($0) },
         save: { jobs, scope in
-            let panel = NSSavePanel()
-            if let xlsx = UTType(filenameExtension: "xlsx") { panel.allowedContentTypes = [xlsx] }
             let suggested = JobsExport.suggestedName(view: jobs.view, scope, on: Date())
             // Downloads, not the panel's last folder. The name is chosen from that directory
             // before the panel sees it: a taken name with parentheses is rewritten to
             // "Vani jobs 1(new, …).xlsx". The file is whatever the panel returns, so choosing
             // another folder still saves only there.
-            if let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first {
+            return External.saveURL(name: suggested, types: UTType(filenameExtension: "xlsx").map { [$0] } ?? []) { panel in
+                guard let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first else { return }
                 panel.directoryURL = downloads
                 if let names = try? FileManager.default.contentsOfDirectory(atPath: downloads.path) {
                     panel.nameFieldStringValue = JobsExport.availableName(suggested, existing: names)
-                } else {
-                    panel.nameFieldStringValue = suggested
                 }
-            } else {
-                panel.nameFieldStringValue = suggested
             }
-            guard panel.runModal() == .OK, let url = panel.url else { return nil }
-            return url
         }
     )
 }
@@ -417,6 +413,9 @@ private struct ExportMenu: View {
             Label("Export", systemImage: "tablecells")
         }
         .disabled(jobs.exporting || jobs.page == nil)
+        .demoAction("jobs.export") {
+            exportJobs(jobs, OnScreenExport.scope(hideDuplicates: hideDuplicates, onScreenKeys: keys, pageTotal: pageTotal, choice: .all))
+        }
         .help(exportHelp)
     }
 
@@ -499,6 +498,7 @@ func exportJobs(_ jobs: JobsModel, _ scope: JobsExportScope, panels: ExportPanel
 /// Skip (the default button), include, or nil for Cancel.
 @MainActor
 private func askAboutExported(_ prompt: JobsExportRepeatPrompt) -> JobsAlreadyExported? {
+    guard External.mayPresent("already exported") else { return .include }
     let alert = NSAlert()
     alert.alertStyle = .warning
     alert.messageText = prompt.title
@@ -635,6 +635,8 @@ private struct LocationMenu: View {
         .popover(isPresented: $open, arrowEdge: .bottom) {
             LocationPopover(search: $search)
         }
+        .demoSurface("jobs.location", isPresented: $open)
+        .demoText("jobs.location.search", $search)
         .onChange(of: open) { _, isOpen in
             if !isOpen { search = "" }
         }
@@ -1214,11 +1216,13 @@ private struct JobList: View {
                     ScrollViewReader { proxy in
                         List(shown, selection: $jobs.selectedKeys) { job in
                             JobRow(job: job, others: postings.others(of: job.key), duplicates: job.duplicateBadges(loaded: loaded))
+                                .demoAnchor(job.key == shown.first?.key ? "jobs.first_row" : "")
                                 .tag(job.key)
                                 .onAppear { visibleRows.rows.appeared(job.key) }
                                 .onDisappear { visibleRows.rows.disappeared(job.key) }
                         }
                         .listStyle(.inset)
+                        .demoAction("jobs.back_to_top") { topRequests += 1 }
                         // Right-click acts on the selection when the row is in it, else on the row.
                         .contextMenu(forSelectionType: String.self) { keys in
                             let picked: [Job] = if keys.count == 1, let key = keys.first {
@@ -1620,12 +1624,10 @@ private struct JobMenu: View {
             }
         }
         if let posting = job.postingLink {
-            Button("Open Posting", systemImage: "safari") { NSWorkspace.shared.open(posting) }
+            Button("Open Posting", systemImage: "safari") { External.open(posting) }
         }
         if let link = job.shareLink {
-            ShareLink(item: link, subject: Text(job.title), message: Text(job.shareSubject)) {
-                Label("Share…", systemImage: "square.and.arrow.up")
-            }
+            PostingShareLink(link: link, title: job.title, message: job.shareSubject)
         }
     }
 
@@ -1702,24 +1704,28 @@ private struct JobDetailContent: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     headerCard
+                        .demoAnchor("jobs.detail.header")
                         .onGeometryChange(for: Bool.self) { $0.frame(in: .scrollView).maxY < 0 } action: { scrollTracker.headerScrolledOff = $0 }
-                    ApplyKitView(job: job, description: currentDescription)
-                    ResumeSection(job: job, shortcutEnabled: !noteFocused)
-                    if !job.reasons.isEmpty { reasons }
-                    RetriageSection(job: job, shortcutEnabled: !noteFocused)
-                    if let ranking = job.rankingBreakdown { rankingCard(ranking) }
-                    if !job.keywordList.isEmpty { keywords }
+                    ApplyKitView(job: job, description: currentDescription).demoAnchor("jobs.detail.apply")
+                    ResumeSection(job: job, shortcutEnabled: !noteFocused).demoAnchor("jobs.detail.resume")
+                    if !job.reasons.isEmpty { reasons.demoAnchor("jobs.detail.reasons") }
+                    RetriageSection(job: job, shortcutEnabled: !noteFocused).demoAnchor("jobs.detail.retriage")
+                    if let ranking = job.rankingBreakdown { rankingCard(ranking).demoAnchor("jobs.detail.ranking") }
+                    if !job.keywordList.isEmpty { keywords.demoAnchor("jobs.detail.keywords") }
                     let others = otherPostings
-                    if !others.isEmpty { otherPostingsCard(others) }
-                    facts
+                    if !others.isEmpty { otherPostingsCard(others).demoAnchor("jobs.detail.postings") }
+                    facts.demoAnchor("jobs.detail.facts")
                     JobDetailNoteSection(jobKey: job.key, savedNote: job.note, noteAt: job.noteAt, isFocused: $noteFocused)
+                        .demoAnchor("jobs.detail.note")
                     JobDetailDescriptionSection(description: currentDescription, detailError: jobs.detailError)
                         .cardStyle()
+                        .demoAnchor("jobs.detail.description")
                 }
                 .padding(20)
                 .frame(maxWidth: 760, alignment: .leading)
                 .id(Self.topID)
             }
+            .demoRegion("jobs.detail.content")
             .overlay(alignment: .bottomTrailing) {
                 DetailBackToTopOverlay(tracker: scrollTracker) { proxy.scrollTo(Self.topID, anchor: .top) }
             }
@@ -1775,7 +1781,7 @@ private struct JobDetailContent: View {
                 scores
             }
             Divider()
-            actions
+            actions.demoAnchor("jobs.detail.actions")
             wouldApplyRow
             if job.mark == .applied { JobStageRow(job: job) }
         }
@@ -1829,7 +1835,7 @@ private struct JobDetailContent: View {
             // One prominent action: the posting. With no posting link the
             // application form takes its place.
             if let link = job.postingLink {
-                Button("Open Posting", systemImage: "safari") { NSWorkspace.shared.open(link) }
+                Button("Open Posting", systemImage: "safari") { External.open(link) }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("o")
                     .help("Open the posting in your browser (⌘O)")
@@ -1877,9 +1883,7 @@ private struct JobDetailContent: View {
                 }
                 if let link = job.shareLink {
                     Divider()
-                    ShareLink(item: link, subject: Text(job.title), message: Text(job.shareSubject)) {
-                        Label("Share…", systemImage: "square.and.arrow.up")
-                    }
+                    PostingShareLink(link: link, title: job.title, message: job.shareSubject)
                 }
             } label: {
                 Image(systemName: copiedDetails ? "checkmark.circle.fill" : "ellipsis.circle")
@@ -1944,7 +1948,7 @@ private struct JobDetailContent: View {
     }
 
     private func applyButton(_ apply: URL) -> some View {
-        Button("Apply", systemImage: "paperplane") { NSWorkspace.shared.open(apply) }
+        Button("Apply", systemImage: "paperplane") { External.open(apply) }
             .help("Open the application form; Vani Apply fills it from your answers")
     }
 
@@ -2255,6 +2259,7 @@ private struct JobDetailNoteSection: View {
         // keyed by job, and the model saves it when the selection moves away (`JobsModel.selection`).
         .onAppear { noteDraft = jobs.noteDrafts[jobKey] ?? savedNote ?? "" }
         .onChange(of: noteDraft) { _, text in jobs.editNote(jobKey, text) }
+        .demoText("jobs.note", $noteDraft)
         .onDisappear { Task { await jobs.commitNote(jobKey) } }
         .onChange(of: noteFocused) { _, focused in
             isFocused = focused

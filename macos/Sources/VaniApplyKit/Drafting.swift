@@ -119,8 +119,9 @@ public struct DraftReply: Codable, Equatable, Sendable {
 public enum AnthropicAccount {
     /// Where the launcher is installed (`go install` / Homebrew), checked in order.
     public static var candidates: [URL] {
-        [URL(fileURLWithPath: NSHomeDirectory() + "/.local/bin/anthropic-account"),
-         URL(fileURLWithPath: "/opt/homebrew/bin/anthropic-account")]
+        guard DemoMode.root == nil else { return [] }
+        return [URL(fileURLWithPath: NSHomeDirectory() + "/.local/bin/anthropic-account"),
+                URL(fileURLWithPath: "/opt/homebrew/bin/anthropic-account")]
     }
 
     /// The first executable candidate, or nil when the launcher is not installed.
@@ -211,7 +212,7 @@ public enum VaniConfig {
 
     /// The config file's bytes, at most `maxBytes`; nil when missing, unreadable or larger.
     private static func configData(configPath: String?) -> Data? {
-        let path = configPath.flatMap { $0.isEmpty ? nil : $0 } ?? VaniProcess.defaultConfigPath
+        let path = DemoMode.root?.config.path ?? configPath.flatMap { $0.isEmpty ? nil : $0 } ?? VaniProcess.defaultConfigPath
         guard let h = FileHandle(forReadingAtPath: path) else { return nil }
         defer { try? h.close() }
         guard let data = try? h.read(upToCount: maxBytes + 1), data.count <= maxBytes else { return nil }
@@ -309,6 +310,10 @@ public enum Keychain {
     /// `{provider}-api-key` services may be written. The value goes to the Keychain only: never
     /// to a file, an argument or a log.
     public static func setModelKey(_ raw: String, service: String, account: String = NSUserName()) throws {
+        if DemoMode.root != nil {
+            // The same checks, and nothing kept.
+            return try setModelKey(raw, service: service, account: account, update: { _, _ in errSecSuccess }, add: { _ in errSecSuccess })
+        }
         try setModelKey(raw, service: service, account: account,
                         update: { SecItemUpdate($0 as CFDictionary, $1 as CFDictionary) },
                         add: { SecItemAdd($0 as CFDictionary, nil) })
@@ -337,6 +342,7 @@ public enum Keychain {
 
     /// Removes the model key for (service, current user); removing an absent one is not an error.
     public static func removeModelKey(service: String, account: String = NSUserName()) throws {
+        if DemoMode.root != nil { return try removeModelKey(service: service, account: account, delete: { _ in errSecSuccess }) }
         try removeModelKey(service: service, account: account,
                            delete: { SecItemDelete($0 as CFDictionary) })
     }
@@ -365,6 +371,7 @@ public enum Keychain {
     /// Attributes-only metadata for (service, current user), without reading its secret value.
     /// Returns nil when the Keychain cannot answer.
     public static func itemMetadata(service: String, account: String = NSUserName()) -> ItemMetadata? {
+        if DemoMode.root != nil { return modelKeyServices.contains(service) ? .present(modificationDate: nil) : .missing }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -397,6 +404,7 @@ public enum Keychain {
 
     /// The generic password for (service, current user), or nil when there is none.
     public static func genericPassword(service: String, account: String = NSUserName()) throws -> String? {
+        if DemoMode.root != nil { return service == adzunaService ? nil : DemoMode.placeholderKey }
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -475,7 +483,8 @@ public struct DraftRunner: Sendable {
         self.vaniBinary = vaniBinary
         self.configPath = configPath
         self.stateDir = stateDir
-        self.keys = keys
+        // A demo's vani is the shim, which spends no key, so it starts directly whatever provider the config names.
+        self.keys = DemoMode.root == nil ? keys : .noKey
         self.account = account
         self.workspace = workspace
         self.jarvis = jarvis

@@ -46,6 +46,7 @@ public enum AppGroup {
     /// when the binary is not signed with the App Group entitlement (e.g. dev/test builds).
     /// Can be overridden via the VANI_APPLY_STORE_DIR environment variable.
     public static func storeDirectory() throws -> URL {
+        if let demo = DemoMode.root { return demo.store }
         if let env = ProcessInfo.processInfo.environment["VANI_APPLY_STORE_DIR"], !env.isEmpty {
             return URL(fileURLWithPath: env, isDirectory: true)
         }

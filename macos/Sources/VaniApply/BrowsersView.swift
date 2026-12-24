@@ -16,6 +16,7 @@ struct BrowsersView: View {
                     case .none: Text(model.safariStateError ?? "Unknown").foregroundStyle(.secondary)
                     }
                 }
+                .demoAnchor("browsers.safari")
                 HStack {
                     Button("Open Safari Extension Settings") { model.openSafariSettings() }
                     Button("Refresh") { model.refreshSafari() }
@@ -28,6 +29,7 @@ struct BrowsersView: View {
                 if ChromeConnector.isSupported {
                     ForEach(ChromeConnector.Browser.allCases, id: \.self) { b in
                         ChromeRow(browser: b, status: model.chromeStatus[b] ?? .notConnected)
+                            .demoAnchor(b == .chrome ? "browsers.chrome" : "")
                     }
                     LabeledContent("Extension ID") {
                         HStack {
@@ -47,11 +49,12 @@ struct BrowsersView: View {
                             get: { model.allowUnpackedChromeExtension },
                             set: { model.allowUnpackedChromeExtension = $0 }
                         ))
+                        .demoAnchor("browsers.chrome.allow_unpacked")
                     }
                     Text("1. In chrome://extensions turn on Developer mode, choose Load unpacked and pick the extension folder. 2. Check that the ID Chrome shows matches the one above. 3. Click Connect. Connecting writes one file, \(ChromeConnector.hostName).json, in Chrome's NativeMessagingHosts folder; Disconnect removes it. Until then the extension keeps answers inside Chrome. With a different ID above (a copy installed another way), the toggle also lets the unpacked build connect; reconnect after changing it.")
                         .font(.caption).foregroundStyle(.secondary)
                     HStack {
-                        Button("Show Extension Folder") { NSWorkspace.shared.activateFileViewerSelecting([model.chromeExtensionFolder]) }
+                        Button("Show Extension Folder") { External.reveal([model.chromeExtensionFolder]) }
                             .disabled(!FileManager.default.fileExists(atPath: model.chromeExtensionFolder.path))
                         Button("Refresh") { model.refreshChrome() }
                     }
@@ -67,6 +70,7 @@ struct BrowsersView: View {
         }
         .formStyle(.grouped)
         .onAppear { idDraft = model.extensionID; model.refreshChrome(); model.refreshSafari() }
+        .onChange(of: model.extensionID) { idDraft = model.extensionID }
         .navigationTitle("Browsers")
     }
 }

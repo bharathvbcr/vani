@@ -19,14 +19,11 @@ struct ResumeSection: View {
     /// This posting's state; another posting's is not shown here.
     private var phase: ResumeStudioModel.Phase { resume.phase.key == job.key ? resume.phase : .idle }
     /// What this app knows of the job's resumes: unknown (loading, or `jobs show` failed) is never drawn as "no resume".
-    private var known: ResumeKnowledge {
-        ResumeKnowledge.of(detail: jobs.detail?.key == job.key ? jobs.detail : nil, job: job,
-                           detailFailed: jobs.selection == job.key && jobs.detailError != nil)
-    }
+    private var known: ResumeKnowledge { jobs.resumeKnowledge(of: job) }
 
     private var summary: ResumeSummary? { known.summary }
 
-    private var card: ResumeCard { ResumeCardPresentation.card(for: summary) }
+    private var card: ResumeCard { jobs.resumeCard(for: job) }
     private var workingOnThis: Bool {
         switch phase {
         case .estimating, .confirming, .building, .revalidating, .using: true
@@ -63,6 +60,7 @@ struct ResumeSection: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Tailored resume")
             .accessibilityIdentifier("resume.card")
+            .demoSurface("jobs.cover.delete", isPresented: $confirmDeleteLetter)
             .confirmationDialog("Delete stored cover letter?", isPresented: $confirmDeleteLetter, titleVisibility: .visible) {
                 Button("Delete letter", role: .destructive) { jobs.cover.delete(job) }
                 Button("Cancel", role: .cancel) {}
@@ -123,11 +121,10 @@ struct ResumeSection: View {
     // MARK: Actions
 
     private var actionRow: some View {
-        let blocked = resume.blockedReason(for: job)
         let unreadable: Bool = { if case .unreadable = card.kind { true } else { false } }()
         // The unreadable card already says why; the button's tooltip repeats it.
-        let reason = unreadable ? "This job's saved resumes could not be read, so a build is refused until that is fixed." : blocked
-        let shownReason = unreadable ? nil : blocked
+        let reason = jobs.resumeBuildBlocker(for: job)
+        let shownReason = unreadable ? nil : reason
         return VStack(alignment: .leading, spacing: 6) {
             WrapLayout(spacing: 8) {
                 Button { jobs.startResume(job) } label: {
@@ -217,11 +214,44 @@ struct ResumeSection: View {
             previewing = false
             switch result {
             case let .success(url):
-                if !NSWorkspace.shared.open(url) { previewError = "Preview did not open the resume." }
+                if !External.open(url) { previewError = "Preview did not open the resume." }
             case let .failure(error):
                 previewError = error.message
             }
         }
+    }
+}
+
+/// What the "Tailored resume" card reads and allows, shared with what drives it from outside the view.
+extension JobsModel {
+    func resumeKnowledge(of job: Job) -> ResumeKnowledge {
+        ResumeKnowledge.of(detail: detail?.key == job.key ? detail : nil, job: job,
+                           detailFailed: selection == job.key && detailError != nil)
+    }
+
+    func resumeCard(for job: Job) -> ResumeCard { ResumeCardPresentation.card(for: resumeKnowledge(of: job).summary) }
+
+    /// Why the card offers no button at all for `job`; nil when its row of buttons is shown.
+    func resumeCardHidden(for job: Job) -> String? {
+        guard resume.isAvailable else { return "Tailored resumes are not offered here." }
+        if resume.phase.key == job.key {
+            switch resume.phase {
+            case .estimating, .confirming, .building, .revalidating, .using: return "A resume step is running for this job."
+            default: break
+            }
+        }
+        return switch resumeKnowledge(of: job) {
+        case .known: nil
+        case .loading: "This job's resumes are still being checked."
+        case .failed: "This job's details could not be read."
+        }
+    }
+
+    /// Why the card's Build button is missing or greyed out; nil when it can be pressed.
+    func resumeBuildBlocker(for job: Job) -> String? {
+        if let why = resumeCardHidden(for: job) { return why }
+        if case .unreadable = resumeCard(for: job).kind { return "This job's saved resumes could not be read, so a build is refused until that is fixed." }
+        return resume.blockedReason(for: job)
     }
 }
 

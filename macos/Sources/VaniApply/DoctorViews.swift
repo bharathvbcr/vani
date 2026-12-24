@@ -39,6 +39,10 @@ struct DoctorSection: View {
                 DoctorConfirmSheet(plan: plan)
             }
         }
+        // Only once there is a report: the sheet would otherwise open empty.
+        .demoSurface("pipeline.doctor.report", item: Binding(get: { showingReport ? true : nil }, set: { showingReport = $0 != nil })) {
+            doctor.report == nil ? nil : true
+        }
         .sheet(isPresented: $showingReport) {
             if let shown = doctor.report {
                 DoctorReportSheet(report: shown.report, path: shown.path)
@@ -51,7 +55,7 @@ struct DoctorSection: View {
         case .idle, .confirming:
             HStack {
                 Button("Check the Pipeline…") { doctor.estimate() }
-                    .disabled(!doctor.isAvailable || doctor.isBusy)
+                    .disabled(doctor.estimateBlockedReason != nil)
                     .help("Price a review first; nothing is sent until you confirm a budget")
                     .accessibilityIdentifier("pipeline.doctor.check")
                 Spacer()
@@ -84,6 +88,19 @@ struct DoctorSection: View {
         case .stopped:
             DoctorNote(tone: .watch, title: "Review stopped",
                        message: "A request already sent was paid for; Spend today shows what was. Any report it wrote is shown below.") { doctor.dismiss() }
+        }
+    }
+}
+
+extension DoctorModel {
+    /// Why no review can be priced now; nil when "Check the Pipeline…" (or "Price Again") is there to press.
+    var estimateBlockedReason: String? {
+        if !isAvailable { return "There is no vani to ask." }
+        if isBusy { return "A review is already being priced or run." }
+        switch phase {
+        case .finished, .stopped: return "Dismiss the last review's result first."
+        case let .failed(f) where !(f.wantsNewEstimate || f.stage == .estimate): return "Dismiss the last review's result first."
+        default: return nil
         }
     }
 }
@@ -136,8 +153,8 @@ private struct DoctorHeadline: View {
                 Button("Show Report…", action: show).accessibilityIdentifier("pipeline.doctor.show")
                 if let path {
                     Menu {
-                        Button("Open as Markdown") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)]) }
+                        Button("Open as Markdown") { External.open(URL(fileURLWithPath: path)) }
+                        Button("Show in Finder") { External.reveal([URL(fileURLWithPath: path)]) }
                     } label: { Image(systemName: "ellipsis.circle") }
                         .menuStyle(.borderlessButton).fixedSize()
                         .accessibilityLabel("More report actions")
@@ -238,7 +255,7 @@ struct DoctorReportSheet: View {
             DoctorReportBody(report: report)
         } footerLeading: {
             if let path {
-                Button("Open as Markdown") { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                Button("Open as Markdown") { External.open(URL(fileURLWithPath: path)) }
             }
         }
     }

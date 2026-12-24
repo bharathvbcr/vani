@@ -17,8 +17,8 @@ public struct UserFacingError: Equatable, Sendable {
         canRetry: Bool = false,
         recoveryHint: String? = nil
     ) {
-        self.message = message
-        self.technicalDetail = Self.sanitizeDetail(technicalDetail)
+        self.message = DemoMode.shown(message)
+        self.technicalDetail = Self.sanitizeDetail(technicalDetail.map { DemoMode.shown($0) })
         self.canRetry = canRetry
         self.recoveryHint = recoveryHint.flatMap { hint in
             let trimmed = hint.trimmingCharacters(in: .whitespacesAndNewlines)

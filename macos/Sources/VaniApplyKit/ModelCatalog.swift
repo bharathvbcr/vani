@@ -64,7 +64,9 @@ public struct ModelCatalogClient: Sendable {
         var environment = VaniProcess.environment(configPath: configPath, stateDir: stateDir)
         environment["VANI_NO_KEYCHAIN"] = "1" // this app is the one Keychain reader for a vani it starts
         var program = vaniBinary, argv = arguments
-        if provider.usesAnthropicAccount {
+        if DemoMode.root != nil {
+            // The shim answers from its own list; no account and no key are looked up.
+        } else if provider.usesAnthropicAccount {
             guard let launcher else {
                 throw BankError("Listing Claude models needs anthropic-account, which is not installed. You can still type a model ID.")
             }

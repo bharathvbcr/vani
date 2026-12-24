@@ -96,11 +96,8 @@ final class CoverLetterModel {
             case .success(nil):
                 updateStatus("No stored cover letter to export for this job.")
             case let .success(letter?):
-                let panel = NSSavePanel()
                 if let pdf = letter.pdf {
-                    panel.allowedContentTypes = [.pdf]
-                    panel.nameFieldStringValue = letter.entry.name
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    guard let url = External.saveURL(name: letter.entry.name, types: [.pdf]) else { return }
                     do {
                         try pdf.write(to: url, options: .atomic)
                         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -109,9 +106,7 @@ final class CoverLetterModel {
                         updateStatus(BoundedText.sentence(error.localizedDescription))
                     }
                 } else {
-                    panel.allowedContentTypes = [.plainText]
-                    panel.nameFieldStringValue = "Cover_Letter.txt"
-                    guard panel.runModal() == .OK, let url = panel.url else { return }
+                    guard let url = External.saveURL(name: "Cover_Letter.txt", types: [.plainText]) else { return }
                     do {
                         try Data(letter.body.utf8).write(to: url, options: .atomic)
                         try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

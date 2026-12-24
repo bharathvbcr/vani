@@ -5,7 +5,7 @@ ATS boards, filters them without spending tokens, ranks them with DevPrism's det
 tools, and writes a daily digest. Manvi (imported as a library) is the LLM orchestrator for
 Claude; the decision model is Google's `google/gemini-decision-2` over OpenRouter (Liquid `liquid/d1.3-ultra` until 2026-12-16); embeddings run through
 Tessl (`-tags tessl`). `docs/RUNTIME.md` maps each entry point to its config, state and keys. First-time setup is
-`docs/SETUP.md`. Historical design plan: `docs/PLAN.md`; current ranking work and follow-ups are in `docs/RANKING_PLAN.md` and `docs/FOLLOWUPS.md`.
+`docs/SETUP.md`. Demo videos and screenshots (a separate app on invented data): `scripts/demo.sh`, `docs/DEMO.md`; a new pane or sheet needs a demo id. Historical design plan: `docs/PLAN.md`; current ranking work and follow-ups are in `docs/RANKING_PLAN.md` and `docs/FOLLOWUPS.md`.
 
 ## Build
 

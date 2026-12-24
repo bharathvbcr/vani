@@ -9,6 +9,12 @@ were ported with notice. Source files do not carry an upstream copyright header.
 
 ### Added
 
+- **Demo studio: an agent can drive the Mac app and record demo videos** (2026-12-23). A separate
+  `Vani Apply Demo.app` (`macos/scripts/demo-bundle.sh`) runs only on a private root of invented data;
+  `vani-demo` (`cmd/vani-demo`) seeds it, stands in for `vani` with scripted paid and network answers, and
+  plays scenarios and catalog tours over a local socket while the app records itself. `scripts/demo.sh`
+  builds what is stale and forwards to it. A take that is blank, short or lost over 10% of its frames never takes
+  the name of a good one, and no path on screen shows the owner's name. docs/DEMO.md; agent skill `skills/vani-demo`.
 - **Models and providers are set in Settings, with no rebuild** (2026-12-21, the owner's request).
   Any model id is accepted for the decision model, the draft and triage models and every workflow;
   Browse lists what a provider serves now (`vani config models --catalog P`); a provider needs a name,

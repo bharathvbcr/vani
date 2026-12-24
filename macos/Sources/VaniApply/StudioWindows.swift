@@ -21,6 +21,9 @@ final class StudioWindows {
 
     func forget(key: String) { editors[key] = nil }
 
+    /// The editors whose windows are open, in a stable order.
+    var openEditors: [ResumeStudioEditor] { editors.values.compactMap(\.editor).sorted { $0.key < $1.key } }
+
     /// The jobs whose Studio windows hold unsaved edits, in a stable order.
     var dirtyJobs: [String] {
         editors.values.compactMap(\.editor).filter(\.isDirty)

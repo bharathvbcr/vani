@@ -169,6 +169,7 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
         let validUser = try CredentialValidation.username(username)
         let validPass = try CredentialValidation.password(password)
 
+        try Self.refuseInDemo()
         let deleteStatus = SecItemDelete(baseQuery(for: parsed) as CFDictionary)
         if deleteStatus != errSecSuccess && deleteStatus != errSecItemNotFound {
             throw CredentialStoreError(code: "keychain", message: Self.errorMessage(action: "replace", status: deleteStatus))
@@ -182,6 +183,7 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
 
     public func get(origin: String) throws -> StoredCredential? {
         let parsed = try CredentialValidation.origin(origin)
+        try Self.refuseInDemo()
         var query = baseQuery(for: parsed)
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         query[kSecReturnAttributes as String] = true
@@ -209,7 +211,13 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
         try listSummaries().map(\.origin)
     }
 
+    /// A demo has no logins and asks the Keychain nothing.
+    private static func refuseInDemo() throws {
+        if DemoMode.root != nil { throw CredentialStoreError(code: "keychain", message: "a demo does not use the Keychain") }
+    }
+
     public func listSummaries() throws -> [CredentialSummary] {
+        try Self.refuseInDemo()
         var result: CFTypeRef?
         let status = SecItemCopyMatching(listQuery() as CFDictionary, &result)
         if status == errSecItemNotFound {
@@ -240,6 +248,7 @@ public struct KeychainCredentialStore: CredentialStoring, Sendable {
 
     public func delete(origin: String) throws -> Bool {
         let parsed = try CredentialValidation.origin(origin)
+        try Self.refuseInDemo()
         let status = SecItemDelete(baseQuery(for: parsed) as CFDictionary)
         if status == errSecItemNotFound {
             return false

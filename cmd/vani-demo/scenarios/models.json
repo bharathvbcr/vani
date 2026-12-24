@@ -1,0 +1,32 @@
+{
+  "name": "models",
+  "title": "Models",
+  "description": "Choose decision and language models and providers.",
+  "labs": false,
+  "window": {"width": 1280, "height": 820},
+  "appearance": "light",
+  "steps": [
+    {"op": "dismiss"},
+    {"op": "show", "args": {"surface": "settings"}},
+    {"op": "wait", "args": {"until": "loaded", "timeout_ms": 30000}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "show", "args": {"surface": "settings.models"}},
+    {"op": "spotlight", "args": {"anchor": "settings.models"}},
+    {"op": "caption", "args": {"text": "Decision and language models, with prices"}, "hold_ms": 4900},
+    {"op": "clear"},
+    {"op": "set", "args": {"control": "settings.models.workflows_shown", "value": true}},
+    {"op": "caption", "args": {"text": "Each workflow can use its own model"}, "hold_ms": 4500},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "settings.models.catalog"}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "caption", "args": {"text": "Search a provider's model list"}, "hold_ms": 4200},
+    {"op": "clear"},
+    {"op": "dismiss", "args": {"surface": "settings.models.catalog"}},
+    {"op": "show", "args": {"surface": "settings.models.provider"}},
+    {"op": "caption", "args": {"text": "Add your own provider"}, "hold_ms": 3700},
+    {"op": "clear"},
+    {"op": "dismiss", "args": {"surface": "settings.models.provider"}},
+    {"op": "set", "args": {"control": "settings.models.workflows_shown", "value": false}},
+    {"op": "clear", "hold_ms": 500}
+  ]
+}

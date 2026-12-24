@@ -64,6 +64,12 @@ struct ModelSettingsSection: View {
         .onChange(of: edits) { _, now in
             if now?.selection != nil { savedNotice = false }
         }
+        .demoSurface("settings.models.catalog", item: sheetBinding { if case .catalog = $0 { true } else { false } }) {
+            edits?.activeLLM.map { .catalog($0, .draft) }
+        }
+        .demoSurface("settings.models.provider", item: sheetBinding { if case .provider = $0 { true } else { false } }) {
+            choices == nil ? nil : .provider(ProviderDraft())
+        }
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case let .catalog(provider, slot):
@@ -72,6 +78,11 @@ struct ModelSettingsSection: View {
                 ProviderEditorSheet(draft, existing: providerIDs, save: saveProvider)
             }
         }
+    }
+
+    /// The sheet shown, only while it is of one kind: the two kinds are two demo surfaces.
+    private func sheetBinding(_ isKind: @escaping (Sheet) -> Bool) -> Binding<Sheet?> {
+        Binding(get: { sheet.flatMap { isKind($0) ? $0 : nil } }, set: { sheet = $0 })
     }
 
     // MARK: sections
@@ -83,7 +94,13 @@ struct ModelSettingsSection: View {
                 set: { edits.wrappedValue.chooseDecisionProvider($0) })) {
                 ForEach(c.decision.choices) { Text($0.label).tag($0.id) }
             }
+            .demoAnchor("settings.models")
+            .demoChoice("settings.models.decision_provider", Binding(
+                get: { edits.wrappedValue.decisionProvider },
+                set: { edits.wrappedValue.chooseDecisionProvider($0) }),
+                options: c.decision.choices.map { ($0.id, $0.id) })
             ModelIDField(title: "Model ID", id: edits.decisionModel)
+                .demoText("settings.models.decision_model", edits.decisionModel)
         } header: {
             Text("Decision model")
         } footer: {
@@ -100,16 +117,26 @@ struct ModelSettingsSection: View {
                 if c.llm.provider.isEmpty { Text("Not set").tag("") }
                 ForEach(c.llm.choices) { Text($0.label).tag($0.id) }
             }
+            .demoChoice("settings.models.llm_provider", Binding(
+                get: { edits.wrappedValue.llmProvider },
+                set: { edits.wrappedValue.chooseLLMProvider($0) }),
+                options: c.llm.choices.map { ($0.id, $0.id) })
+            .demoChoice("settings.models.workflow_provider", workflowProvider(edits, c.workflows.first(where: \.primary)?.workflow),
+                        options: [("default", "")] + (c.workflows.first(where: \.primary)?.choices ?? []).map { ($0.provider, $0.provider) })
             if let provider {
                 ModelIDField(title: "Draft model ID", id: edits.draftModel, known: provider.models,
                              browse: { sheet = .catalog(provider, .draft) })
+                    .demoText("settings.models.draft_model", edits.draftModel)
                 ModelIDField(title: "Triage model ID", id: edits.triageModel, known: provider.models,
                              browse: { sheet = .catalog(provider, .triage) })
+                    .demoText("settings.models.triage_model", edits.triageModel)
                 LabeledContent("Price per 1M tokens") {
                     HStack(spacing: 6) {
                         priceField("Input price", text: edits.inputPrice, saved: price(edits.wrappedValue, provider, \.inputNanoUSD))
+                            .demoNumber("settings.models.input_price", dollars(edits.inputPrice))
                         Text("in")
                         priceField("Output price", text: edits.outputPrice, saved: price(edits.wrappedValue, provider, \.outputNanoUSD))
+                            .demoNumber("settings.models.output_price", dollars(edits.outputPrice))
                         Text("out")
                     }
                 }
@@ -120,6 +147,18 @@ struct ModelSettingsSection: View {
         } footer: {
             caption("Writes drafts, and re-reads postings the decision model was unsure about with the triage model.")
         }
+    }
+
+    /// The route of the first workflow listed, which is the row a demo sets.
+    private func workflowProvider(_ edits: Binding<ModelSettingsDraft>, _ workflow: String?) -> Binding<String> {
+        Binding(get: { workflow.map { edits.wrappedValue.workflow($0).provider } ?? "" },
+                set: { if let workflow { edits.wrappedValue.chooseWorkflowProvider($0, for: workflow) } })
+    }
+
+    /// A price field's text as the number a demo sets.
+    private func dollars(_ text: Binding<String>) -> Binding<Double> {
+        Binding(get: { Double(text.wrappedValue) ?? 0 },
+                set: { text.wrappedValue = $0 == $0.rounded() ? String(Int($0)) : String($0) })
     }
 
     private func priceField(_ label: String, text: Binding<String>, saved: Int64) -> some View {
@@ -145,6 +184,7 @@ struct ModelSettingsSection: View {
                 DisclosureGroup("Other workflows", isExpanded: $showAllWorkflows) {
                     ForEach(others) { workflowRow($0, c, edits) }
                 }
+                .demoToggle("settings.models.workflows_shown", $showAllWorkflows)
             }
         } header: {
             Text("Models per workflow")
@@ -184,6 +224,7 @@ struct ModelSettingsSection: View {
                 Spacer()
                 Button("Reload", action: load).disabled(busy)
                 Button("Save models", action: save).disabled(busy || edits.selection == nil)
+                    .demoAction("settings.models.save", enabled: !busy && edits.selection != nil, save)
             }
             if let problem {
                 InlineErrorBanner(error: problem, onRetry: problem.canRetry ? retryAction : nil, onDismiss: clearProblem)

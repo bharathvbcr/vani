@@ -132,6 +132,8 @@ final class AppModel {
         refreshChrome()
         refreshSafari()
         agentLeftAlone = !autoRegisterAgent
+        // Shown as a set up Mac shows it; a demo asks ServiceManagement nothing (every call below is behind agentLeftAlone).
+        if DemoMode.root != nil { agentLeftAlone = true; agentStatus = .enabled; scheduleCopy = .ready }
         if autoRegisterAgent {
             registerAgent()
         }
@@ -163,8 +165,9 @@ final class AppModel {
         return size
     }
 
-    var hostBinary: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/vani-apply-host") }
-    var vaniBinary: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/vani") }
+    /// A demo bundle has no host in it. Its Chrome file, in the demo's own home, names the demo's vani, which is there.
+    var hostBinary: URL { DemoMode.root?.vani ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/vani-apply-host") }
+    var vaniBinary: URL { DemoMode.root?.vani ?? Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/vani") }
 
     /// `vani jobs` for the Jobs tab, with the same Vani config and state folder as drafting.
     /// It reads no key: listing and marking spend nothing. Its views go to the app's one
@@ -254,6 +257,7 @@ final class AppModel {
     /// one per user, and the last copy to register owns it): it would run that
     /// copy's `vani` for both browsers. `repair` forces it (Settings > Register again).
     func registerAgent(repair: Bool = false) {
+        guard External.mayPresent("register agent") else { return }
         guard !agentLeftAlone else {
             notice = "This copy of Vani Apply was launched with \(AgentLaunch.argument) YES, so it leaves the login agent alone. Relaunch it without that argument to register the agent here."
             return
@@ -295,11 +299,12 @@ final class AppModel {
     }
 
     func openLoginItems() {
+        guard External.mayPresent("Login Items") else { return }
         SMAppService.openSystemSettingsLoginItems()
     }
 
     var agentSummary: String {
-        if agentLeftAlone {
+        if agentLeftAlone, DemoMode.root == nil {
             return "Left alone on purpose: this copy was launched with \(AgentLaunch.argument) YES, so Safari and Chrome use whichever copy of Vani Apply registered the agent."
         }
         switch agentStatus {
@@ -365,10 +370,19 @@ final class AppModel {
         }
     }
 
+    /// The schedule switch as the Pipeline pane shows it. A demo's is an ordinary one that nothing stands behind: its
+    /// agent is left alone like a second copy's, but saying so would film a fault, and the daemon follows the switch.
+    func scheduleToggle(daemon: PipelineStatus.Daemon?, demo: Bool = DemoMode.root != nil) -> ScheduleToggle {
+        ScheduleToggle.make(registration: scheduleStatus, error: scheduleError,
+                            daemon: demo ? .init(running: scheduleStatus == .enabled) : daemon,
+                            leftAlone: agentLeftAlone && !demo, copy: scheduleCopy)
+    }
+
     /// Registers (macOS may then wait for approval in Login Items) or unregisters the schedule
     /// agent. Unregistering stops the helper, which ends the daemon first. `repair` registers
     /// again from scratch: a replaced app bundle leaves launchd's copy of the job stale.
-    func setScheduleEnabled(_ on: Bool, repair: Bool = false) {
+    func setScheduleEnabled(_ on: Bool, repair: Bool = false, demo: Bool = DemoMode.root != nil) {
+        if demo { scheduleStatus = on ? .enabled : .notRegistered; return }
         guard !agentLeftAlone, !scheduleBusy else { return }
         scheduleBusy = true
         scheduleError = nil
@@ -455,7 +469,7 @@ final class AppModel {
         }
     }
 
-    func openScheduleLoginItems() { SMAppService.openSystemSettingsLoginItems() }
+    func openScheduleLoginItems() { if External.mayPresent("Login Items") { SMAppService.openSystemSettingsLoginItems() } }
 
     // MARK: - Drafting
 
@@ -515,7 +529,8 @@ final class AppModel {
     /// --json` off the main thread, or why there are none (the launcher not
     /// installed, no ~/.anthropic-accounts yet). Reads no secret.
     func anthropicAccounts() async -> (names: [String], problem: String?) {
-        await BlockingWork.value { () -> (names: [String], problem: String?) in
+        if DemoMode.root != nil { return (["demo"], nil) }
+        return await BlockingWork.value { () -> (names: [String], problem: String?) in
             guard let launcher = AnthropicAccount.locate() else {
                 return ([], "anthropic-account is not installed in ~/.local/bin or /opt/homebrew/bin.")
             }
@@ -1202,6 +1217,7 @@ final class AppModel {
     }
 
     func refreshSafari() {
+        if DemoMode.root != nil { safariEnabled = true; return }
         Self.safariState(Self.safariExtensionID) { [weak self] enabled, message in
             self?.safariEnabled = enabled
             self?.safariStateError = message
@@ -1209,6 +1225,7 @@ final class AppModel {
     }
 
     func openSafariSettings() {
+        guard External.mayPresent("Safari settings") else { return }
         Self.showSafariSettings(Self.safariExtensionID) { [weak self] message in
             self?.actionError = "Safari: \(message)"
         }

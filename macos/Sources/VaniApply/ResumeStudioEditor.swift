@@ -414,6 +414,14 @@ final class ResumeStudioEditor {
         await reload(version: version, check: false)
     }
 
+    /// Why "Reset to base" is greyed out.
+    var resetBlockedReason: String? {
+        if pool?.base == nil { return "Your base selection is not known: the knowledge base could not be checked." }
+        return isFitting ? "A fit is running." : nil
+    }
+
+    var refreshBlockedReason: String? { step == nil ? nil : "A step of this window is running." }
+
     /// Start over from the owner's base selection (the pool's `base`).
     func requestReset() async {
         guard !isFitting else { return }
@@ -771,6 +779,20 @@ extension ResumeStudioEditor {
 
     /// Why the form cannot be sent yet, in sentences (the instruction's length, every section locked).
     var redraftProblems: [String] { redraftTargets.map { redraftForm.problems($0) } ?? [] }
+
+    /// Why "Estimate cost…" is greyed out.
+    var redraftAskBlockedReason: String? {
+        let phase = resume.phase.key == key ? resume.phase : .idle
+        if case .estimating = phase { return "Asking already." }
+        if resume.confirmingInStudio(key) != nil { return "The cost is already shown." }
+        // The editor's own estimate step makes `redraftBlockedReason` say another step is running: that is this one.
+        let ourOwnStep = switch phase {
+        case .estimating, .confirming, .failed: true
+        default: false
+        }
+        if let r = redraftBlockedReason, !ourOwnStep { return r }
+        return redraftProblems.first
+    }
 
     func openRedraft() {
         guard redraftBlockedReason == nil, let targets = redraftTargets else { return }
