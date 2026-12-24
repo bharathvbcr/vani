@@ -25,6 +25,7 @@ public final class NotifierLock {
     @discardableResult
     public func hold(stateDir: String, at now: Date = Date()) -> String? {
         guard !stateDir.isEmpty else { return "vani reported no state folder" }
+        guard DemoMode.root == nil else { return "a demo announces no runs" }
         let target = URL(fileURLWithPath: stateDir, isDirectory: true).appendingPathComponent(Self.relativePath).path
         if fd >= 0, path == target { return nil }
         release()

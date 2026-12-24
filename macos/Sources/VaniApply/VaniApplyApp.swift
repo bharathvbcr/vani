@@ -3,7 +3,16 @@ import SwiftUI
 import UniformTypeIdentifiers
 import VaniApplyKit
 
+/// The process entry point: a demo bundle without a usable demo root ends here, before any store is opened.
 @main
+enum VaniApplyMain {
+    static func main() {
+        DemoMode.exitIfRefused()
+        DemoMode.startFresh()
+        VaniApplyApp.main()
+    }
+}
+
 struct VaniApplyApp: App {
     // The delegate owns the models, so a notification click and the pipeline
     // poll reach them whether or not the window is open (Notifications.swift).
@@ -26,9 +35,9 @@ struct VaniApplyApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .help) {
-                Button("Support Guide") { NSWorkspace.shared.open(SupportLinks.supportGuide) }
-                Button("Report a Bug…") { NSWorkspace.shared.open(SupportLinks.reportBug) }
-                Button("Security Policy") { NSWorkspace.shared.open(SupportLinks.securityPolicy) }
+                Button("Support Guide") { External.open(SupportLinks.supportGuide) }
+                Button("Report a Bug…") { External.open(SupportLinks.reportBug) }
+                Button("Security Policy") { External.open(SupportLinks.securityPolicy) }
                 Divider()
                 Button("Save Diagnostic Bundle…") {
                     saveDiagnosticBundle(model: delegate.model)
@@ -63,10 +72,7 @@ func saveDiagnosticBundle(
     onStart: (@MainActor () -> Void)? = nil,
     onFinish: (@MainActor () -> Void)? = nil
 ) {
-    let panel = NSSavePanel()
-    panel.allowedContentTypes = [.json]
-    panel.nameFieldStringValue = "vani-support-bundle.json"
-    guard panel.runModal() == .OK, let url = panel.url else { return }
+    guard let url = External.saveURL(name: "vani-support-bundle.json", types: [.json]) else { return }
     let client = model.pipelineClient
     let outPath = url.path
     onStart?()
@@ -81,7 +87,7 @@ func saveDiagnosticBundle(
             } else {
                 model.notice = "Saved diagnostic bundle to \(url.lastPathComponent) (\(reply.bytes) bytes). \(warnings.joined(separator: " "))"
             }
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            External.reveal([url])
         case let .failure(err):
             model.actionError = "Could not save diagnostic bundle: \(err)"
         }
@@ -141,6 +147,7 @@ struct ContentView: View {
                 }
                 .tag(s)
             }
+            .demoAnchor("app.sidebar")
             .navigationSplitViewColumnWidth(min: 160, ideal: 180)
         } detail: {
             VStack(spacing: 0) {
@@ -148,14 +155,14 @@ struct ContentView: View {
                     StoreErrorBanner(message: failure.message, detail: failure.technicalDetail)
                 }
                 switch model.pane ?? .home {
-                case .home: HomeView(section: $model.pane)
-                case .jobs: JobsView()
-                case .audit: AuditView()
-                case .pipeline: PipelineView()
-                case .answers: AnswersView()
-                case .activity: ActivityView()
-                case .browsers: BrowsersView()
-                case .settings: SettingsView()
+                case .home: HomeView(section: $model.pane).demoSurface("home").demoRegion("home.content")
+                case .jobs: JobsView().demoSurface("jobs")
+                case .audit: AuditView().demoSurface("audit").demoRegion("audit.content")
+                case .pipeline: PipelineView().demoSurface("pipeline").demoRegion("pipeline.content")
+                case .answers: AnswersView().demoSurface("answers").demoRegion("answers.content")
+                case .activity: ActivityView().demoSurface("activity").demoRegion("activity.content")
+                case .browsers: BrowsersView().demoSurface("browsers").demoRegion("browsers.content")
+                case .settings: SettingsView().demoSurface("settings").demoRegion("settings.content")
                 }
             }
             // Every pane fills the column from the top. Without this a pane with
@@ -167,6 +174,7 @@ struct ContentView: View {
         .sheet(isPresented: $model.showOnboardingWizard) {
             OnboardingWizardSheet()
         }
+        .demoLinks()
     }
 }
 

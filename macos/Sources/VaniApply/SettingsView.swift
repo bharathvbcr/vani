@@ -50,6 +50,7 @@ struct SettingsView: View {
                     set: { on in Task { await model.setCaptureSelfId(on) } }
                 ))
                 .disabled(model.storeError != nil)
+                .demoAnchor("settings.self_id")
                 Text("Gender, race and ethnicity, veteran, disability and orientation questions. Off by default; shown masked in the list.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -75,10 +76,13 @@ struct SettingsView: View {
                         .onSubmit(addHost)
                     Button("Add", action: addHost).disabled(newHost.isEmpty || model.storeError != nil)
                 }
+                .demoAnchor("settings.sites")
+                .demoText("settings.sites.host", $newHost)
             }
 
             Section("Vani (Jobs and drafting)") {
                 PathRow(label: "Vani config", path: $draftConfig, bookmark: $draftConfigBookmark, directory: false)
+                    .demoAnchor("settings.vani")
                 PathRow(label: "Vani state folder", path: $draftState, bookmark: $draftStateBookmark, directory: true)
                 Picker("Anthropic account", selection: $draftAccount) {
                     Text(accounts.first.map { "Default (\($0))" } ?? "Default").tag("")
@@ -96,6 +100,7 @@ struct SettingsView: View {
                             .textFieldStyle(.roundedBorder)
                             .scaledNumericFieldWidth(72)
                             .accessibilityLabel("Freshness half-life, days")
+                            .demoNumber("settings.vani.half_life", $draftHalfLife, in: 1...Double(JobsClient.maxHalfLifeDays))
                         Text("days")
                         Stepper("Freshness half-life", value: $draftHalfLife, in: 1...JobsClient.maxHalfLifeDays, step: 1)
                             .labelsHidden()
@@ -125,6 +130,7 @@ struct SettingsView: View {
                 Text("Boards, your target summary and the identifying terms it is checked against, and a zero-spend test fetch.")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("Open guided setup") { model.openOnboardingWizard() }
+                    .demoAnchor("settings.guided")
             }
 
             ModelSettingsSection(client: model.draftSettings.modelSwitchClient(vaniBinary: model.vaniBinary),
@@ -135,6 +141,8 @@ struct SettingsView: View {
                     .font(.body)
                     .frame(minHeight: 90)
                     .disabled(notesBusy || savedNotes == nil)
+                    .demoAnchor("settings.motivation")
+                    .demoText("settings.motivation.notes", $notes)
                 let byteCount = collapsedBytes(notes)
                 let notesOverLimit = savedNotes.map { byteCount > $0.maxBytes } ?? false
                 HStack {
@@ -201,6 +209,7 @@ struct SettingsView: View {
                     }
                 }
                 .disabled(exclusions.saved == nil)
+                .demoAnchor("settings.exclusions", group: true)
                 HStack {
                     if exclusions.busy {
                         InlineLoadingStatus("Saving…", font: .caption)
@@ -225,7 +234,7 @@ struct SettingsView: View {
             }
 
             Section("Browser suggestions (Vani Apply agent)") {
-                LabeledContent("Agent", value: model.agentSummary)
+                LabeledContent("Agent", value: model.agentSummary).demoAnchor("settings.agent")
                 HStack {
                     Spacer()
                     Button("Register again") { model.registerAgent(repair: true) }
@@ -236,15 +245,17 @@ struct SettingsView: View {
             }
 
             Section("Bank") {
-                LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB")
+                LabeledContent("Answers", value: "\(model.answers.count) · \(model.bankBytes / 1000) KB").demoAnchor("settings.bank")
                 LabeledContent("Revision", value: "\(model.snapshot.rev)")
                 Toggle("Include contact details in JSON export (from Jarvis)", isOn: $includeContactsOnExport)
+                    .demoToggle("settings.bank.include_contacts", $includeContactsOnExport)
                 HStack {
                     Button("Export…", action: export)
+                        .demoAction("settings.bank.export", export)
                     Button("Export All Data…", action: exportAllData)
-                    Button("Import…") { importing = true }.disabled(model.storeError != nil)
+                    Button("Import…") { if External.mayPresent("import bank") { importing = true } }.disabled(model.storeError != nil)
                     if let dir = model.store?.directory {
-                        Button("Show Store in Finder") { NSWorkspace.shared.activateFileViewerSelecting([dir]) }
+                        Button("Show Store in Finder") { External.reveal([dir]) }
                     }
                 }
                 HStack {
@@ -269,9 +280,9 @@ struct SettingsView: View {
 
             Section("Support & Diagnostics") {
                 HStack {
-                    Button("Support Guide") { NSWorkspace.shared.open(SupportLinks.supportGuide) }
-                    Button("Report a Bug…") { NSWorkspace.shared.open(SupportLinks.reportBug) }
-                    Button("Security Policy") { NSWorkspace.shared.open(SupportLinks.securityPolicy) }
+                    Button("Support Guide") { External.open(SupportLinks.supportGuide) }
+                    Button("Report a Bug…") { External.open(SupportLinks.reportBug) }
+                    Button("Security Policy") { External.open(SupportLinks.securityPolicy) }
                     Spacer()
                     Button(savingBundle ? "Saving…" : "Save Diagnostic Bundle…") {
                         saveDiagnosticBundle(
@@ -281,7 +292,15 @@ struct SettingsView: View {
                         )
                     }
                     .disabled(savingBundle)
+                    .demoAction("settings.support.bundle", enabled: !savingBundle) {
+                        saveDiagnosticBundle(
+                            model: model,
+                            onStart: { savingBundle = true },
+                            onFinish: { savingBundle = false }
+                        )
+                    }
                 }
+                .demoAnchor("settings.support")
                 Text("Save Diagnostic Bundle runs `vani support bundle` locally with zero network or model calls. Secrets, home paths, and identifying words are redacted, and if the identifying-words list is missing or has no terms, all free text is withheld. Job-site host and company names are included; answer banks, resumes, cover letters, vault secrets, private notes, and sponsorship readings are excluded.")
                     .font(.caption).foregroundStyle(.secondary)
             }
@@ -290,6 +309,7 @@ struct SettingsView: View {
                 LabeledContent("Privacy Policy") {
                     Link("PRIVACY.md on GitHub", destination: Self.privacyPolicyURL)
                 }
+                .demoAnchor("settings.privacy")
                 LabeledContent("Disclosure version", value: "2026-12-21.1")
                 Text("Saved answers (bank.json), diagnostic fill reports (fill-reports.jsonl) and the activity log (activity.jsonl) stay in this Mac's App Group folder (mode 0600, protected at rest by FileVault). Network traffic comes from the job-listing fetches you configure, from a listing crawl you start in the browser extension, and from AI features you invoke (drafting with your configured LLM provider, decision triage, and Claude Code, Antigravity or Manvi form review). Fill does not submit a form; a page is submitted only when you turn on \u{201C}Allow submit on this page\u{201D} and press Submit this page.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -320,6 +340,7 @@ struct SettingsView: View {
         } message: { pending in
             Text(importConfirmationMessage(pending))
         }
+        .demoSurface("settings.bank.clear", isPresented: $confirmClearBank)
         .confirmationDialog(
             "Clear all \(model.answers.count) saved answer\(model.answers.count == 1 ? "" : "s")?",
             isPresented: $confirmClearBank
@@ -358,10 +379,15 @@ struct SettingsView: View {
         @Binding var bookmark: Data?
         let directory: Bool
 
+        /// The path as it may be shown. Only an edit is written back, never the shortened form of what is there.
+        private var shown: Binding<String> {
+            Binding(get: { DemoMode.shown(path) }, set: { if $0 != DemoMode.shown(path) { path = $0 } })
+        }
+
         var body: some View {
             LabeledContent(label) {
                 HStack {
-                    TextField(label, text: $path, prompt: Text("default"))
+                    TextField(label, text: shown, prompt: Text("default"))
                         .labelsHidden()
                         .font(.body.monospaced())
                         .accessibilityLabel(label)
@@ -369,6 +395,7 @@ struct SettingsView: View {
                             if newValue.isEmpty { bookmark = nil }
                         }
                     Button("Choose…") {
+                        guard External.mayPresent("choose \(directory ? "folder" : "file")") else { return }
                         let panel = NSOpenPanel()
                         panel.canChooseFiles = !directory
                         panel.canChooseDirectories = directory
@@ -554,10 +581,7 @@ struct SettingsView: View {
         let includeContacts = includeContactsOnExport
         Task {
             guard let outcome = await model.exportData(includeContacts: includeContacts) else { return }
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.json]
-            panel.nameFieldStringValue = "vani-answers.json"
-            guard panel.runModal() == .OK, let url = panel.url else { return }
+            guard let url = External.saveURL(name: "vani-answers.json", types: [.json]) else { return }
             do {
                 try outcome.data.write(to: url, options: .atomic)
                 try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
@@ -573,10 +597,7 @@ struct SettingsView: View {
     }
 
     private func exportAllData() {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.gzip]
-        panel.nameFieldStringValue = "vani-backup.tar.gz"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = External.saveURL(name: "vani-backup.tar.gz", types: [.gzip]) else { return }
         Task { await model.exportAllData(to: url) }
     }
 }

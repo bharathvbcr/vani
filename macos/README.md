@@ -374,6 +374,9 @@ swift test --package-path /Users/bharath/Code/apps/Vani/macos     # or scripts/t
 /Users/bharath/Code/apps/Vani/macos/scripts/bundle.sh
 ```
 
+For demo videos and screenshots, `macos/scripts/demo-bundle.sh` builds a separate demo app that runs only on
+invented data; drive it with `scripts/demo.sh` ([docs/DEMO.md](../docs/DEMO.md)).
+
 The Jobs tab UI tests drive a second process (`JobsTabHost`) through the accessibility API. Its windows are
 fully transparent, shadowless and kept out of window cycling and Spaces (`JobsTabInvisibleTests` asserts that,
 without accessibility trust), so nothing is drawn. **It still takes the keyboard:** macOS made the host the

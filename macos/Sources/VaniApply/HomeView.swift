@@ -35,12 +35,14 @@ struct HomeView: View {
                     jobTile(.applied, "Applied", "paperplane.fill", .applied, jobsReading) { $0.applied }
                     answersTile
                 }
+                .demoAnchor("home.tiles")
                 TopRolesCard(jobs: jobs, savingKey: savingKey, save: save, open: open, showNew: { jobs.view = .new }, goJobs: { section = .jobs }, count: Self.topRoleCount)
+                    .demoAnchor("home.top_roles")
                 // Side by side, splitting the width, when there is room; stacked otherwise.
                 ViewThatFits(in: .horizontal) {
-                    HStack(alignment: .top, spacing: 12) { pipelineCard(pipelineReading, now: now); activityCard }
+                    HStack(alignment: .top, spacing: 12) { demoPipelineCard(pipelineReading, now: now); demoActivityCard }
                         .frame(minWidth: 640)
-                    VStack(spacing: 12) { pipelineCard(pipelineReading, now: now); activityCard }
+                    VStack(spacing: 12) { demoPipelineCard(pipelineReading, now: now); demoActivityCard }
                 }
             }
             .paneColumn()
@@ -152,6 +154,12 @@ struct HomeView: View {
         PipelineCard(reading: reading, error: pipeline.error, checkedAt: pipeline.checkedAt, now: now,
                      refresh: { Task { await pipeline.refresh() } }, open: { section = .pipeline })
     }
+
+    private func demoPipelineCard(_ reading: Reading<PipelineStatus>, now: Date) -> some View {
+        pipelineCard(reading, now: now).demoAnchor("home.pipeline")
+    }
+
+    private var demoActivityCard: some View { activityCard.demoAnchor("home.activity") }
 
     private var activityCard: some View {
         ActivityCard(rows: HomeOverview.recentActivity(model.activity, limit: Self.activityCount),

@@ -17,8 +17,12 @@ struct DraftSheet: View {
     @State private var status: String?
     @State private var errorMessage: String?
 
+    /// The Apply kit's copy of the sheet has its own demo ids.
+    private let forJob: Bool
+
     /// Opens with the job's fields filled in (the Apply kit); no arguments opens it empty.
-    init(company: String = "", title: String = "", posting: String = "") {
+    init(company: String = "", title: String = "", posting: String = "", forJob: Bool = false) {
+        self.forJob = forJob
         _company = State(initialValue: company)
         _title = State(initialValue: title)
         _posting = State(initialValue: posting)
@@ -63,7 +67,7 @@ struct DraftSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Button(running ? "Drafting…" : "Draft") { Task { await run() } }
-                    .disabled(running || question.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(!canRun)
                 if running { AccessibleSpinner("Drafting answer") }
                 Spacer()
             }
@@ -82,17 +86,45 @@ struct DraftSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer()
                 Button("Close", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save as Answer") {
-                    errorMessage = nil
-                    let q = question
-                    let text = draft
-                    Task { if await model.saveDraft(question: q, text: text) { dismiss() } }
-                }
+                Button("Save as Answer", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.storeError != nil)
+                    .disabled(!canSave)
             }
         }
         .sheetErrorScope($errorMessage)
+        .background {
+            if DemoRegistry.current != nil { demoMarks }
+        }
+    }
+
+    private var canRun: Bool { !running && !question.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var canSave: Bool { !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && model.storeError == nil }
+
+    @ViewBuilder private var demoMarks: some View {
+        if forJob {
+            Color.clear
+                .demoText("jobs.draft.question", $question)
+                .demoNumber("jobs.draft.words", $words, in: 40...400)
+                .demoText("jobs.draft.text", $draft)
+                .demoAction("jobs.draft.run", enabled: canRun) { Task { await run() } }
+        } else {
+            Color.clear
+                .demoText("answers.draft.question", $question)
+                .demoText("answers.draft.company", $company)
+                .demoText("answers.draft.title", $title)
+                .demoNumber("answers.draft.words", $words, in: 40...400)
+                .demoText("answers.draft.posting", $posting)
+                .demoText("answers.draft.text", $draft)
+                .demoAction("answers.draft.run", enabled: canRun) { Task { await run() } }
+                .demoAction("answers.draft.save", enabled: canSave, save)
+        }
+    }
+
+    private func save() {
+        errorMessage = nil
+        let q = question
+        let text = draft
+        Task { if await model.saveDraft(question: q, text: text) { dismiss() } }
     }
 
     private func run() async {

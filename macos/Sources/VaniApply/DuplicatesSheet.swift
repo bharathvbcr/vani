@@ -78,6 +78,18 @@ struct DuplicatesSheet: View {
                 .keyboardShortcut(.defaultAction)
                 .disabled(chosen.isEmpty || model.storeError != nil)
         }
+        .demoSurface("answers.duplicates.merge", item: Binding(get: { confirming ? true : nil }, set: { confirming = $0 != nil })) {
+            chosen.isEmpty || model.storeError != nil ? nil : true
+        }
+        // A demo drives the first group's two pickers.
+        .demoChoice("answers.duplicates.keep", Binding(
+            get: { clusters.first.map { choice($0).survivor } ?? "" },
+            set: { v in if let c = clusters.first { mutate(c) { $0.survivor = v } } }),
+            options: (clusters.first?.keys ?? []).map { ($0, $0) })
+        .demoChoice("answers.duplicates.answer", Binding(
+            get: { clusters.first.map { choice($0).valueFrom } ?? "" },
+            set: { v in if let c = clusters.first { mutate(c) { $0.valueFrom = v } } }),
+            options: (clusters.first?.valueChoices ?? []).map { ($0.fromKey, $0.fromKey) })
         .confirmationDialog("Merge \(chosen.count) group\(chosen.count == 1 ? "" : "s")?", isPresented: $confirming) {
             Button("Merge", role: .destructive) {
                 mergeError = nil

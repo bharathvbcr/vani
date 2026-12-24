@@ -1,0 +1,32 @@
+{
+  "name": "home-tour",
+  "title": "Home",
+  "description": "What is new, what needs doing and whether the daily run is healthy.",
+  "labs": false,
+  "window": {"width": 1280, "height": 820},
+  "appearance": "light",
+  "steps": [
+    {"op": "dismiss"},
+    {"op": "show", "args": {"surface": "home"}},
+    {"op": "wait", "args": {"until": "loaded", "timeout_ms": 30000}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "caption", "args": {"text": "Home. All data here is invented.", "style": "title"}, "hold_ms": 3000},
+    {"op": "clear"},
+    {"op": "spotlight", "args": {"anchor": "home.tiles"}},
+    {"op": "caption", "args": {"text": "Counts of new, saved and applied roles, and answers"}, "hold_ms": 4100},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "home.top_roles"}},
+    {"op": "spotlight", "args": {"anchor": "home.top_roles"}},
+    {"op": "caption", "args": {"text": "The top new roles, ready to save or open"}, "hold_ms": 3400},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "home.pipeline"}},
+    {"op": "spotlight", "args": {"anchor": "home.pipeline"}},
+    {"op": "caption", "args": {"text": "Whether the daily run is healthy, and when it runs next"}, "hold_ms": 4300},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "home.activity"}},
+    {"op": "spotlight", "args": {"anchor": "home.activity"}},
+    {"op": "caption", "args": {"text": "The latest captures and fills"}, "hold_ms": 2800},
+    {"op": "clear"},
+    {"op": "scroll", "args": {"region": "home.content", "to": "top", "duration_ms": 800}, "hold_ms": 500}
+  ]
+}

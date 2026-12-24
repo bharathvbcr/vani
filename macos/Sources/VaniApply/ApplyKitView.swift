@@ -64,8 +64,10 @@ struct ApplyKitView: View {
         .accessibilityLabel("Apply kit for \(job.shareSubject)")
         .sheet(isPresented: $drafting) {
             let p = ApplyKit.draftPrefill(job, description: description)
-            DraftSheet(company: p.company, title: p.title, posting: p.posting)
+            DraftSheet(company: p.company, title: p.title, posting: p.posting, forJob: true)
         }
+        .demoSurface("jobs.draft", isPresented: $drafting)
+        .demoSurface("jobs.resumes", isPresented: $showingSaved)
         .sheet(isPresented: $showingSaved) {
             SavedResumesSheet(items: listed, opening: opening, error: $openError, open: openListed)
         }
@@ -224,7 +226,7 @@ struct ApplyKitView: View {
             }
         case 3:
             if let link = ApplyKit.distinctApplyLink(job) {
-                Button("Open application page") { NSWorkspace.shared.open(link) }
+                Button("Open application page") { External.open(link) }
                     .controlSize(.small)
                     .help("Open the application form in your browser, then press Fill in the Vani Apply extension")
             } else {
@@ -344,7 +346,7 @@ struct ApplyKitView: View {
             opening = false
             switch result {
             case let .success(url):
-                if !NSWorkspace.shared.open(url) {
+                if !External.open(url) {
                     openError = "Preview did not open the resume"
                     openUserError = UserFacingError(message: "Preview did not open the resume.", canRetry: true)
                 }

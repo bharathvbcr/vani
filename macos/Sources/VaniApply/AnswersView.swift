@@ -50,6 +50,7 @@ struct AnswersView: View {
             TableColumn("Filled") { a in Text("\(a.fills)") }.width(44)
             TableColumn("Updated") { a in Text(a.updatedAt.prefix(10)).foregroundStyle(.secondary) }.width(84)
         }
+        .demoAnchor("answers.list")
         .contextMenu(forSelectionType: String.self) { keys in
             if keys.count == 1, let k = keys.first, let a = model.snapshot.bank.answers[k] {
                 Button("Edit…") { editing = a }
@@ -87,6 +88,11 @@ struct AnswersView: View {
                     .disabled(selection.isEmpty || model.storeError != nil)
             }
         }
+        // Asks about the first answer when none is selected, as the button would once one is.
+        .demoSurface("answers.delete", item: Binding(get: { confirmDelete ? true : nil }, set: { confirmDelete = $0 != nil })) {
+            if selection.isEmpty, let first = rows.first { selection = [first.id] }
+            return selection.isEmpty ? nil : true
+        }
         .confirmationDialog("Delete \(selection.count) answer\(selection.count == 1 ? "" : "s")?", isPresented: $confirmDelete) {
             Button("Delete", role: .destructive) {
                 let keys = selection
@@ -99,9 +105,14 @@ struct AnswersView: View {
             Text("The next form will leave these questions blank until you answer them again.")
         }
         .sheet(item: $editing) { a in AnswerEditor(answer: a) }
+        .demoSurface("answers.edit", item: $editing) { rows.first }
         .sheet(isPresented: $adding) { AddAnswerSheet() }
+        .demoSurface("answers.add", isPresented: $adding)
         .sheet(isPresented: $drafting) { DraftSheet() }
+        .demoSurface("answers.draft", isPresented: $drafting)
         .sheet(isPresented: $deduping) { DuplicatesSheet() }
+        .demoSurface("answers.duplicates", isPresented: $deduping)
+        .demoText("answers.search", $search)
         .navigationTitle("Answers")
     }
 }
@@ -127,7 +138,7 @@ struct AnswerEditor: View {
                     ForEach(answer.labels, id: \.self) { Text($0).foregroundStyle(.secondary) }
                 }
             }
-            if answer.sensitivity == .selfID && !revealed {
+            if hidden {
                 HStack {
                     Text("Self-identification answer hidden.").foregroundStyle(.secondary)
                     Button("Show") { revealed = true }
@@ -149,18 +160,27 @@ struct AnswerEditor: View {
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Save") {
-                    saveError = nil
-                    let key = answer.key
-                    let saving = text
-                    Task { if await model.edit(key: key, text: saving) { dismiss() } }
-                }
+                Button("Save", action: save)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(answer.sensitivity == .selfID && !revealed)
+                    .disabled(hidden)
+                    .demoAction("answers.edit.save", enabled: !hidden, save)
             }
         }
         .sheetErrorScope($saveError)
         .onAppear { text = Editing.text(of: answer) }
+        // A hidden answer is not readable through a demo either.
+        .background {
+            if DemoRegistry.current != nil, !hidden { Color.clear.demoText("answers.edit.text", $text) }
+        }
+    }
+
+    private var hidden: Bool { answer.sensitivity == .selfID && !revealed }
+
+    private func save() {
+        saveError = nil
+        let key = answer.key
+        let saving = text
+        Task { if await model.edit(key: key, text: saving) { dismiss() } }
     }
 
     private var caption: String {
@@ -202,15 +222,18 @@ struct AddAnswerSheet: View {
         ) {
             Form {
                 TextField("Question", text: $question, prompt: Text("as the form asks it, e.g. Notice period"))
+                    .demoText("answers.add.question", $question)
                 Picker("Kind", selection: $kind) {
                     ForEach(Editing.manualKinds, id: \.self) { Text($0.rawValue).tag($0) }
                 }
+                .demoChoice("answers.add.kind", $kind, options: Editing.manualKinds.map { ($0.rawValue, $0) })
             }
             Text(kind.isChoice ? "Choices to pick, one per line (matched to the form's options)" : "Answer")
                 .font(.caption).foregroundStyle(.secondary)
             AccessibleTextEditor(kind.isChoice ? "Choices, one per line" : "Answer", text: $text)
                 .frame(minHeight: 100)
                 .border(.separator)
+                .demoText("answers.add.text", $text)
             switch sensitivity {
             case .secret:
                 Label(EditError.secret.description, systemImage: "lock.fill").foregroundStyle(.problem).font(.callout)
@@ -235,15 +258,20 @@ struct AddAnswerSheet: View {
                 }
             }
         } primaryAction: {
-            Button("Add") {
-                saveError = nil
-                let q = question
-                let k = kind
-                let body = text
-                Task { if await model.add(question: q, kind: k, text: body) { dismiss() } }
-            }
-            .keyboardShortcut(.defaultAction)
-            .disabled(sensitivity == .secret || question.trimmingCharacters(in: .whitespaces).isEmpty)
+            Button("Add", action: save)
+                .keyboardShortcut(.defaultAction)
+                .disabled(!canSave)
+                .demoAction("answers.add.save", enabled: canSave, save)
         }
+    }
+
+    private var canSave: Bool { sensitivity != .secret && !question.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    private func save() {
+        saveError = nil
+        let q = question
+        let k = kind
+        let body = text
+        Task { if await model.add(question: q, kind: k, text: body) { dismiss() } }
     }
 }

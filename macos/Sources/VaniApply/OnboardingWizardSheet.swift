@@ -100,11 +100,12 @@ struct OnboardingWizardSheet: View {
             dismissLabel: "Close",
             error: $problem
         ) {
-            stepBar
+            stepBar.demoAnchor("setup.steps")
         } content: {
             VStack(alignment: .leading, spacing: 14) {
                 stepContent
             }
+            .demoRegion("setup.content")
             .accessibilityFocused($stepHeadingFocused)
             if let notice {
                 Label(notice, systemImage: "checkmark.circle.fill")
@@ -120,12 +121,9 @@ struct OnboardingWizardSheet: View {
                 Button("Next") { go(to: currentStep.rawValue + 1) }
                     .keyboardShortcut(.defaultAction)
             } else {
-                Button("Done") {
-                    jobs.reload()
-                    Task { await pipeline.refresh() }
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+                Button("Done", action: finish)
+                    .keyboardShortcut(.defaultAction)
+                    .demoAction("setup.finish", finish)
             }
         }
         .task {
@@ -153,6 +151,23 @@ struct OnboardingWizardSheet: View {
                 stepHeadingFocused = true
             }
         }
+    }
+
+    private func finish() {
+        jobs.reload()
+        Task { await pipeline.refresh() }
+        dismiss()
+    }
+
+    private func addCustomBoard() {
+        let tok = customToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let co = customCompany.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task { await addBoard(ats: customATS, token: tok, company: co.isEmpty ? tok : co) }
+    }
+
+    private func testFetch() {
+        verificationStarted = true
+        Task { await pipeline.startRun(ManualRunOptions(listOnly: true, noDigest: true), remember: false) }
     }
 
     // MARK: - Chrome
@@ -227,21 +242,22 @@ struct OnboardingWizardSheet: View {
                     .labelsHidden()
                     .accessibilityLabel("ATS platform")
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .demoChoice("setup.ats", $customATS, options: ["gh", "lv", "ab", "sr", "rp", "wk"].map { ($0, $0) })
                     TextField("Board token", text: $customToken, prompt: Text("Board token (e.g. stripe)"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Board token")
+                        .demoText("setup.token", $customToken)
                     TextField("Company name", text: $customCompany, prompt: Text("Company name (optional)"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("Company name")
+                        .demoText("setup.company", $customCompany)
                 }
                 HStack {
                     Spacer()
-                    Button("Add") {
-                        let tok = customToken.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let co = customCompany.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Task { await addBoard(ats: customATS, token: tok, company: co.isEmpty ? tok : co) }
-                    }
-                    .disabled(boardBusy || customToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    let cannotAdd = boardBusy || customToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    Button("Add", action: addCustomBoard)
+                        .disabled(cannotAdd)
+                        .demoAction("setup.add_board", enabled: !cannotAdd, addCustomBoard)
                 }
             }
 
@@ -293,7 +309,7 @@ struct OnboardingWizardSheet: View {
                     }
                 }
                 if let path = savedSummary?.identifyingWordsPath, !path.isEmpty {
-                    Text(verbatim: path).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
+                    Text(verbatim: DemoMode.shown(path)).font(.caption.monospaced()).foregroundStyle(.secondary).textSelection(.enabled)
                 }
                 Text("One identifying term per line (a name, an email, a handle, an employer). New terms are added to the list that is there; Vani keeps the file private (0600) and never shows or sends the terms.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -302,6 +318,7 @@ struct OnboardingWizardSheet: View {
                     .font(.body)
                     .frame(minHeight: 68)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                    .demoText("setup.identifying_words", $identifyingWordsDraft)
                 HStack {
                     Spacer()
                     Button("Add identifying words") { Task { await saveIdentifyingWords() } }
@@ -316,6 +333,7 @@ struct OnboardingWizardSheet: View {
                     .font(.body)
                     .frame(minHeight: 84)
                     .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(.separator))
+                    .demoText("setup.target_summary", $summaryText)
                 let byteCount = summaryText.utf8.count
                 let overLimit = savedSummary.map { byteCount > $0.maxBytes } ?? false
                 HStack {
@@ -577,13 +595,12 @@ struct OnboardingWizardSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
 
             HStack(spacing: 12) {
-                Button {
-                    verificationStarted = true
-                    Task { await pipeline.startRun(ManualRunOptions(listOnly: true, noDigest: true), remember: false) }
-                } label: {
+                let cannotFetch = boards.isEmpty || pipeline.runBlocker != nil
+                Button(action: testFetch) {
                     Label(pipeline.runInProgress ? "Fetching…" : "Run zero-spend test fetch", systemImage: "play.fill")
                 }
-                .disabled(boards.isEmpty || pipeline.runBlocker != nil)
+                .disabled(cannotFetch)
+                .demoAction("setup.fetch", enabled: !cannotFetch, testFetch)
 
                 if pipeline.runInProgress || pipeline.startingRun {
                     AccessibleSpinner("Running test fetch")

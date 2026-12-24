@@ -29,13 +29,13 @@ struct PipelineView: View {
                     RunningBanner()
                 }
                 if let s = pipeline.status {
-                    StatusHeader(status: s)
-                    ScheduleSection(daemon: s.daemon)
-                    LastRunSection(status: s)
-                    DoctorSection()
-                    SpendSection(backends: s.backends)
-                    LedgerSection(ledger: s.ledger)
-                    DecideSection(decide: s.decide, config: s.config)
+                    StatusHeader(status: s).demoAnchor("pipeline.health")
+                    ScheduleSection(daemon: s.daemon).demoAnchor("pipeline.schedule")
+                    LastRunSection(status: s).demoAnchor("pipeline.last_run")
+                    DoctorSection().demoAnchor("pipeline.doctor")
+                    SpendSection(backends: s.backends).demoAnchor("pipeline.spend")
+                    LedgerSection(ledger: s.ledger).demoAnchor("pipeline.ledger")
+                    DecideSection(decide: s.decide, config: s.config).demoAnchor("pipeline.config")
                 } else if pipeline.error == nil {
                     ProgressView("Reading status…").frame(maxWidth: .infinity, minHeight: 200)
                 }
@@ -48,6 +48,7 @@ struct PipelineView: View {
                 Button {
                     pipeline.openRunNow()
                 } label: { Label("Run Now…", systemImage: "play.fill") }
+                    .demoAnchor("pipeline.run_button")
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(pipeline.runBlocker != nil)
                     .help(pipeline.runBlocker ?? "Run the pipeline now, with options for this run only (⇧⌘R)")
@@ -95,8 +96,8 @@ private struct RunningBanner: View {
                 }
                 Spacer(minLength: 0)
                 if let log = pipeline.lastLog, pipeline.manualRun != nil {
-                    Button("Show Log") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
-                        .help(log.path)
+                    Button("Show Log") { External.reveal([log]) }
+                        .help(DemoMode.shown(log.path))
                 }
                 if pipeline.manualRun?.isRunning == true {
                     Button("Stop", role: .destructive) { pipeline.stopRun() }
@@ -314,15 +315,27 @@ private struct RunNowSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Start Run") {
-                    start(options)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(problem != nil)
+                Button("Start Run", action: startRun)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(problem != nil)
+                    .demoAction("pipeline.run.start", enabled: problem == nil, startRun)
             }
         }
         .task { await loadBoards() }
+        .demoToggle("pipeline.run.all_boards", $allBoards)
+        .demoText("pipeline.run.board_search", $filter)
+        .demoToggle("pipeline.run.advance", $advance)
+        .demoToggle("pipeline.run.cap_on", $capOn)
+        .demoNumber("pipeline.run.cap", $cap, in: 1...Double(ManualRunOptions.maxAdvance))
+        .demoToggle("pipeline.run.workers_on", $workersOn)
+        .demoNumber("pipeline.run.workers", $workers, in: 1...Double(ManualRunOptions.maxWorkers))
+        .demoToggle("pipeline.run.us_first", $usFirst)
+        .demoToggle("pipeline.run.digest", $digest)
+    }
+
+    private func startRun() {
+        start(options)
+        dismiss()
     }
 
     private var options: ManualRunOptions {
@@ -594,8 +607,7 @@ private struct ScheduleSection: View {
     let daemon: PipelineStatus.Daemon?
 
     var body: some View {
-        let state = ScheduleToggle.make(registration: app.scheduleStatus, error: app.scheduleError,
-                                        daemon: daemon, leftAlone: app.agentLeftAlone, copy: app.scheduleCopy)
+        let state = app.scheduleToggle(daemon: daemon)
         Panel(title: "Run on schedule") {
             Toggle(isOn: Binding(get: { state.isOn }, set: { app.setScheduleEnabled($0) })) {
                 Text(state.headline).foregroundStyle(tone(state.tone))
@@ -825,15 +837,15 @@ private struct RunToolsRow: View {
     private func logsMenu(_ files: RunFiles) -> some View {
         Menu("Logs") {
             if let log = files.manualLog {
-                Button("Open Log") { NSWorkspace.shared.open(log) }
-                Button("Show Log in Finder") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
+                Button("Open Log") { External.open(log) }
+                Button("Show Log in Finder") { External.reveal([log]) }
             }
             if let record = files.record {
-                Button("Open Run Record") { NSWorkspace.shared.open(record) }
-                Button("Show Run Record in Finder") { NSWorkspace.shared.activateFileViewerSelecting([record]) }
+                Button("Open Run Record") { External.open(record) }
+                Button("Show Run Record in Finder") { External.reveal([record]) }
             }
             if let history = files.historyFolder {
-                Button("Show Run History in Finder") { NSWorkspace.shared.open(history) }
+                Button("Show Run History in Finder") { External.open(history) }
             }
         }
         .fixedSize()

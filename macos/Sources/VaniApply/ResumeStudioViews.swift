@@ -44,7 +44,9 @@ struct ResumeStudioContent: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ResumeStudioTopBar(editor: editor)
+            ResumeStudioTopBar(editor: editor).demoAnchor("studio.toolbar")
+                // Says which job's editor this window holds: a closed Studio's editor can outlive its window.
+                .demoAnchor("studio.editor:\(editor.key)")
             Divider()
             ResumeStudioStatus(editor: editor)
             if flat {
@@ -56,8 +58,10 @@ struct ResumeStudioContent: View {
             } else {
                 HSplitView {
                     ResumeOutline(editor: editor)
+                        .demoRegion("studio.outline")
                         .frame(minWidth: 380, idealWidth: 460)
                     ResumeRightPane(editor: editor)
+                        .demoAnchor("studio.pane.content")
                         .frame(minWidth: 380, idealWidth: 520)
                 }
             }
@@ -136,7 +140,7 @@ struct ResumeStudioTopBar: View {
                         .accessibilityIdentifier("studio.stop")
                 }
                 Button("Reset to base") { Task { await editor.requestReset() } }
-                    .disabled(editor.pool?.base == nil || editor.isFitting)
+                    .disabled(editor.resetBlockedReason != nil)
                     .help(editor.pool?.base == nil ? "Your base selection is not known: the knowledge base could not be checked."
                           : "Start over from your base selection.")
                     .accessibilityIdentifier("studio.reset")
@@ -147,7 +151,7 @@ struct ResumeStudioTopBar: View {
                 ) {
                     Task { await editor.reload(version: editor.shownVersion, check: true, keepDraft: editor.isDirty) }
                 }
-                .disabled(editor.step != nil)
+                .disabled(editor.refreshBlockedReason != nil)
                 .accessibilityIdentifier("studio.refresh")
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -701,6 +705,9 @@ private struct SwapButton: View {
             .help("Bullets your knowledge base offers here that are not on the page, with the posting's keywords they hold.")
             .accessibilityIdentifier("studio.swap")
             .popover(isPresented: $open, arrowEdge: .bottom) { SwapPopover(editor: editor, place: place, close: { open = false }) }
+            .demoSurface("studio.swap", item: Binding(get: { open ? true : nil }, set: { open = $0 != nil })) {
+                editor.canEdit ? true : nil
+            }
     }
 }
 
@@ -887,11 +894,7 @@ struct ResumeStudioFileBar: View {
         switch await editor.pdfBytes() {
         case let .failure(f): message = f.text
         case let .success(data):
-            let panel = NSSavePanel()
-            panel.allowedContentTypes = [.pdf]
-            panel.nameFieldStringValue = editor.suggestedFileName
-            panel.canCreateDirectories = true
-            guard panel.runModal() == .OK, let url = panel.url else { return }
+            guard let url = External.saveURL(name: editor.suggestedFileName, types: [.pdf], configure: { $0.canCreateDirectories = true }) else { return }
             do { try data.write(to: url, options: .atomic) } catch { message = "The PDF could not be saved: \(error.localizedDescription)" }
         }
     }
@@ -899,7 +902,7 @@ struct ResumeStudioFileBar: View {
     private func reveal() {
         message = nil
         guard let url = editor.pdfURL else { return }
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        External.reveal([url])
     }
 
     private func openInPreview() async {
@@ -908,7 +911,7 @@ struct ResumeStudioFileBar: View {
         message = nil
         switch await editor.previewCopy() {
         case let .failure(f): message = f.text
-        case let .success(url): if !NSWorkspace.shared.open(url) { message = "Preview did not open the resume." }
+        case let .success(url): if !External.open(url) { message = "Preview did not open the resume." }
         }
     }
 }

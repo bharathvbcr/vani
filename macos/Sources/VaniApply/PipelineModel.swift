@@ -411,7 +411,7 @@ final class PipelineModel {
         while read == .superseded { read = await newestRead() }
         let recorded = status?.lastRun.startedAt.map { $0 >= job.startedAt.addingTimeInterval(-2) } ?? false
         if code != 0 && !recorded {
-            let why = VaniProcess.lastVaniLine(inLog: job.log) ?? "vani run-once exited \(code); see \(job.log.path)"
+            let why = VaniProcess.lastVaniLine(inLog: job.log) ?? "vani run-once exited \(code); see \(DemoMode.shown(job.log.path))"
             if read == .applied {
                 setRunError(why)
             } else {

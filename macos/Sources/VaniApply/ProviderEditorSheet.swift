@@ -14,6 +14,7 @@ struct ProviderEditorSheet: View {
     @State private var key = ""
     @State private var busy = false
     @State private var problem: UserFacingError?
+    @State private var advanced = false
 
     init(_ draft: ProviderDraft, existing: [String], save: @escaping (ProviderDraft, String) async -> UserFacingError?) {
         _draft = State(initialValue: draft)
@@ -32,11 +33,15 @@ struct ProviderEditorSheet: View {
                             ForEach(ProviderDraft.Template.allCases) { Text($0.title).tag($0) }
                         }
                         .onChange(of: template) { _, t in draft.apply(t) }
+                        .demoChoice("settings.models.provider.template", $template)
                     }
                     TextField("Name", text: $draft.name, prompt: Text("My gateway"))
+                        .demoText("settings.models.provider.name", $draft.name)
                     TextField("API address", text: $draft.baseURL, prompt: Text("https://api.example.com/v1"))
                         .autocorrectionDisabled()
+                        .demoText("settings.models.provider.address", $draft.baseURL)
                     Toggle("Needs an API key", isOn: $draft.needsKey)
+                        .demoToggle("settings.models.provider.needs_key", $draft.needsKey)
                     if draft.needsKey {
                         SecureField("API key", text: $key, prompt: Text(draft.editing == nil ? "Paste key" : "Paste to replace the saved key"))
                     }
@@ -49,10 +54,11 @@ struct ProviderEditorSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Section {
-                    DisclosureGroup("Advanced") {
+                    DisclosureGroup("Advanced", isExpanded: $advanced) {
                         Picker("API type", selection: $draft.api) {
                             ForEach(ProviderDraft.API.allCases) { Text($0.title).tag($0) }
                         }
+                        .demoChoice("settings.models.provider.api", $draft.api)
                         if draft.editing == nil {
                             TextField("Provider ID", text: $draft.customID, prompt: Text(verbatim: draft.id))
                         }
@@ -61,6 +67,7 @@ struct ProviderEditorSheet: View {
                             TextField("Key variable", text: $draft.customKeyEnv, prompt: Text(verbatim: draft.keyEnv))
                         }
                     }
+                    .demoToggle("settings.models.provider.advanced", $advanced)
                 }
             }
             .formStyle(.grouped)

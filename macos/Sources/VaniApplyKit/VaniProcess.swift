@@ -43,6 +43,7 @@ public enum VaniProcess {
     /// - `.direct`: `~/Library/Application Support/Vani/config.json` (config.Paths in Go CLI)
     /// - `.macAppStore`: `<App Group container>/vani/config.json` (shared across app and agents)
     public static func defaultConfigPath(for channel: DistributionChannel = .current) -> String {
+        if let demo = DemoMode.root { return demo.config.path }
         switch channel {
         case .direct:
             return NSHomeDirectory() + "/Library/Application Support/Vani/config.json"
@@ -55,6 +56,7 @@ public enum VaniProcess {
     /// - `.direct`: `~/Library/Application Support/Vani/state` (config.Paths in Go CLI on macOS)
     /// - `.macAppStore`: `<App Group container>/vani/state` (shared across app and agents)
     public static func defaultStateDir(for channel: DistributionChannel = .current) -> String {
+        if let demo = DemoMode.root { return demo.state.path }
         switch channel {
         case .direct:
             return NSHomeDirectory() + "/Library/Application Support/Vani/state"
@@ -80,7 +82,9 @@ public enum VaniProcess {
     /// binary shares config and state with the app and login agents.
     /// The Homebrew prefixes (Apple silicon, then Intel) come after the system
     /// folders, so a tool installed there never shadows a system one.
-    public static func environment(configPath: String?, stateDir: String?, channel: DistributionChannel? = nil) -> [String: String] {
+    /// In a demo the home, config and state are the demo root's whatever the caller asked for.
+    public static func environment(configPath: String?, stateDir: String?, channel: DistributionChannel? = nil,
+                                   demo: DemoRoot? = DemoMode.root) -> [String: String] {
         var env: [String: String] = [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
             "HOME": NSHomeDirectory(),
@@ -97,6 +101,13 @@ public enum VaniProcess {
             env["VANI_STATE_DIR"] = stateDir
         } else if pinAppGroupDefaults {
             env["VANI_STATE_DIR"] = defaultStateDir(for: .macAppStore)
+        }
+        if let demo {
+            env["HOME"] = demo.home.path
+            env["TMPDIR"] = demo.temp.path + "/"
+            env["VANI_CONFIG"] = demo.config.path
+            env["VANI_STATE_DIR"] = demo.state.path
+            env["VANI_NO_KEYCHAIN"] = "1"
         }
         return env
     }

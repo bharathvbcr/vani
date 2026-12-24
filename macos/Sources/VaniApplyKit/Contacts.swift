@@ -43,7 +43,9 @@ public struct JarvisLocation: Equatable, Sendable {
     /// Loads Jarvis configuration from `VANI_JARVIS_*` environment variables, `jarvis.json` in
     /// `directory`, and `ContactsMarker`. Any configured source that fails validation returns
     /// `.broken` so model launches fail closed instead of dropping PII containment.
-    public static func load(from directory: URL, environment: [String: String] = ProcessInfo.processInfo.environment) -> State {
+    public static func load(from directory: URL, environment: [String: String] = ProcessInfo.processInfo.environment,
+                            demo: DemoRoot? = DemoMode.root) -> State {
+        if demo != nil { return .absent }
         let envBinary = environment["VANI_JARVIS_BINARY"] ?? ""
         let envRoot = environment["VANI_JARVIS_ROOT"] ?? ""
         let envBank = environment["VANI_JARVIS_BANK"] ?? ""

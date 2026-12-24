@@ -94,6 +94,9 @@ when macOS has made the host frontmost. `VANI_UI_HOST_VISIBLE=1` shows the windo
 trusted for accessibility, so they skip, and `release.sh` now runs them (`--ui`). Before the next release, run
 `scripts/test.sh --suite swift --ui` once from a terminal that has Accessibility access and read the result.
 
+The demo studio is not part of the gate: `scripts/demo.sh check` validates its scenarios and that they show
+every surface in its catalog ([DEMO.md](DEMO.md)).
+
 ## Failures found on the way, and fixed
 
 - `g10-adversarial.test.ts` and `popup-import-binding.test.ts` failed on clean `main` (stale test fixtures: the

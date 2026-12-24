@@ -82,6 +82,7 @@ struct InsightsPanel: View {
                     }
                     .frame(maxHeight: resolvedMaxExpandedHeight)
                     .scrollIndicators(.visible)
+                    .demoRegion("jobs.insights.charts")
                 } else {
                     ScrollView(.horizontal) {
                         HStack(alignment: .top, spacing: 12) {
@@ -90,6 +91,7 @@ struct InsightsPanel: View {
                         .padding(.bottom, 6)
                     }
                     .scrollIndicators(.visible)
+                    .demoRegion("jobs.insights.charts")
                 }
             } else if let err = jobs.statsError {
                 Label {
@@ -130,28 +132,36 @@ struct InsightsPanel: View {
         } content: {
             RelevanceScatter(presentation: scatterMode)
         }
+        .demoChoice("jobs.insights.scatter.mode", $scatterMode)
+        .demoAnchor("jobs.insights.scatter")
         card("Role fit", help: "How triage read each role against your target roles. Click a bar to filter by it.") {
             FitBars(stats: stats, scrollsVertically: scrollsBars)
         }
-        SkillsToBuildCard(expanded: usesGridLayout)
+        .demoAnchor("jobs.insights.fit")
+        SkillsToBuildCard(expanded: usesGridLayout).demoAnchor("jobs.insights.skills")
         card("Age", help: "How long ago roles were posted. The lighter part is dated by first sight, an upper bound on age.", minExpandedHeight: 185) {
             AgeBars(stats: stats)
         }
+        .demoAnchor("jobs.insights.age")
         card("Top keywords", help: "Skills and tools the most roles mention, without each company's standard blurb. Rows marked with a Target badge are named in your target summary.") {
             KeywordBars(stats: stats, scrollsVertically: scrollsBars)
         }
+        .demoAnchor("jobs.insights.keywords")
         card("Companies", help: "Roles per company, with each row's total count and strong-fit count shown beside the bar.") {
             CompanyBars(stats: stats, scrollsVertically: scrollsBars)
         }
+        .demoAnchor("jobs.insights.companies")
         if let pay = stats.salary {
             card("Pay (\(pay.currency))", help: "Roles by the middle of the yearly pay their posting states, in the filter's currency. Roles stating no pay, or pay only in another currency, are counted below, not charted.", minExpandedHeight: 185) {
                 PayBars(salary: pay)
             }
+            .demoAnchor("jobs.insights.pay")
         }
         if stats.state != nil {
             card("Where", help: "Roles the board lists as remote, then roles per US state, as the board's location names them (not triage's work-mode reading). Click a bar to filter by it.") {
                 WhereBars(stats: stats, scrollsVertically: scrollsBars)
             }
+            .demoAnchor("jobs.insights.places")
         }
     }
 
@@ -189,6 +199,7 @@ struct InsightsPanel: View {
             .fixedSize()
             .accessibilityLabel("Insights layout")
             .accessibilityIdentifier("insights.layout")
+            .demoChoice("jobs.insights.layout", $layoutMode)
             .help(layoutMode == .strip ? "Switch to expanded grid to view all chart rows" : "Switch to compact horizontal strip")
             if !jobs.filter.isEmpty {
                 Button("Clear Filters") { jobs.clearFilter() }

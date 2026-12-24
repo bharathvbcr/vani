@@ -25,7 +25,7 @@ struct AuditView: View {
                 // overlay is not an empty one.
                 VStack(alignment: .leading, spacing: 2) {
                     ForEach(Array(model.skipped.prefix(6).enumerated()), id: \.offset) { _, line in
-                        Text(verbatim: "Not drawn: " + String(line.prefix(300)))
+                        Text(verbatim: "Not drawn: " + String(DemoMode.shown(line).prefix(300)))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(2)
@@ -65,12 +65,13 @@ struct AuditView: View {
                             Spacer()
                             Button("Vani's Defaults") { model.useVaniDefaults() }
                                 .help("Forget the picks set here and use vani's own defaults: \(AuditClient.defaultDisagree) disagreement, \(AuditClient.defaultNeighbours) near your yeses, \(AuditClient.defaultEngineering) engineering. Every one is on by default.")
-                                .disabled(model.loading || model.chosen.isEmpty)
+                                .disabled(model.defaultsBlockedReason != nil)
                         }
                     }
                     .padding(16)
                     .frame(minWidth: 280)
                 }
+                .demoSurface("audit.options", isPresented: $showDrawOptions)
             }
         }
         .task { if model.session == nil, !model.loading { await model.start() } }
@@ -111,6 +112,30 @@ struct AuditView: View {
         } else {
             AccessibleSpinner("Loading audit", controlSize: nil).paneColumn(maxWidth: 760)
         }
+    }
+}
+
+/// When the pane's buttons are there to press, shared with what drives them from outside the view.
+extension AuditModel {
+    var defaultsBlockedReason: String? {
+        if loading { return "The audit is being drawn." }
+        return chosen.isEmpty ? "The picks are already vani's defaults." : nil
+    }
+
+    /// A draw is offered by "Try Again", "Check Again" and "Check for More", never over cards still to answer.
+    var drawBlockedReason: String? {
+        if loading { return "The audit is being drawn." }
+        if saving { return "An answer is being saved." }
+        if loadError != nil { return nil }
+        guard let session else { return "The audit is still loading." }
+        return session.picks.isEmpty || session.isDone ? nil : "This draw still has postings to answer; a new one is offered once they are done."
+    }
+
+    var verdictBlockedReason: String? {
+        if loadError != nil { return "The audit could not be read." }
+        guard session?.current != nil else { return "There is no posting to judge." }
+        if card == nil { return cardError ?? "The posting is still being read." }
+        return saving ? "An answer is being saved." : nil
     }
 }
 
@@ -171,7 +196,7 @@ private struct Cards: View {
                 .accessibilityLabel("Audit progress")
                 .accessibilityValue("\(session.answered) of \(session.picks.count) answered")
             if let card = model.card {
-                CardBody(card: card)
+                CardBody(card: card).demoAnchor("audit.card")
             } else if let err = model.cardError {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("This posting could not be read, and it cannot be judged unseen.").fontWeight(.medium)
@@ -198,6 +223,7 @@ private struct Cards: View {
                     .disabled(model.card == nil || model.saving)
                 }
             }
+            .demoAnchor("audit.verdicts")
             if let pending = model.pendingVerdict {
                 ReasonRow(verdict: pending)
             }

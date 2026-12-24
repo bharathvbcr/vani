@@ -22,6 +22,7 @@ struct ActivityView: View {
                 Text(time(e.at)).font(.caption).foregroundStyle(.secondary)
             }
         }
+        .demoAnchor("activity.list")
         .overlay {
             if model.activity.isEmpty {
                 ContentUnavailableView("No activity yet", systemImage: "clock",
@@ -36,6 +37,8 @@ struct ActivityView: View {
                     .disabled(model.activity.isEmpty || model.storeError != nil)
             }
         }
+        .demoAction("activity.export", exportActivity)
+        .demoSurface("activity.clear", isPresented: $confirmClearActivity)
         .confirmationDialog(
             "Clear activity log?",
             isPresented: $confirmClearActivity
@@ -52,10 +55,7 @@ struct ActivityView: View {
 
     private func exportActivity() {
         guard let data = model.exportActivityData() else { return }
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.plainText]
-        panel.nameFieldStringValue = "vani-activity.jsonl"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let url = External.saveURL(name: "vani-activity.jsonl", types: [.plainText]) else { return }
         do {
             try data.write(to: url, options: .atomic)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)

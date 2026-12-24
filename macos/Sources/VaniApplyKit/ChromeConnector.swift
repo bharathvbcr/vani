@@ -60,8 +60,9 @@ public struct ChromeConnector {
         self.channel = channel
     }
 
-    public static func forCurrentUser(hostBinary: URL, channel: DistributionChannel = .current) -> ChromeConnector {
-        let home = FileManager.default.homeDirectoryForCurrentUser
+    public static func forCurrentUser(hostBinary: URL, channel: DistributionChannel = .current,
+                                      demo: DemoRoot? = DemoMode.root) -> ChromeConnector {
+        let home = demo?.home ?? FileManager.default.homeDirectoryForCurrentUser
         return ChromeConnector(
             applicationSupport: home.appendingPathComponent("Library/Application Support"),
             hostBinary: hostBinary,

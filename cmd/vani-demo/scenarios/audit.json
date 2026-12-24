@@ -1,0 +1,26 @@
+{
+  "name": "audit",
+  "title": "Weekly audit",
+  "description": "Judge the engine's picks blind, one role at a time.",
+  "labs": false,
+  "window": {"width": 1280, "height": 820},
+  "appearance": "light",
+  "steps": [
+    {"op": "dismiss"},
+    {"op": "show", "args": {"surface": "audit"}},
+    {"op": "wait", "args": {"until": "loaded", "timeout_ms": 30000}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "caption", "args": {"text": "Audit: would you apply to this role?", "style": "title"}, "hold_ms": 4000},
+    {"op": "clear"},
+    {"op": "spotlight", "args": {"anchor": "audit.card"}},
+    {"op": "caption", "args": {"text": "Vani's own reading is hidden so it cannot sway you"}, "hold_ms": 4800},
+    {"op": "clear"},
+    {"op": "spotlight", "args": {"anchor": "audit.verdicts"}},
+    {"op": "caption", "args": {"text": "Answer yes, maybe, no or skip"}, "hold_ms": 3600},
+    {"op": "clear"},
+    {"op": "act", "args": {"action": "audit.yes"}, "hold_ms": 600},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "caption", "args": {"text": "On to the next role"}, "hold_ms": 3000},
+    {"op": "clear", "hold_ms": 500}
+  ]
+}

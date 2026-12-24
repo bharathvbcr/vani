@@ -501,24 +501,10 @@ struct RedraftFormView: View {
                     .accessibilityIdentifier("redraft.cancel")
                 Button("Estimate cost…") { editor.askRedraftCost() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(askBlocked != nil)
-                    .help(askBlocked ?? "Ask Vani what the redraft would cost at most. Nothing is spent yet.")
+                    .disabled(editor.redraftAskBlockedReason != nil)
+                    .help(editor.redraftAskBlockedReason ?? "Ask Vani what the redraft would cost at most. Nothing is spent yet.")
                     .accessibilityIdentifier("redraft.estimate")
             }
-        }
-    }
-
-    private var askBlocked: String? {
-        if case .estimating = phase { return "Asking already." }
-        if let r = editor.redraftBlockedReason, !isOurOwnStep { return r }
-        return editor.redraftProblems.first
-    }
-
-    /// The editor's own estimate step makes `redraftBlockedReason` say another step is running: that is this one.
-    private var isOurOwnStep: Bool {
-        switch phase {
-        case .estimating, .confirming, .failed: true
-        default: false
         }
     }
 
@@ -538,7 +524,16 @@ struct RedraftFormView: View {
             .labelsHidden()
             .accessibilityLabel("What to re-pick")
             .accessibilityIdentifier("redraft.scope")
+            .demoChoice("studio.redraft.scope", $editor.redraftForm.scope, options: scopes(targets))
             Text("The rest of the page stays exactly as it is in this version.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    /// What a demo calls each of the picker's choices.
+    private func scopes(_ targets: ResumeRedraftTargets) -> [(String, ResumeRedraftForm.Scope)] {
+        [("whole", .whole)] + targets.sections.flatMap { section in
+            [("section:" + section.title, ResumeRedraftForm.Scope.section(section.title))]
+                + section.entries.map { ("entry:" + $0.id, .entry($0.id)) }
         }
     }
 
@@ -574,6 +569,7 @@ struct RedraftFormView: View {
                     .foregroundStyle(ResumeRedraftRules.instructionCount(editor.redraftForm.instruction) > ResumeRedraftRules.maxInstruction ? Color.problem : Color.secondary)
                     .accessibilityIdentifier("redraft.counter")
             }
+            .demoText("studio.redraft.instruction", $editor.redraftForm.instruction)
             if let p = ResumeRedraftRules.instructionProblem(editor.redraftForm.instruction) {
                 Text(verbatim: p).font(.caption).foregroundStyle(.problem)
             }

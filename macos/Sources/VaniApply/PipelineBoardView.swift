@@ -106,8 +106,8 @@ struct PipelineBoardView: View {
     @ViewBuilder private var controls: some View {
         HStack(spacing: 8) {
             if let log = pipeline.lastLog, pipeline.manualRun != nil {
-                Button("Show Log") { NSWorkspace.shared.activateFileViewerSelecting([log]) }
-                    .help(log.path)
+                Button("Show Log") { External.reveal([log]) }
+                    .help(DemoMode.shown(log.path))
             }
             if pipeline.manualRun?.isRunning == true {
                 Button("Stop", role: .destructive) { pipeline.stopRun() }
@@ -266,6 +266,7 @@ struct PipelineBoardView: View {
                     AccessibleSelectionChip("All", isSelected: !problems) { problemsOnly = false }
                     AccessibleSelectionChip("Problems", isSelected: problems) { problemsOnly = true }
                 }
+                .demoToggle("pipeline.board.problems_only", Binding(get: { problems }, set: { problemsOnly = $0 }))
                 if visibleRows.isEmpty {
                     Text("No boards in this filter.")
                         .font(.callout)

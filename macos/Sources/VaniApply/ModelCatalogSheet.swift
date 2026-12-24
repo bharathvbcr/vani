@@ -33,6 +33,7 @@ struct ModelCatalogSheet: View {
                         }
                         .accessibilityElement(children: .combine)
                     }
+                    .demoChoice("settings.models.catalog.model", $selected, options: shown.map { ($0.id, Optional($0.id)) })
                     .overlay {
                         if shown.isEmpty { ContentUnavailableView.search(text: query) }
                     }
@@ -46,6 +47,8 @@ struct ModelCatalogSheet: View {
                 }
             }
             .padding(20)
+            // On the sheet, not the field: the field waits for the list, and the query is held either way.
+            .demoText("settings.models.catalog.search", $query)
         } footer: {
             HStack {
                 Spacer()

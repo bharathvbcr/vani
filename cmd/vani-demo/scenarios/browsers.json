@@ -1,0 +1,29 @@
+{
+  "name": "browsers",
+  "title": "Browsers",
+  "description": "Set up the Safari and Chrome extensions.",
+  "labs": false,
+  "window": {"width": 1280, "height": 820},
+  "appearance": "light",
+  "steps": [
+    {"op": "dismiss"},
+    {"op": "show", "args": {"surface": "browsers"}},
+    {"op": "wait", "args": {"until": "loaded", "timeout_ms": 30000}},
+    {"op": "wait", "args": {"until": "idle", "timeout_ms": 30000}},
+    {"op": "caption", "args": {"text": "Browsers: connect the extension", "style": "title"}, "hold_ms": 4500},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "browsers.safari"}},
+    {"op": "spotlight", "args": {"anchor": "browsers.safari"}},
+    {"op": "caption", "args": {"text": "Turn Vani Apply on in Safari's extension settings"}, "hold_ms": 5600},
+    {"op": "clear"},
+    {"op": "show", "args": {"surface": "browsers.chrome"}},
+    {"op": "spotlight", "args": {"anchor": "browsers.chrome"}},
+    {"op": "caption", "args": {"text": "Load the extension in Chrome, then click Connect"}, "hold_ms": 4600},
+    {"op": "act", "args": {"action": "browsers.chrome.connect"}},
+    {"op": "caption", "args": {"text": "Connected. Disconnect undoes it."}, "hold_ms": 3400},
+    {"op": "dismiss"},
+    {"op": "clear"},
+    {"op": "act", "args": {"action": "browsers.chrome.disconnect"}},
+    {"op": "clear", "hold_ms": 500}
+  ]
+}
