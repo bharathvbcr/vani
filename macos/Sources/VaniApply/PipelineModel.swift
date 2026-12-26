@@ -77,6 +77,8 @@ final class PipelineModel {
     private var generation = 0
     /// Callers whose read was superseded, waiting for the newer read that owns the result.
     private var settleWaiters: [CheckedContinuation<ReadOutcome, Never>] = []
+    /// The newest read that has landed, and what it came to.
+    private var landed: (generation: Int, outcome: ReadOutcome)?
     private var watchTask: Task<Void, Never>?
     /// Bumped each time `follow` starts, so a cancelled follower does not clear the new one.
     private var followGeneration = 0
@@ -141,6 +143,7 @@ final class PipelineModel {
         let result = await BlockingWork.run { try c.status() }
         guard gen == generation else { return .superseded } // a newer read superseded this one
         let outcome = apply(result, interactive: interactive)
+        landed = (gen, outcome)
         let waiting = settleWaiters
         settleWaiters = []
         for w in waiting { w.resume(returning: outcome) }
@@ -148,9 +151,11 @@ final class PipelineModel {
     }
 
     /// The result of the newest read, once it lands. For a caller whose own read was superseded:
-    /// the newer read started after it, so its answer is as fresh as the caller needed.
+    /// the newer read started after it, so its answer is as fresh as the caller needed. Reads can land out
+    /// of order, so the newer one may be in already; waiting then would last until some later read.
     private func newestRead() async -> ReadOutcome {
-        await withCheckedContinuation { settleWaiters.append($0) }
+        if let landed, landed.generation == generation { return landed.outcome }
+        return await withCheckedContinuation { settleWaiters.append($0) }
     }
 
     private func apply(_ result: Result<PipelineStatus, Error>, interactive: Bool) -> ReadOutcome {
@@ -407,7 +412,7 @@ final class PipelineModel {
         // record from before the run as this run's outcome.
         var read = await refresh(interactive: false)
         // A read a newer one superseded left the old status in place. That is not a failed read:
-        // a newer read is in flight, so take its result rather than give up or start another.
+        // a newer read started, so take its result rather than give up or start another.
         while read == .superseded { read = await newestRead() }
         let recorded = status?.lastRun.startedAt.map { $0 >= job.startedAt.addingTimeInterval(-2) } ?? false
         if code != 0 && !recorded {

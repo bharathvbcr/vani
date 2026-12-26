@@ -8,7 +8,8 @@ import VaniApplyKit
 /// the way a real run rewrites its record. `run-request` acts out a daemon that
 /// picks the request up (`daemon-picks`), drops it (`daemon-drops`), or stops
 /// and comes back (`daemon-restarts`), in the background as the real daemon
-/// would. `daemon` is the status's daemon facet (none: an older vani). Every
+/// would. A file `holdnext` holds the next status call until `release` exists.
+/// `daemon` is the status's daemon facet (none: an older vani). Every
 /// call is appended to `calls`.
 private struct PipelineFixture {
     let dir: URL
@@ -34,6 +35,9 @@ private struct PipelineFixture {
         running="{\"ok\":true,\"state\":\"running\",\"trigger\":\"manual\",\"started_at\":\"$now\"}"
         case "$1" in
         status)
+          if mv "$D/holdnext" "$D/held" 2>/dev/null; then
+            i=0; while [ ! -f "$D/release" ] && [ $i -lt 80 ]; do sleep 0.1; i=$((i+1)); done
+          fi
           if [ -f "$D/statusdown" ]; then echo 'vani: status: timed out reading the ledger' >&2; exit 1; fi
           cat "$D/status.json"; exit 0 ;;
         run-once) ;;
@@ -547,6 +551,25 @@ final class PipelineModelUnverifiedAttackTests: XCTestCase {
         XCTAssertNotNil(m.runError ?? m.runUnverified, "a failed run is never silent")
         XCTAssertNil(m.runUnverified, "the status was readable the whole time: this run never started, it is not 'unverified'")
         XCTAssertNotNil(m.runError)
+    }
+
+    /// Reads can land out of order: a newer one that is already in when the older one lands is the
+    /// answer. Waiting for yet another read would hang the start, as none is coming.
+    func testAReadThatLandsAfterTheNewerOneDoesNotWaitForAnother() async throws {
+        let f = try PipelineFixture(self, mode: "refused", lastRun: oldRun)
+        let m = try model(f)
+        await m.refresh()
+        try Data().write(to: f.dir.appendingPathComponent("holdnext"))
+        let start = Task { await m.startRun(ManualRunOptions(noDigest: true)) }
+        defer { start.cancel() }
+        let held = f.dir.appendingPathComponent("held").path
+        try await eventually("the start's own read to be held") { FileManager.default.fileExists(atPath: held) }
+        let newer = await m.refresh(interactive: false)
+        XCTAssertEqual(newer, .applied)
+        XCTAssertTrue(m.startingRun, "the older read is still out")
+        try Data().write(to: f.dir.appendingPathComponent("release"))
+        try await eventually("the start to go on") { !m.startingRun && m.manualRun == nil && m.runError != nil }
+        XCTAssertTrue(f.calls().contains("run-once --no-digest"), "\(f.calls())")
     }
 
     /// Stop during the exit re-read loop: a cancelled run with reads being superseded settles.
