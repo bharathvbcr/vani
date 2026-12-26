@@ -96,7 +96,10 @@ struct AnswersView: View {
         if let a = answer(only: keys) {
             Button("Edit…") { editing = a }
         }
-        Button("Delete", role: .destructive) { selection = keys; confirmDelete = true }
+        // A right-click on empty space chooses no rows: nothing to delete.
+        if !keys.isEmpty {
+            Button("Delete", role: .destructive) { selection = keys; confirmDelete = true }
+        }
     }
 
     /// The answer when exactly one row is chosen.
