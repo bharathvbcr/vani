@@ -20,7 +20,95 @@ struct AnswersView: View {
         }
     }
 
+    // The view is built in steps, each its own expression: as one chain it is near the compiler's
+    // type-checking limit, and a slow CI host goes over it.
     var body: some View {
+        list
+        .toolbar {
+            ToolbarItemGroup { toolbarItems }
+        }
+        // Asks about the first answer when none is selected, as the button would once one is.
+        .demoSurface("answers.delete", item: Binding(get: { confirmDelete ? true : nil }, set: { confirmDelete = $0 != nil })) {
+            if selection.isEmpty, let first = rows.first { selection = [first.id] }
+            return selection.isEmpty ? nil : true
+        }
+        .confirmationDialog("Delete \(selection.count) answer\(selection.count == 1 ? "" : "s")?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                let keys = selection
+                Task {
+                    await model.delete(keys: keys)
+                    selection.removeAll()
+                }
+            }
+        } message: {
+            Text("The next form will leave these questions blank until you answer them again.")
+        }
+        .sheet(item: $editing) { a in AnswerEditor(answer: a) }
+        .demoSurface("answers.edit", item: $editing) { rows.first }
+        .sheet(isPresented: $adding) { AddAnswerSheet() }
+        .demoSurface("answers.add", isPresented: $adding)
+        .sheet(isPresented: $drafting) { DraftSheet() }
+        .demoSurface("answers.draft", isPresented: $drafting)
+        .sheet(isPresented: $deduping) { DuplicatesSheet() }
+        .demoSurface("answers.duplicates", isPresented: $deduping)
+        .demoText("answers.search", $search)
+        .navigationTitle("Answers")
+    }
+
+    @ViewBuilder private var toolbarItems: some View {
+        Text("\(model.answers.count) answers · \(model.bankBytes / 1000) KB")
+            .foregroundStyle(.secondary).font(.callout)
+        Button { drafting = true } label: { Label("Draft an answer", systemImage: "sparkles") }
+            .disabled(model.storeError != nil)
+        Button { adding = true } label: { Label("Add Answer", systemImage: "plus") }
+            .disabled(model.storeError != nil)
+        Button { deduping = true } label: { Label("Find duplicates", systemImage: "rectangle.on.rectangle") }
+            .disabled(model.storeError != nil || model.answers.count < 2)
+        Button { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
+            .disabled(selection.isEmpty || model.storeError != nil)
+    }
+
+    private var list: some View {
+        table
+        .contextMenu(forSelectionType: String.self) { keys in
+            rowMenu(keys)
+        } primaryAction: { keys in
+            if let k = keys.first, let a = model.snapshot.bank.answers[k] { editing = a }
+        }
+        .searchable(text: $search, prompt: "Search questions and answers")
+        .overlay {
+            if model.answers.isEmpty && model.storeError == nil {
+                ContentUnavailableView("No answers yet", systemImage: "text.bubble",
+                                       description: Text("Submit an application with the browser extension, or add an answer here."))
+            } else if rows.isEmpty && !search.isEmpty {
+                ContentUnavailableView {
+                    Label("No matching answers", systemImage: "magnifyingglass")
+                } description: {
+                    Text("No questions or answers match “\(search)”.")
+                } actions: {
+                    Button("Clear Search") { search = "" }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func rowMenu(_ keys: Set<String>) -> some View {
+        if let a = answer(only: keys) {
+            Button("Edit…") { editing = a }
+        }
+        // A right-click on empty space chooses no rows: nothing to delete.
+        if !keys.isEmpty {
+            Button("Delete", role: .destructive) { selection = keys; confirmDelete = true }
+        }
+    }
+
+    /// The answer when exactly one row is chosen.
+    private func answer(only keys: Set<String>) -> Answer? {
+        guard keys.count == 1, let key = keys.first else { return nil }
+        return model.snapshot.bank.answers[key]
+    }
+
+    private var table: some View {
         Table(rows, selection: $selection) {
             TableColumn("Question") { a in
                 VStack(alignment: .leading, spacing: 2) {
@@ -51,69 +139,6 @@ struct AnswersView: View {
             TableColumn("Updated") { a in Text(a.updatedAt.prefix(10)).foregroundStyle(.secondary) }.width(84)
         }
         .demoAnchor("answers.list")
-        .contextMenu(forSelectionType: String.self) { keys in
-            if keys.count == 1, let k = keys.first, let a = model.snapshot.bank.answers[k] {
-                Button("Edit…") { editing = a }
-            }
-            Button("Delete", role: .destructive) { selection = keys; confirmDelete = true }
-        } primaryAction: { keys in
-            if let k = keys.first, let a = model.snapshot.bank.answers[k] { editing = a }
-        }
-        .searchable(text: $search, prompt: "Search questions and answers")
-        .overlay {
-            if model.answers.isEmpty && model.storeError == nil {
-                ContentUnavailableView("No answers yet", systemImage: "text.bubble",
-                                       description: Text("Submit an application with the browser extension, or add an answer here."))
-            } else if rows.isEmpty && !search.isEmpty {
-                ContentUnavailableView {
-                    Label("No matching answers", systemImage: "magnifyingglass")
-                } description: {
-                    Text("No questions or answers match “\(search)”.")
-                } actions: {
-                    Button("Clear Search") { search = "" }
-                }
-            }
-        }
-        .toolbar {
-            ToolbarItemGroup {
-                Text("\(model.answers.count) answers · \(model.bankBytes / 1000) KB")
-                    .foregroundStyle(.secondary).font(.callout)
-                Button { drafting = true } label: { Label("Draft an answer", systemImage: "sparkles") }
-                    .disabled(model.storeError != nil)
-                Button { adding = true } label: { Label("Add Answer", systemImage: "plus") }
-                    .disabled(model.storeError != nil)
-                Button { deduping = true } label: { Label("Find duplicates", systemImage: "rectangle.on.rectangle") }
-                    .disabled(model.storeError != nil || model.answers.count < 2)
-                Button { confirmDelete = true } label: { Label("Delete", systemImage: "trash") }
-                    .disabled(selection.isEmpty || model.storeError != nil)
-            }
-        }
-        // Asks about the first answer when none is selected, as the button would once one is.
-        .demoSurface("answers.delete", item: Binding(get: { confirmDelete ? true : nil }, set: { confirmDelete = $0 != nil })) {
-            if selection.isEmpty, let first = rows.first { selection = [first.id] }
-            return selection.isEmpty ? nil : true
-        }
-        .confirmationDialog("Delete \(selection.count) answer\(selection.count == 1 ? "" : "s")?", isPresented: $confirmDelete) {
-            Button("Delete", role: .destructive) {
-                let keys = selection
-                Task {
-                    await model.delete(keys: keys)
-                    selection.removeAll()
-                }
-            }
-        } message: {
-            Text("The next form will leave these questions blank until you answer them again.")
-        }
-        .sheet(item: $editing) { a in AnswerEditor(answer: a) }
-        .demoSurface("answers.edit", item: $editing) { rows.first }
-        .sheet(isPresented: $adding) { AddAnswerSheet() }
-        .demoSurface("answers.add", isPresented: $adding)
-        .sheet(isPresented: $drafting) { DraftSheet() }
-        .demoSurface("answers.draft", isPresented: $drafting)
-        .sheet(isPresented: $deduping) { DuplicatesSheet() }
-        .demoSurface("answers.duplicates", isPresented: $deduping)
-        .demoText("answers.search", $search)
-        .navigationTitle("Answers")
     }
 }
 

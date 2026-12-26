@@ -194,8 +194,8 @@ final class ResumeStudioViewsTests: StudioFakeCase {
     private func load(_ page: String, in web: WKWebView, using guardObject: ResumeHTMLGuard?) async throws -> Bool {
         if let guardObject { guardObject.load(page, id: 1, into: web) } else { web.loadHTMLString(page, baseURL: nil) }
         // Done when the document says so (WebKit starts its content process on the first load, which can take
-        // a while), then a moment more for the subresources a page would ask for.
-        let deadline = Date().addingTimeInterval(20)
+        // a while: over 20 s on a loaded CI host), then a moment more for the subresources a page would ask for.
+        let deadline = Date().addingTimeInterval(45)
         while Date() < deadline {
             try await Task.sleep(nanoseconds: 100_000_000)
             if !web.isLoading, let state = try? await web.evaluateJavaScript("document.readyState") as? String, state == "complete" { break }
@@ -217,7 +217,10 @@ final class ResumeStudioViewsTests: StudioFakeCase {
 
     func testThePreviewWebViewRunsNoScriptAndReachesNoNetworkAndFollowsNoLink() async throws {
         // Control: a plain web view does reach a server, so a count of zero below means something.
-        guard let reached = try await controlHits() else {
+        // The first load starts WebKit's processes; if it never finishes, a fresh web view gets one more try.
+        var hits = try await controlHits()
+        if hits == nil { hits = try await controlHits() }
+        guard let reached = hits else {
             throw XCTSkip("WebKit could not load a page in this test process, so the web view's guard was not exercised")
         }
         guard reached > 0 else { throw XCTSkip("the control page reached no server in this test process, so the web view's guard was not exercised") }
